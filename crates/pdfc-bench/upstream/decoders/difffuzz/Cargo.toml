@@ -1,0 +1,24 @@
+[package]
+name = "decoders-difffuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Differential fuzzer: the current pdfc-ccitt, pdfc-jbig2 and pdfc-jpx
+# against copies of the same crates at 6e70725 (main before PRs #31-#33),
+# extracted into ./base by make-base.sh. Kept out of the main workspace.
+[workspace]
+
+[dependencies]
+pdfc-ccitt = { path = "../../../../pdfc-ccitt" }
+pdfc-jbig2 = { path = "../../../../pdfc-jbig2" }
+pdfc-jpx = { path = "../../../../pdfc-jpx" }
+pdfc-ccitt-base = { path = "base/pdfc-ccitt-base" }
+pdfc-jbig2-base = { path = "base/pdfc-jbig2-base" }
+pdfc-jpx-base = { path = "base/pdfc-jpx-base" }
+
+# Optimized, with debug assertions and overflow checks in every crate.
+[profile.release]
+opt-level = 3
+debug-assertions = true
+overflow-checks = true

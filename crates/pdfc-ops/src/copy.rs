@@ -1,0 +1,347 @@
+//! Copying pages (and everything they reference) into a new document.
+//! Shared by [`crate::merge`] and [`crate::split`].
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use pdfc_core::{Dictionary, Document, Object, ObjectId};
+
+use crate::merge::MergeError;
+
+const CATALOG_ID: ObjectId = (1, 0);
+const PAGES_ID: ObjectId = (2, 0);
+
+/// Which source objects are copied, and under which new ids.
+struct CopyPlan {
+    /// The selected page ids of the source.
+    selected: HashSet<ObjectId>,
+    /// Source id to output id, for every object copied once.
+    id_map: HashMap<ObjectId, ObjectId>,
+    /// Extra output ids of pages selected more than once.
+    repeats: Vec<(ObjectId, ObjectId)>,
+}
+
+/// Accumulates copied pages and writes the final document.
+pub(crate) struct OutputBuilder<'a> {
+    objects: Vec<(ObjectId, Object<'a>)>,
+    next_object_number: u32,
+    page_ids: Vec<ObjectId>,
+}
+
+impl<'a> OutputBuilder<'a> {
+    pub(crate) fn new() -> Self {
+        Self {
+            objects: Vec::new(),
+            next_object_number: 3,
+            page_ids: Vec::new(),
+        }
+    }
+
+    fn alloc_id(&mut self) -> Result<ObjectId, MergeError> {
+        let number = self.next_object_number;
+        self.next_object_number = number
+            .checked_add(1)
+            .ok_or_else(|| MergeError::Invalid("merged PDF object ID overflow".to_string()))?;
+        Ok((number, 0))
+    }
+
+    /// Copies `selected` pages of `document` (in that order; repeats
+    /// allowed) with every object they reach. `all_pages` lists every page
+    /// of the source so that unselected pages are not dragged in through
+    /// links; references to them become `null`.
+    pub(crate) fn append_pages(
+        &mut self,
+        document: &Document<'a>,
+        all_pages: &[ObjectId],
+        selected: &[ObjectId],
+    ) -> Result<(), MergeError> {
+        assert_ne!(selected, []);
+        let plan = self.plan(document, all_pages, selected)?;
+        let copied = plan.id_map.iter().map(|(&o, &n)| (o, n));
+        let copied: Vec<(ObjectId, ObjectId)> =
+            copied.chain(plan.repeats.iter().copied()).collect();
+        for (old_id, new_id) in copied {
+            if let Some(original) = document.objects.get(&old_id) {
+                self.push_copy(&plan, old_id, new_id, original.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// Like [`OutputBuilder::append_pages`], but consumes `document` and
+    /// moves the copied objects out of it instead of cloning them.
+    pub(crate) fn append_pages_owned(
+        &mut self,
+        mut document: Document<'a>,
+        all_pages: &[ObjectId],
+        selected: &[ObjectId],
+    ) -> Result<(), MergeError> {
+        assert_ne!(selected, []);
+        let plan = self.plan(&document, all_pages, selected)?;
+        // Repeated pages are clones of an object that is moved below.
+        for &(old_id, new_id) in &plan.repeats {
+            if let Some(original) = document.objects.get(&old_id) {
+                self.push_copy(&plan, old_id, new_id, original.clone());
+            }
+        }
+        for (&old_id, &new_id) in &plan.id_map {
+            if let Some(original) = document.objects.remove(&old_id) {
+                self.push_copy(&plan, old_id, new_id, original);
+            }
+        }
+        Ok(())
+    }
+
+    /// Remaps one copied object and adds it to the output.
+    fn push_copy(
+        &mut self,
+        plan: &CopyPlan,
+        old_id: ObjectId,
+        new_id: ObjectId,
+        object: Object<'a>,
+    ) {
+        let mut copy = object;
+        remap_object_references(&mut copy, &plan.id_map);
+        if plan.selected.contains(&old_id) {
+            if let Object::Dictionary(page) = &mut copy {
+                page.set("Parent", Object::Reference(PAGES_ID));
+            }
+        } else if let Object::Stream(stream) = &mut copy {
+            stream.dict.set("Length", stream.content.len());
+        }
+        self.objects.push((new_id, copy));
+    }
+
+    /// Allocates output ids for the selected pages and every object they
+    /// reach, validating each reached object.
+    fn plan(
+        &mut self,
+        document: &Document<'a>,
+        all_pages: &[ObjectId],
+        selected: &[ObjectId],
+    ) -> Result<CopyPlan, MergeError> {
+        let selected_set: HashSet<ObjectId> = selected.iter().copied().collect();
+        let mut excluded = collect_excluded_ids(document, all_pages);
+        excluded.extend(all_pages.iter().filter(|id| !selected_set.contains(id)));
+
+        let mut id_map: HashMap<ObjectId, ObjectId> =
+            HashMap::with_capacity(document.objects.len());
+        let mut queue: VecDeque<ObjectId> = VecDeque::new();
+        let mut repeats: Vec<(ObjectId, ObjectId)> = Vec::new();
+        for &page_id in selected {
+            let new_id = self.alloc_id()?;
+            self.page_ids.push(new_id);
+            if let std::collections::hash_map::Entry::Vacant(slot) = id_map.entry(page_id) {
+                slot.insert(new_id);
+                queue.push_back(page_id);
+            } else {
+                repeats.push((page_id, new_id));
+            }
+        }
+
+        let mut referenced = Vec::new();
+        let mut pending = Vec::new();
+        // Each id is queued at most once (on its first insertion into
+        // `id_map`), so the loop runs at most once per source object.
+        while let Some(old_id) = queue.pop_front() {
+            let Some(object) = document.objects.get(&old_id) else {
+                continue;
+            };
+            crate::merge::validate_supported_object(document, object, &mut pending)?;
+            referenced.clear();
+            let skip_parent = selected_set.contains(&old_id);
+            collect_object_references(object, skip_parent, &mut pending, &mut referenced);
+            for &target_id in &referenced {
+                if excluded.contains(&target_id) || !document.objects.contains_key(&target_id) {
+                    continue;
+                }
+                if let std::collections::hash_map::Entry::Vacant(slot) = id_map.entry(target_id) {
+                    slot.insert(self.alloc_id()?);
+                    queue.push_back(target_id);
+                }
+            }
+        }
+
+        // Every selected page got an id, and at least one was not a repeat.
+        debug_assert!(selected.iter().all(|id| id_map.contains_key(id)));
+        debug_assert!(repeats.len() < selected.len());
+        Ok(CopyPlan {
+            selected: selected_set,
+            id_map,
+            repeats,
+        })
+    }
+
+    /// Adds the page tree and catalog and serialises the document compactly.
+    pub(crate) fn finish(self, version: String) -> Vec<u8> {
+        let mut merged = Document::with_version(version);
+        merged.objects.extend(self.objects);
+        let mut pages = Dictionary::with_capacity(3);
+        pages.set("Type", Object::name("Pages"));
+        pages.set(
+            "Kids",
+            Object::Array(
+                self.page_ids
+                    .iter()
+                    .copied()
+                    .map(Object::Reference)
+                    .collect(),
+            ),
+        );
+        pages.set("Count", self.page_ids.len());
+        merged.objects.insert(PAGES_ID, Object::Dictionary(pages));
+        let mut catalog = Dictionary::with_capacity(2);
+        catalog.set("Type", Object::name("Catalog"));
+        catalog.set("Pages", Object::Reference(PAGES_ID));
+        merged
+            .objects
+            .insert(CATALOG_ID, Object::Dictionary(catalog));
+        merged.trailer.set("Root", Object::Reference(CATALOG_ID));
+        merged.max_id = self.next_object_number.saturating_sub(1);
+        merged.save_modern()
+    }
+}
+
+/// Objects never copied: the catalog, every page-tree ancestor of a page,
+/// object and cross-reference streams, linearization dictionaries, and
+/// every `/Pages` or `/Catalog` dictionary.
+fn collect_excluded_ids(document: &Document<'_>, page_ids: &[ObjectId]) -> HashSet<ObjectId> {
+    let mut excluded = HashSet::with_capacity(page_ids.len() + 16);
+    if let Ok(root_id) = document.trailer.get(b"Root").and_then(Object::as_reference) {
+        excluded.insert(root_id);
+    }
+    let parent_of = |id: ObjectId| {
+        document
+            .objects
+            .get(&id)
+            .and_then(|o| o.as_dict().ok())
+            .and_then(|d| d.get(b"Parent").ok())
+            .and_then(|o| o.as_reference().ok())
+    };
+    for &page_id in page_ids {
+        let mut parent = parent_of(page_id);
+        while let Some(parent_id) = parent {
+            if !excluded.insert(parent_id) {
+                break;
+            }
+            parent = parent_of(parent_id);
+        }
+    }
+    for (&object_id, object) in &document.objects {
+        let is_structural = match object {
+            Object::Stream(stream) => {
+                matches!(stream.dict.type_name(), Some(b"ObjStm" | b"XRef"))
+            }
+            Object::Dictionary(dict) => {
+                dict.has(b"Linearized") || matches!(dict.type_name(), Some(b"Pages" | b"Catalog"))
+            }
+            _ => false,
+        };
+        if is_structural {
+            excluded.insert(object_id);
+        }
+    }
+    excluded
+}
+
+/// Pushes `values` so that the first of them is popped first, which keeps
+/// a stack walk in pre-order (the order a recursive walk would visit).
+pub(crate) fn push_reversed<'o, 'a: 'o>(
+    pending: &mut Vec<&'o Object<'a>>,
+    values: impl Iterator<Item = &'o Object<'a>>,
+) {
+    let mark = pending.len();
+    pending.extend(values);
+    pending[mark..].reverse();
+}
+
+/// Collects outgoing references in pre-order; a page's `/Parent` and a
+/// stream's `/Length` are skipped. `pending` is scratch space for the
+/// walk and is left empty.
+fn collect_object_references<'o, 'a: 'o>(
+    object: &'o Object<'a>,
+    skip_parent: bool,
+    pending: &mut Vec<&'o Object<'a>>,
+    out: &mut Vec<ObjectId>,
+) {
+    assert_eq!(pending.len(), 0);
+    let is_walked = |value: &&Object<'_>| {
+        matches!(
+            value,
+            Object::Reference(_) | Object::Array(_) | Object::Dictionary(_) | Object::Stream(_)
+        )
+    };
+    match object {
+        Object::Dictionary(dict) if skip_parent => {
+            let values = dict.iter().filter(|(key, _)| *key != b"Parent");
+            push_reversed(pending, values.map(|(_, value)| value).filter(is_walked));
+        }
+        _ => pending.push(object),
+    }
+    // Every node is pushed at most once, so the loop runs at most once per
+    // node of `object`.
+    while let Some(node) = pending.pop() {
+        match node {
+            Object::Reference(id) => out.push(*id),
+            Object::Array(items) => push_reversed(pending, items.iter().filter(is_walked)),
+            Object::Dictionary(dict) => {
+                push_reversed(
+                    pending,
+                    dict.iter().map(|(_, value)| value).filter(is_walked),
+                );
+            }
+            Object::Stream(stream) => {
+                let values = stream.dict.iter().filter(|(key, _)| *key != b"Length");
+                push_reversed(pending, values.map(|(_, value)| value).filter(is_walked));
+            }
+            _ => {}
+        }
+    }
+    debug_assert_eq!(pending.len(), 0);
+}
+
+/// Rewrites references through `id_map`; references to objects that were
+/// not copied become `null`. The order of the walk does not matter here.
+fn remap_object_references(object: &mut Object<'_>, id_map: &HashMap<ObjectId, ObjectId>) {
+    // Only nested containers go on the stack, so flat objects allocate
+    // nothing.
+    let mut pending = Vec::new();
+    remap_value(object, id_map, &mut pending);
+    // Every container is pushed at most once, so the loop runs at most once
+    // per node of `object`.
+    while let Some(node) = pending.pop() {
+        match node {
+            Object::Array(items) => {
+                for item in items {
+                    remap_value(item, id_map, &mut pending);
+                }
+            }
+            Object::Dictionary(dict) => {
+                for (_, value) in dict.iter_mut() {
+                    remap_value(value, id_map, &mut pending);
+                }
+            }
+            Object::Stream(stream) => {
+                for (_, value) in stream.dict.iter_mut() {
+                    remap_value(value, id_map, &mut pending);
+                }
+            }
+            _ => unreachable!("only containers are pushed"),
+        }
+    }
+}
+
+/// Remaps `value` if it is a reference, or queues it if it is a container.
+fn remap_value<'o, 'a>(
+    value: &'o mut Object<'a>,
+    id_map: &HashMap<ObjectId, ObjectId>,
+    pending: &mut Vec<&'o mut Object<'a>>,
+) {
+    match value {
+        Object::Reference(id) => match id_map.get(id) {
+            Some(&new_id) => *id = new_id,
+            None => *value = Object::Null,
+        },
+        Object::Array(_) | Object::Dictionary(_) | Object::Stream(_) => pending.push(value),
+        _ => {}
+    }
+}

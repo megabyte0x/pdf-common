@@ -1,0 +1,388 @@
+//! Decryption of documents protected by the standard security handler
+//! (ISO 32000-1 §7.6, ISO 32000-2 §7.6).
+//!
+//! Public-key handlers and unknown revisions are reported as
+//! [`Error::Unsupported`]. Encryption on save lives in [`write`].
+
+mod standard;
+pub(crate) mod write;
+
+use pdfc_crypto::{aes, md5, rc4};
+
+use crate::dictionary::Dictionary;
+use crate::error::{Error, Result};
+use crate::object::{Object, ObjectId};
+
+use standard::StandardParams;
+use write::{EncryptionAlgorithm, Permissions};
+
+/// Which password opened an encrypted document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordKind {
+    /// The document's user password.
+    User,
+    /// The document's owner password.
+    Owner,
+}
+
+/// How an encrypted document was opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecryptionInfo {
+    /// The password that authenticated.
+    pub password: PasswordKind,
+    /// Standard security handler revision (`/R`, 2..=6).
+    pub revision: u8,
+    /// The `/P` value as permissions (what the user password allows).
+    pub permissions: Permissions,
+    /// The matching algorithm for re-encryption, `None` for identity crypt filters.
+    pub algorithm: Option<EncryptionAlgorithm>,
+    /// `/EncryptMetadata`.
+    pub encrypt_metadata: bool,
+}
+
+/// How one class of data (strings, streams, or a named crypt filter) is
+/// encrypted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CryptMethod {
+    Identity,
+    Rc4,
+    AesV2,
+    AesV3,
+}
+
+/// A ready-to-use decryptor holding the file key.
+pub(crate) struct SecurityHandler {
+    key: Vec<u8>,
+    // AESV3 writers use one file key but a fresh IV for every object.
+    writer_cipher: Option<Box<aes::Aes>>,
+    strings: CryptMethod,
+    streams: CryptMethod,
+    named: Vec<(Vec<u8>, CryptMethod)>,
+    encrypt_metadata: bool,
+    password: PasswordKind,
+    revision: u8,
+    permissions: i64,
+    algorithm: Option<EncryptionAlgorithm>,
+}
+
+fn bytes_of<'a>(dict: &'a Dictionary<'_>, key: &[u8]) -> &'a [u8] {
+    dict.get(key).and_then(Object::as_str).unwrap_or(&[])
+}
+
+impl SecurityHandler {
+    /// Validates `password` (user first, then owner) against the
+    /// encryption dictionary and derives the file key.
+    pub(crate) fn new(encrypt: &Dictionary<'_>, first_id: &[u8], password: &[u8]) -> Result<Self> {
+        if encrypt.get(b"Filter").and_then(Object::as_name).ok() != Some(b"Standard".as_slice()) {
+            return Err(Error::Unsupported("non-standard security handler"));
+        }
+        let version = encrypt.get(b"V").and_then(Object::as_i64).unwrap_or(0);
+        let revision = encrypt
+            .get(b"R")
+            .and_then(Object::as_i64)
+            .map_err(|_| Error::Decryption("missing /R"))?;
+        let encrypt_metadata = encrypt
+            .get(b"EncryptMetadata")
+            .and_then(Object::as_bool)
+            .unwrap_or(true);
+        let length_bits = encrypt
+            .get(b"Length")
+            .and_then(Object::as_i64)
+            .unwrap_or(40);
+
+        let (strings, streams, named, key_length) = match version {
+            1 => (CryptMethod::Rc4, CryptMethod::Rc4, Vec::new(), 5),
+            2 => {
+                let bytes = usize::try_from(length_bits / 8).unwrap_or(5).clamp(5, 16);
+                (CryptMethod::Rc4, CryptMethod::Rc4, Vec::new(), bytes)
+            }
+            4 | 5 => {
+                let named = crypt_filters(encrypt)?;
+                let lookup = |key: &[u8]| -> Result<CryptMethod> {
+                    let name = encrypt
+                        .get(key)
+                        .and_then(Object::as_name)
+                        .unwrap_or(b"Identity");
+                    find_method(&named, name)
+                };
+                let key_length = if version == 5 { 32 } else { 16 };
+                (lookup(b"StrF")?, lookup(b"StmF")?, named, key_length)
+            }
+            _ => return Err(Error::Unsupported("encryption algorithm version")),
+        };
+        let params = StandardParams {
+            revision,
+            key_length,
+            owner: bytes_of(encrypt, b"O"),
+            user: bytes_of(encrypt, b"U"),
+            owner_encrypted: bytes_of(encrypt, b"OE"),
+            user_encrypted: bytes_of(encrypt, b"UE"),
+            permissions: encrypt.get(b"P").and_then(Object::as_i64).unwrap_or(0),
+            first_id,
+            encrypt_metadata,
+        };
+        if (version == 5) != matches!(revision, 5 | 6) {
+            return Err(Error::Unsupported("inconsistent /V and /R"));
+        }
+        let (key, password_kind) = standard::file_key(&params, password)?;
+        let revision = u8::try_from(revision)
+            .map_err(|_| Error::Unsupported("standard security handler revision"))?;
+        debug_assert!((2..=6).contains(&revision));
+        let algorithm = match (version, streams) {
+            (_, CryptMethod::Identity) => None,
+            (1, _) => Some(EncryptionAlgorithm::Rc4_40),
+            (2, _) => Some(if key_length == 5 {
+                EncryptionAlgorithm::Rc4_40
+            } else {
+                EncryptionAlgorithm::Rc4_128
+            }),
+            (4, CryptMethod::AesV2) => Some(EncryptionAlgorithm::Aes128),
+            (4, CryptMethod::Rc4) => Some(EncryptionAlgorithm::Rc4_128),
+            (5, _) => Some(EncryptionAlgorithm::Aes256),
+            _ => None,
+        };
+        // `/V` fixes the key length, and `/V 5` goes with revisions 5 and 6.
+        assert_eq!(key.len(), key_length);
+        Ok(Self {
+            key,
+            writer_cipher: None,
+            strings,
+            streams,
+            named,
+            encrypt_metadata,
+            password: password_kind,
+            revision,
+            permissions: params.permissions,
+            algorithm,
+        })
+    }
+
+    pub(crate) fn info(&self) -> DecryptionInfo {
+        DecryptionInfo {
+            password: self.password,
+            revision: self.revision,
+            permissions: Permissions::from_p(self.permissions),
+            algorithm: self.algorithm,
+            encrypt_metadata: self.encrypt_metadata,
+        }
+    }
+
+    /// Per-object key (Algorithm 1) for RC4 and AESV2; the file key itself
+    /// for AESV3.
+    fn object_key(&self, (number, generation): ObjectId, method: CryptMethod) -> Vec<u8> {
+        debug_assert!(matches!(self.key.len(), 5..=16 | 32));
+        if method == CryptMethod::AesV3 {
+            return self.key.clone();
+        }
+        let mut hasher = md5::Md5::new();
+        hasher.update(&self.key);
+        hasher.update(&number.to_le_bytes()[..3]);
+        hasher.update(&generation.to_le_bytes());
+        if method == CryptMethod::AesV2 {
+            hasher.update(b"sAlT");
+        }
+        let digest = hasher.finalize();
+        digest[..(self.key.len() + 5).min(16)].to_vec()
+    }
+
+    fn decrypt_bytes(&self, id: ObjectId, method: CryptMethod, data: &[u8]) -> Result<Vec<u8>> {
+        match method {
+            CryptMethod::Identity => Ok(data.to_vec()),
+            CryptMethod::Rc4 => {
+                rc4::rc4(&self.object_key(id, method), data).map_err(|_| Error::Decryption("RC4"))
+            }
+            CryptMethod::AesV2 | CryptMethod::AesV3 => {
+                let Some((iv, body)) = data.split_first_chunk::<16>() else {
+                    // Too short to hold an IV: treat as empty.
+                    return Ok(Vec::new());
+                };
+                if body.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let key = self.object_key(id, method);
+                if let Ok(plain) = aes::cbc_decrypt_pkcs7(&key, iv, body) {
+                    return Ok(plain);
+                }
+                // Bad padding or a damaged length: keep the whole blocks
+                // without removing padding rather than failing the load.
+                let whole = body.len() - body.len() % 16;
+                if whole == 0 {
+                    return Ok(Vec::new());
+                }
+                aes::cbc_decrypt_no_padding(&key, iv, &body[..whole])
+                    .map_err(|_| Error::Decryption("AES"))
+            }
+        }
+    }
+
+    /// Decrypts every string and stream inside the indirect object `id`.
+    ///
+    /// This recurses once per nesting level. Loaded objects nest at most
+    /// `LoadOptions::max_nesting` deep, as the parser enforces. It stays
+    /// recursive because a stream nested in a value (possible in a document
+    /// edited before [`crate::Document::decrypt`]) must have its dictionary
+    /// decrypted before its content, and that post-order step would need to
+    /// hold the dictionary while its values sit on an explicit stack.
+    pub(crate) fn decrypt_object(&self, id: ObjectId, object: &mut Object<'_>) -> Result<()> {
+        match object {
+            Object::String(bytes, _) => {
+                *bytes = self.decrypt_bytes(id, self.strings, bytes)?;
+            }
+            Object::Array(items) => {
+                for item in items {
+                    self.decrypt_object(id, item)?;
+                }
+            }
+            Object::Dictionary(dict) => {
+                for (_, value) in dict.iter_mut() {
+                    self.decrypt_object(id, value)?;
+                }
+            }
+            Object::Stream(stream) => {
+                for (_, value) in stream.dict.iter_mut() {
+                    self.decrypt_object(id, value)?;
+                }
+                let is_metadata = stream.dict.has_type(b"Metadata");
+                if is_metadata && !self.encrypt_metadata {
+                    return Ok(());
+                }
+                let method = self.stream_method(&stream.dict)?;
+                // `set_content` keeps `/Length` equal to the decrypted size
+                // (AES adds an IV and padding, so the stored length is stale).
+                let plain = self.decrypt_bytes(id, method, &stream.content)?;
+                stream.set_content(plain);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Encrypts `data` for object `id`; AES output starts with a fresh IV.
+    fn encrypt_bytes(
+        &self,
+        id: ObjectId,
+        method: CryptMethod,
+        data: &[u8],
+        rng: &mut pdfc_crypto::random::HashDrbg,
+    ) -> Vec<u8> {
+        match method {
+            CryptMethod::Identity => data.to_vec(),
+            // Key lengths are 5 to 16 bytes, which RC4 accepts.
+            CryptMethod::Rc4 => rc4::rc4(&self.object_key(id, method), data).unwrap_or_default(),
+            CryptMethod::AesV2 | CryptMethod::AesV3 => {
+                let iv: [u8; 16] = rng.bytes();
+                // Keys are 16 or 32 bytes, which AES accepts.
+                let sealed = if let Some(cipher) = &self.writer_cipher {
+                    assert_eq!(method, CryptMethod::AesV3);
+                    cipher.cbc_encrypt_pkcs7(&iv, data)
+                } else {
+                    let key = self.object_key(id, method);
+                    aes::cbc_encrypt_pkcs7(&key, &iv, data).unwrap_or_default()
+                };
+                debug_assert!(sealed.len() >= 16);
+                let mut out = Vec::with_capacity(16 + sealed.len());
+                out.extend_from_slice(&iv);
+                out.extend_from_slice(&sealed);
+                out
+            }
+        }
+    }
+
+    /// Encrypts every string and stream inside the indirect object `id`
+    /// (recursing once per nesting level, as [`Self::decrypt_object`]).
+    fn encrypt_object(
+        &self,
+        id: ObjectId,
+        object: &mut Object<'_>,
+        rng: &mut pdfc_crypto::random::HashDrbg,
+    ) {
+        match object {
+            Object::String(bytes, _) => {
+                *bytes = self.encrypt_bytes(id, self.strings, bytes, rng);
+            }
+            Object::Array(items) => {
+                for item in items {
+                    self.encrypt_object(id, item, rng);
+                }
+            }
+            Object::Dictionary(dict) => {
+                for (_, value) in dict.iter_mut() {
+                    self.encrypt_object(id, value, rng);
+                }
+            }
+            Object::Stream(stream) => {
+                for (_, value) in stream.dict.iter_mut() {
+                    self.encrypt_object(id, value, rng);
+                }
+                if stream.dict.has_type(b"XRef")
+                    || (stream.dict.has_type(b"Metadata") && !self.encrypt_metadata)
+                {
+                    return;
+                }
+                let sealed = self.encrypt_bytes(id, self.streams, &stream.content, rng);
+                stream.set_content(sealed);
+            }
+            _ => {}
+        }
+    }
+
+    /// The method for a stream: a leading `/Crypt` filter names its own
+    /// crypt filter, otherwise `/StmF` applies.
+    fn stream_method(&self, dict: &Dictionary<'_>) -> Result<CryptMethod> {
+        let first_filter = match dict.get(b"Filter") {
+            Ok(Object::Name(name)) => Some(name.as_slice()),
+            Ok(Object::Array(items)) => items.first().and_then(|o| o.as_name().ok()),
+            _ => None,
+        };
+        if first_filter != Some(b"Crypt".as_slice()) {
+            return Ok(self.streams);
+        }
+        let params = match dict.get(b"DecodeParms") {
+            Ok(Object::Dictionary(params)) => Some(params),
+            Ok(Object::Array(items)) => items.first().and_then(|o| o.as_dict().ok()),
+            _ => None,
+        };
+        let name = params
+            .and_then(|p| p.get(b"Name").ok())
+            .and_then(|o| o.as_name().ok())
+            .unwrap_or(b"Identity");
+        find_method(&self.named, name)
+    }
+}
+
+/// Reads the `/CF` dictionary of a version 4 or 5 encryption dictionary.
+fn crypt_filters(encrypt: &Dictionary<'_>) -> Result<Vec<(Vec<u8>, CryptMethod)>> {
+    let Ok(Object::Dictionary(filters)) = encrypt.get(b"CF") else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (name, value) in filters.iter() {
+        let Ok(filter) = value.as_dict() else {
+            continue;
+        };
+        let method = match filter
+            .get(b"CFM")
+            .and_then(Object::as_name)
+            .unwrap_or(b"None")
+        {
+            b"None" => CryptMethod::Identity,
+            b"V2" => CryptMethod::Rc4,
+            b"AESV2" => CryptMethod::AesV2,
+            b"AESV3" => CryptMethod::AesV3,
+            _ => return Err(Error::Unsupported("crypt filter method")),
+        };
+        out.push((name.to_vec(), method));
+    }
+    Ok(out)
+}
+
+fn find_method(named: &[(Vec<u8>, CryptMethod)], name: &[u8]) -> Result<CryptMethod> {
+    if name == b"Identity" {
+        return Ok(CryptMethod::Identity);
+    }
+    named
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, method)| *method)
+        .ok_or(Error::Decryption("undefined crypt filter"))
+}

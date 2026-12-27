@@ -1,0 +1,25 @@
+# The png crate's own decoder benchmark (image-rs/image-png 0.18.1,
+# `benches/decoder.rs`) replayed through pdfc-png and png side by side. Its
+# own workspace: it is not part of the pdf-common build.
+[package]
+name = "pdfc-png-upstream"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[dependencies]
+pdfc-png = { path = "../../../pdfc-png" }
+png = "=0.18.1"
+# Only to write the generated stored-block images exactly as upstream's
+# `src/test_utils.rs` does; both are dependencies of png 0.18.1 itself.
+fdeflate = "=0.3.7"
+crc32fast = "=1.5.6"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"

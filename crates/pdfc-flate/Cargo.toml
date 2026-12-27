@@ -1,0 +1,50 @@
+[package]
+name = "pdfc-flate"
+description = "DEFLATE, zlib, CRC-32 and Adler-32, written from scratch (replaces flate2, miniz_oxide, zlib-rs, crc32fast, adler2, pako)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+build = "build.rs"
+
+[dependencies]
+
+
+# The workspace lints, except that `unsafe_code` is `deny` rather than
+# `forbid`: the x86-64 SIMD checksum kernels and the BMI1/BMI2 builds of
+# the inflate and deflate loops need one `unsafe` call each to enter a
+# `#[target_feature]` function after a runtime CPU feature check, and the
+# SIMD kernels load vectors from length-checked slices.
+# Every such item carries `#[allow(unsafe_code)]` and a SAFETY comment.
+# Keep the rest in sync with the workspace `Cargo.toml`.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pdfc_avx512)"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_lossless = "allow"
+module_name_repetitions = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "allow"
+dbg_macro = "deny"
+todo = "deny"
+print_stdout = "warn"
+# Hot loops are force-inlined into `#[target_feature]` (BMI2) instances of
+# the codec, which only works when the whole loop is inlined.
+inline_always = "allow"

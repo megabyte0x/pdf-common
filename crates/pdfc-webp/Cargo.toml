@@ -1,0 +1,46 @@
+[package]
+name = "pdfc-webp"
+description = "WebP decoder and encoder (lossy VP8, lossless VP8L, alpha, animation), written from scratch (replaces libwebp)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+
+# The workspace lints, except that `unsafe_code` is `deny` rather than
+# `forbid`: the hot pixel kernels have NEON and SSE2/SSSE3 builds, entered with one `unsafe`
+# call each, whose vector loads and stores go through fixed-size arrays.
+# Those items carry `#[allow(unsafe_code)]` and a SAFETY comment. Keep the
+# rest in sync with the workspace `Cargo.toml`.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Codecs and parsers convert between integer widths on purpose; each cast is
+# bounds-checked by the surrounding logic, so these pedantic lints are noise.
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_lossless = "allow"
+module_name_repetitions = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "allow"
+dbg_macro = "deny"
+todo = "deny"
+print_stdout = "warn"
+# Entropy decoders are force-inlined so that their state stays in registers.
+inline_always = "allow"

@@ -1,0 +1,19 @@
+[package]
+name = "jpx-streams"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# hayro-jpeg2000's own benchmark rule (benches/src/jpx_decode_bench.rs at
+# 3edadef) applied to its conformance streams, with pdfc-jpx alongside.
+# Kept out of the main workspace.
+[workspace]
+
+[dependencies]
+pdfc-jpx = { path = "../../../../pdfc-jpx" }
+hayro-jpeg2000 = { version = "=0.6.0", default-features = false, features = ["std", "simd"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3

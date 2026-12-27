@@ -1,0 +1,16 @@
+{
+ "platform": "Intel Xeon @ 2.10 GHz (family 6 model 207, a 5th-generation Xeon Scalable; AVX-512, VNNI, SHA, VAES), 4 vCPUs in a cloud VM, 15 GB RAM, Ubuntu 24.04, x86-64",
+ "short": "Intel Xeon (5th gen), 4 vCPUs, Linux x86-64",
+ "date": "2026-12-23 and 2026-12-24",
+ "commit": "f342fee",
+ "before_commit": "6e70725",
+ "rust": "1.100.1",
+ "malloc": "glibc.malloc.mmap_threshold=268435456:glibc.malloc.trim_threshold=268435456",
+ "not_measured": [
+  "pdf-lib, pptxgenjs, Ghostscript and LibreOffice rows (creation, editing n-up and stamp, pptx, Office): those reference tools weren't installed for this run. They measured 15\u00d7 to 41,590\u00d7 on the Mac.",
+  "Indic shaping rows (Bengali, Devanagari, Gujarati, Gurmukhi): they use macOS system fonts.",
+  "PyMuPDF and pdf.js context rows in the reading group.",
+  "Font pages use Liberation Sans, Serif and Mono in place of Arial, Times New Roman and Courier New, for both engines.",
+  "Fonts for the font and engines groups are the Ubuntu packages (DejaVu Sans 2.37, Inter 4.0); the pinned files named in engines.md weren't available."
+ ]
+}

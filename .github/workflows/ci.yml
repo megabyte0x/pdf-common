@@ -1,0 +1,154 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUSTFLAGS: -D warnings
+
+jobs:
+  changes:
+    name: Detect Rust-relevant changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ github.event_name != 'pull_request' || steps.filter.outputs.rust == 'true' }}
+    steps:
+      - uses: dorny/paths-filter@v3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          predicate-quantifier: every
+          filters: |
+            rust:
+              - '**'
+              - '!**/*.md'
+              - '!docs/**'
+
+  check:
+    name: Lint, build and test
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - name: No external dependencies in library crates
+        run: python3 scripts/check-no-external-deps.py
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --locked --workspace --exclude pdfc-bench --all-targets -- -D clippy::undocumented_unsafe_blocks
+      - name: Test
+        run: cargo test --locked --workspace --exclude pdfc-bench
+      - name: Each pdfc group builds by itself
+        run: |
+          for group in pdf read create compress images fonts ocr office archives web; do
+            cargo clippy --locked -p pdfc --features "$group"
+          done
+      - name: Docs
+        run: cargo doc --locked --workspace --exclude pdfc-bench --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: WASM build
+        run: cargo build --locked -p pdfc-wasm --target wasm32-unknown-unknown --profile wasm
+
+  msrv:
+    name: Minimum supported Rust (1.88)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - run: cargo check --locked --workspace --exclude pdfc-bench
+        env:
+          RUSTFLAGS: ""
+
+  arm64:
+    name: ARM64 lint and test (NEON paths)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy (aarch64 cfg branches)
+        run: cargo clippy --locked --workspace --exclude pdfc-bench --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
+      - name: Test
+        run: cargo test --locked --workspace --exclude pdfc-bench
+      - name: Parity against replaced decoders
+        run: cargo test --locked -p pdfc-bench --test jpeg_decode_parity --test png_parity
+
+  parity:
+    name: Parity tests against replaced libraries, benchmarks compile
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --locked -p pdfc-bench
+      - name: Benchmarks compile (dev profile)
+        run: cargo build --locked -p pdfc-bench --benches
+
+  bench-release:
+    name: Benchmarks compile (release profile)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo bench --locked -p pdfc-bench --no-run
+
+  ci-result:
+    name: CI result
+    if: always()
+    needs: [changes, check, msrv, arm64, parity, bench-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if a job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1

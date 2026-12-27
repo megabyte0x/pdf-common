@@ -1,0 +1,27 @@
+[package]
+name = "pdfc-build"
+description = "PDF creation, drawing and resource embedding"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+pdfc-shape.workspace = true
+pdfc-core.workspace = true
+pdfc-ops.workspace = true
+pdfc-font.workspace = true
+pdfc-png.workspace = true
+pdfc-jpeg.workspace = true
+pdfc-ocr.workspace = true
+pdfc-sanitize.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+pdfc-render.workspace = true
+pdfc-text.workspace = true
+pdfc-flate.workspace = true

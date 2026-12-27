@@ -1,0 +1,20 @@
+[package]
+name = "ccitt-corpus"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Port of fax's `benches/unified_corpus.rs` (branch bench/unified-corpus,
+# commit a3afbbc) to the released fax 0.3.0 API, with pdfc-ccitt and
+# hayro-ccitt decoding the same streams. Kept out of the main workspace.
+[workspace]
+
+[dependencies]
+pdfc-ccitt = { path = "../../../../pdfc-ccitt" }
+fax = "=0.3.0"
+hayro-ccitt = "=0.6.0"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3

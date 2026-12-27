@@ -1,0 +1,66 @@
+[package]
+name = "pdfc"
+description = "PDF toolkit in Rust with no third-party dependencies: turn on only the groups you need"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[features]
+default = []
+# Open, repair, decrypt, merge, split, edit and save PDFs.
+pdf = ["dep:pdfc-core", "dep:pdfc-crypto", "dep:pdfc-ops"]
+# Extract text and outlines, and turn pages into images.
+read = ["dep:pdfc-core", "dep:pdfc-content", "dep:pdfc-text", "dep:pdfc-render", "dep:pdfc-raster"]
+# Build new PDFs with text, drawings, images and fonts.
+create = ["dep:pdfc-build"]
+# Shrink PDFs and convert them to PDF/A.
+compress = ["dep:pdfc-compress"]
+# JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles.
+images = ["dep:pdfc-jpeg", "dep:pdfc-png", "dep:pdfc-webp", "dep:pdfc-jpx", "dep:pdfc-jbig2", "dep:pdfc-ccitt", "dep:pdfc-color"]
+# Fonts, text shaping and character encodings.
+fonts = ["dep:pdfc-font", "dep:pdfc-shape", "dep:pdfc-encoding"]
+# Read printed text from images.
+ocr = ["dep:pdfc-ocr"]
+# Convert DOCX, XLSX and PPTX to PDF, and write PowerPoint files.
+office = ["dep:pdfc-office", "dep:pdfc-pptx"]
+# DEFLATE, zlib and ZIP.
+archives = ["dep:pdfc-flate", "dep:pdfc-zip"]
+# Small HTTP server and HTML, SVG and MathML sanitizer.
+web = ["dep:pdfc-http", "dep:pdfc-sanitize"]
+
+[dependencies]
+pdfc-build = { workspace = true, optional = true }
+pdfc-ccitt = { workspace = true, optional = true }
+pdfc-color = { workspace = true, optional = true }
+pdfc-compress = { workspace = true, optional = true }
+pdfc-content = { workspace = true, optional = true }
+pdfc-core = { workspace = true, optional = true }
+pdfc-crypto = { workspace = true, optional = true }
+pdfc-encoding = { workspace = true, optional = true }
+pdfc-flate = { workspace = true, optional = true }
+pdfc-font = { workspace = true, optional = true }
+pdfc-http = { workspace = true, optional = true }
+pdfc-jbig2 = { workspace = true, optional = true }
+pdfc-jpeg = { workspace = true, optional = true }
+pdfc-jpx = { workspace = true, optional = true }
+pdfc-ocr = { workspace = true, optional = true }
+pdfc-office = { workspace = true, optional = true }
+pdfc-ops = { workspace = true, optional = true }
+pdfc-png = { workspace = true, optional = true }
+pdfc-pptx = { workspace = true, optional = true }
+pdfc-raster = { workspace = true, optional = true }
+pdfc-render = { workspace = true, optional = true }
+pdfc-sanitize = { workspace = true, optional = true }
+pdfc-shape = { workspace = true, optional = true }
+pdfc-text = { workspace = true, optional = true }
+pdfc-webp = { workspace = true, optional = true }
+pdfc-zip = { workspace = true, optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true

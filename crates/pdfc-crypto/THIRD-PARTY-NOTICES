@@ -1,0 +1,5 @@
+src/sha2/arm.rs runs its SHA-256 rounds in the instruction order of
+sha256_block_armv8 from OpenSSL (https://www.openssl.org):
+
+Copyright The OpenSSL Project Authors. All Rights Reserved.
+Licensed under the Apache License 2.0. See LICENSE.

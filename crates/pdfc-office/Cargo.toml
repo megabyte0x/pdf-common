@@ -1,0 +1,27 @@
+[package]
+name = "pdfc-office"
+description = "OOXML document conversion to PDF"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+pdfc-build.workspace = true
+pdfc-font.workspace = true
+pdfc-jpeg.workspace = true
+pdfc-png.workspace = true
+pdfc-shape.workspace = true
+pdfc-zip.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+pdfc-core.workspace = true
+pdfc-ops.workspace = true
+pdfc-pptx.workspace = true
+pdfc-render.workspace = true
+pdfc-text.workspace = true

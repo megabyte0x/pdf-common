@@ -1,0 +1,5 @@
+/target
+**/*.rs.bk
+/bench-output
+node_modules/
+crates/pdfc-bench/.venv/

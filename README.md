@@ -1,0 +1,108 @@
+# pdf-common
+
+From-scratch Rust implementations of the libraries a PDF toolchain depends on. Every library crate here is written from the public specifications with **no third-party dependencies**, so the whole stack is ours to audit, optimise and ship.
+
+Each crate is a *candidate*: it is compared with a reference implementation (`crates/pdfc-bench`) and replaces it only once it matches its behaviour and is at least 50% faster.
+
+## Install what you need
+
+Every library is its own crate, so you can add just one, such as `cargo add pdfc-png`. To add several of the same kind, use `pdfc` and turn on a group. Nothing is on by default.
+
+```sh
+cargo add pdfc --features pdf,images
+```
+
+| Group | Crates | What it does |
+| --- | --- | --- |
+| `pdf` | `pdfc-core`, `pdfc-crypto`, `pdfc-ops` | Open, repair, decrypt, merge, split, edit and save PDFs |
+| `read` | `pdfc-core`, `pdfc-content`, `pdfc-text`, `pdfc-render`, `pdfc-raster` | Extract text and outlines, and turn pages into images |
+| `create` | `pdfc-build` | Build new PDFs with text, drawings, images and fonts |
+| `compress` | `pdfc-compress` | Shrink PDFs and convert them to PDF/A |
+| `images` | `pdfc-jpeg`, `pdfc-png`, `pdfc-webp`, `pdfc-jpx`, `pdfc-jbig2`, `pdfc-ccitt`, `pdfc-color` | JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles |
+| `fonts` | `pdfc-font`, `pdfc-shape`, `pdfc-encoding` | Fonts, text shaping and character encodings |
+| `ocr` | `pdfc-ocr` | Read printed text from images |
+| `office` | `pdfc-office`, `pdfc-pptx` | Convert DOCX, XLSX and PPTX to PDF, and write PowerPoint files |
+| `archives` | `pdfc-flate`, `pdfc-zip` | DEFLATE, zlib and ZIP |
+| `web` | `pdfc-http`, `pdfc-sanitize` | Small HTTP server and HTML, SVG and MathML sanitizer |
+
+A group also brings in the crates it's built on. For example, `read` needs the image and font crates to draw pages.
+
+## Crates
+
+| Crate | Reference or use | What it covers today |
+| --- | --- | --- |
+| `pdfc-flate` | flate2, miniz_oxide, zlib-rs, crc32fast, adler2 (Rust); pako (JS) | Raw DEFLATE and zlib compress/decompress (levels 0–9), CRC-32, Adler-32, output limits, tolerant mode for truncated PDF streams |
+| `pdfc-crypto` | md-5, sha2, aes, cbc, ecb (via lopdf); spark-md5 (JS) | MD5, SHA-256/384/512, RC4, constant-time AES-128/192/256 with hardware acceleration and a bit-sliced fallback, CBC/ECB, for PDF security handlers and fingerprints |
+| `pdfc-core` | lopdf 0.47, nom, weezl | PDF object model, hardened parser (xref tables and streams, object streams, incremental updates, xref recovery), filters (Flate + predictors, LZW, ASCIIHex, ASCII85, RunLength), Standard Security Handler decryption R2–R6, classic and compressed (object-stream) writer |
+| `pdfc-ops` | lopdf, pdf-lib, coherentpdf, PyMuPDF | Size analysis, merge, rotation, page selection and splitting, crop and scale, imposition, stamps, redaction, bookmarks, labels, metadata and attachments. Encryption on save lives in `pdfc-core` |
+| `pdfc-wasm` | wasm-bindgen | Selected PDF operations over a small C ABI without wasm-bindgen glue |
+| `pdfc-zip` | jszip, `zip` | ZIP reader and writer, stored/deflate, ZIP64, zip-slip path checks, EPUB-safe `mimetype` layout |
+| `pdfc-jpeg` | MozJPEG, jpeg-encoder, jpeg-decoder, zune-jpeg | Baseline encoding, sequential and progressive Huffman decoding, scaling, metadata and JFIF density patching |
+| `pdfc-encoding` | encoding_rs | WHATWG codecs, streaming conversion, PDF encodings, glyph names and text strings |
+| `pdfc-font` | fontkit, ttf-parser, rustybuzz, subsetter | OpenType, TrueType, collections and WOFF/WOFF2, outlines, basic layout and TrueType/CFF subsetting |
+| `pdfc-png` | png, upng | PNG read/write and APNG frame decoding without compositing |
+| `pdfc-webp` | libwebp, image-webp | Lossy and lossless still images, animation decoding |
+| `pdfc-raster` | tiny-skia | Paths, strokes, clips, images, gradients, masks and PDF transparency groups |
+| `pdfc-sanitize` | DOMPurify, ammonia | HTML, SVG and MathML parsing, filtering and serialisation |
+| `pdfc-http` | FlyingFox, tiny_http | Embedded HTTP/1.1 server, routing, static files, WebSockets and a C ABI |
+| `pdfc-pptx` | pptxgenjs | Write new presentations with text, shapes, images, tables and charts |
+| `pdfc-ocr` | Tesseract | Printed text recognition using caller-supplied LSTM traineddata |
+| `pdfc-content` | PDF content interpreter | Page traversal, graphics state, images and nested form events |
+| `pdfc-text` | pdf.js, PyMuPDF | Text, glyph positions, outlines and destinations |
+| `pdfc-render` | PDFium, pdf.js | Rasterize page content with embedded or caller-supplied fonts |
+| `pdfc-build` | pdf-lib, jsPDF | Drawing, fonts, images, embedded pages and basic HTML text |
+| `pdfc-compress` | Ghostscript | Stream recompression and optional JPEG downsampling |
+| `pdfc-office` | LibreOffice | [DOCX, XLSX and PPTX conversion and limits](docs/MEG-117.md) |
+| `pdfc-ccitt` | T.4 / T.6 | Group 3 and Group 4 monochrome fax decoding |
+| `pdfc-jbig2` | T.88 | Embedded single-page JBIG2 with independent MMR regions |
+| `pdfc-jpx` | JPEG 2000 Part 1 | Lossless grayscale JP2 and J2K with one tile and up to one decomposition |
+| `pdfc-color` | PDF color spaces | Indexed RGB, CalGray and matrix-based RGB ICC profiles |
+| `pdfc-shape` | OpenType | Positioned Latin runs and a restricted Arabic joining API for TrueType PDF creation |
+| `pdfc-bench` | — | Head-to-heads against each replaced library on a std-only timing harness. The only crate allowed external dependencies (the compared libraries themselves); never shipped |
+
+The full library map, with licences and what is still to be built, is in [docs/LIBRARY_MAP.md](docs/LIBRARY_MAP.md). The staged plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Engineering standards
+
+- **No external dependencies** in library crates. `scripts/check-no-external-deps.py` enforces it in CI.
+- **`unsafe` is forbidden by default.** Local exceptions cover C interfaces in `pdfc-wasm` and `pdfc-http`, and CPU-specific acceleration in `pdfc-flate`, `pdfc-crypto`, `pdfc-encoding`, `pdfc-jpeg`, `pdfc-png`, `pdfc-webp`, `pdfc-raster` and `pdfc-ocr`.
+- **Hostile input is the default.** Parsers never panic on malformed data, bound every allocation that input controls, and cap nesting, object counts, decompressed size and `/Prev` chains.
+- **[TigerStyle](https://tigerstyle.dev).** See the [resource limits and review notes](docs/TIGERSTYLE.md). Functions assert their arguments, invariants and results, including what must not happen: `assert!` at API and block boundaries, `debug_assert!` inside per-byte and per-symbol loops so release speed is unchanged, `const` assertions between constants, and never an assertion on input, which still gets an error. Loops have evident bounds and input-driven sizes explicit limits, parsers avoid recursion (or keep a hard depth limit), allocations are sized up front and kept out of hot loops, and names are big-endian (`MATCH_LENGTH_MAX`, `WINDOW_SIZE_BYTES`).
+- **Original code only.** Implementations follow RFC 1950/1951, FIPS 180-4/197, RFC 1321, ITU T.81, PKWARE APPNOTE and ISO 32000. No source code of the replaced libraries is copied. One ARM kernel in `pdfc-crypto` runs its SHA-256 rounds in the same instruction order as OpenSSL's.
+- Clippy pedantic, rustdoc on every public item, `rustfmt`, MSRV 1.88, Rust 2024 edition.
+
+## Build and check
+
+```sh
+export RUSTFLAGS="-D warnings"
+python3 scripts/check-no-external-deps.py
+cargo fmt --all --check
+cargo build --workspace --exclude pdfc-bench
+cargo clippy --workspace --exclude pdfc-bench --all-targets -- -D clippy::undocumented_unsafe_blocks
+cargo test --workspace --exclude pdfc-bench
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude pdfc-bench --no-deps
+cargo build -p pdfc-wasm --target wasm32-unknown-unknown --profile wasm
+RUSTFLAGS="" cargo +1.88.0 check --workspace --exclude pdfc-bench
+RUSTFLAGS="" cargo test -p pdfc-bench
+RUSTFLAGS="" cargo bench -p pdfc-bench --no-run
+```
+
+Font parity depends on installed fonts. Optional presentation comparisons require LibreOffice or Node with pptxgenjs. OCR parity needs system fonts and `PDFC_OCR_MODEL` or an installed `eng.traineddata`. The Tesseract comparison also needs the `tesseract` executable. Missing fixtures can skip comparisons. Use `cargo test -p pdfc-bench --test ocr_parity -- --nocapture` to see what ran.
+
+## Benchmarks
+
+```sh
+cargo bench -p pdfc-bench                 # everything
+cargo bench -p pdfc-bench --bench engines # CCITT, JBIG2, JPEG 2000, ICC and shaping
+cargo bench -p pdfc-bench --bench pdf     # PDF load, size analysis, merge, rotate
+```
+
+[Benchmarks in plain words](docs/BENCHMARKS.md) · [Intel x86-64 results](docs/benchmarks/RESULTS-x86.md) · [Apple M2 results](docs/benchmarks/RESULTS.md) · [References' own benchmarks](docs/benchmarks/UPSTREAM.md) · [What the speed is worth](docs/WHY-PDF-COMMON.md) · [Showcase site](site/index.html)
+
+The other groups are `flate`, `crypto`, `zip`, `jpeg`, `jpeg_decode`, `png`, `webp`, `encoding`, `font`, `raster`, `sanitize`, `http`, `pptx`, `ocr`, `editing`, `creation` and `reading`. Compiling a benchmark does not establish a speedup.
+
+## Licence
+
+[Apache-2.0](LICENSE). You can use pdf-common in open or closed products. If you distribute it, or something built from it, include a copy of the licence and the credit in [NOTICE](NOTICE), which names this repository.
+
+Generated data tables in `pdfc-encoding`, `pdfc-font`, `pdfc-ops`, `pdfc-sanitize` and `pdfc-text` come from Adobe, Unicode, WHATWG and IETF sources. Their notices are in those crates and keep their own terms.

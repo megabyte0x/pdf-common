@@ -1,0 +1,62 @@
+# Library map
+
+The libraries pdf-common rebuilds, what each crate covers, and where each one stands. "Covers" lists the parts of each library a PDF toolchain typically calls; pdf-common rebuilds those parts, not each library's full surface.
+
+## Rust libraries
+
+| Library | Licence | Covers | pdf-common crate | Status |
+| --- | --- | --- | --- | --- |
+| lopdf 0.47 | MIT | Load, page tree, xref inspection, encryption detection, `save_modern` | `pdfc-core` | Done |
+| flate2, miniz_oxide, zlib-rs, adler2, crc32fast | MIT/Apache-2.0, Zlib | FlateDecode streams, object-stream output | `pdfc-flate` | Done |
+| aes, cbc, ecb, md-5, sha2 (and RC4) | MIT/Apache-2.0 | Standard Security Handler | `pdfc-crypto` | Done |
+| weezl | MIT/Apache-2.0 | LZWDecode | `pdfc-core` (filters) | Done |
+| nom | MIT | Lexer/parser | `pdfc-core` (hand-written parser) | Done |
+| encoding_rs, stringprep | MIT/Apache-2.0 | WHATWG codecs, PDF strings and glyph names | `pdfc-encoding`, `pdfc-core` | Streaming conversion implemented. No fixed-buffer API or R6 SASLprep |
+| wasm-bindgen, js-sys | MIT/Apache-2.0 | WASM glue | `pdfc-wasm` (plain C ABI, no glue) | Done |
+| zip | MIT | Archive read/write | `pdfc-zip` | Done |
+| jpeg-encoder | MIT/Apache-2.0 | Baseline JPEG encoding | `pdfc-jpeg` | Done |
+| lopdf-based size analysis, merge, rotation | — | Common PDF operations | `pdfc-ops`, `pdfc-wasm` | Done |
+| tiny-skia | BSD-3-Clause | Paths, images, gradients, clipping, blend modes and transparency groups | `pdfc-raster` | Drawing only. Page interpretation and rendering use `pdfc-content` and `pdfc-render` |
+
+## PDF image filters and text layout
+
+| Standard | Crate | PDF consumer |
+| --- | --- | --- |
+| ITU T.4 / T.6 | `pdfc-ccitt` | CCITTFaxDecode and raw MMR for JBIG2 |
+| ITU T.88 | `pdfc-jbig2` | JBIG2Decode, independent MMR regions only |
+| ITU T.800 | `pdfc-jpx` | JPXDecode, reversible grayscale subset |
+| PDF color spaces and ICC | `pdfc-color` | Image samples, strokes and fills in `pdfc-render` |
+| OpenType layout | `pdfc-shape` | Positioned runs for `pdfc-build` using `pdfc-font` |
+
+## Embedded server
+
+`pdfc-http` covers the local serving use case of FlyingFox, with `hyper` as its benchmark reference. It supports HTTP/1.1 routing, static files, byte ranges, WebSockets and a static-server C interface. TLS, HTTP/2, HTTP/3 and WebSocket extensions are outside its scope.
+
+## JavaScript libraries
+
+| Library | Licence | Covers | pdf-common crate | Status |
+| --- | --- | --- | --- | --- |
+| pdf-lib | MIT | Create/load docs, copyPages, embedJpg/Png/Font, drawText/Line/Rectangle/Image, embedPage, setRotation, save | `pdfc-ops` (copy/split), `pdfc-build` | [Creation and drawing subset](MEG-117.md) |
+| @pdf-lib/fontkit | MIT | SFNT, collections, WOFF/WOFF2, outlines, layout and subsets | `pdfc-font` | TrueType and CFF subsets. No CFF2 subsetting or complex script shaping |
+| @pdf-lib/upng | MIT | PNG read/write, APNG frames | `pdfc-png` | No APNG encoding, frame compositing or colour management |
+| jszip | MIT or GPL-3.0 | Archives of split PDFs, EPUB, PPTX | `pdfc-zip` | Done |
+| MozJPEG (@jsquash/jpeg) | IJG/BSD, Apache-2.0 | Baseline encode, sequential and progressive decode | `pdfc-jpeg` | No progressive encoding, arithmetic coding or 12-bit decoding |
+| libwebp (@jsquash/webp) | BSD-3-Clause, Apache-2.0 | VP8 and VP8L read/write, animated decode | `pdfc-webp` | Lossy sides up to 16,383 pixels, lossless up to 16,384. No animated encoding, streaming decode or metadata writing |
+| spark-md5 | WTFPL | File fingerprints | `pdfc-crypto` | Done |
+| pako | MIT, Zlib | DEFLATE in JS | `pdfc-flate` | Done |
+| DOMPurify | MPL-2.0 or Apache-2.0 | HTML, SVG and MathML sanitisation | `pdfc-sanitize` | String output. No hooks or live DOM output |
+| jspdf + html2canvas | MIT | HTML→PDF | `pdfc-build` | Basic HTML text layout only, no CSS or canvas |
+| pptxgenjs | MIT | Generate presentations, including tables and charts | `pdfc-pptx` | Write only. No animations, media playback or automatic PDF conversion |
+| transformers.js + Whisper | Apache-2.0 / MIT | Speech recognition | — | Outside MEG-117 |
+
+## Larger engines
+
+| Engine | Licence | Covers | pdf-common crate | Status |
+| --- | --- | --- | --- | --- |
+| pdf.js | Apache-2.0 | Rendering pages, text extraction, outlines | `pdfc-content`, `pdfc-text`, `pdfc-render` | [Reading candidates and gaps](READING.md) |
+| PDFium | BSD-3-Clause | Viewing and editing | `pdfc-render` | Page rendering candidate, editing outside scope |
+| coherentpdf | AGPL-3.0-or-later | Page editing, splitting, merging, imposition and stamps | `pdfc-ops` | Also supports bookmarks, labels, attachments and metadata. Encryption on save in `pdfc-core` |
+| PyMuPDF | AGPL-3.0-only | Page boxes, redaction, image and font inventory | `pdfc-ops` | Redaction covers vector paths and shadings visually without removing them. Full text extraction and conversion pending |
+| Ghostscript | AGPL-3.0-only | Compression, PDF/A, rasterising | `pdfc-compress` | Stream recompression and JPEG downsampling only |
+| Tesseract | Apache-2.0 | Printed text recognition with fast and best LSTM models | `pdfc-ocr` | Requires external traineddata. No legacy engine, dictionary decoding or orientation detection |
+| LibreOffice | MPL-2.0 | Office formats→PDF | `pdfc-office` | [DOCX, XLSX and PPTX subset](MEG-117.md) |

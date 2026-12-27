@@ -1,0 +1,19 @@
+[package]
+name = "pdfc-core-loadfloor"
+description = "Allocation-replay floor for pdfc-core's eager load vs qpdf 12.4.3 (research tool; never shipped)"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone: not a member of the pdf-common workspace.
+[workspace]
+
+[dependencies]
+pdfc-core = { path = "../../../../pdfc-core" }
+# The pins of crates/pdfc-bench/Cargo.toml; links the system libqpdf through pkg-config.
+qpdf = "=0.3.8"
+qpdf-sys = "=0.3.8"
+
+[profile.release]
+codegen-units = 1
+lto = true

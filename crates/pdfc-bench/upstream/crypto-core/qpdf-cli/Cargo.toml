@@ -1,0 +1,16 @@
+[package]
+name = "pdfc-core-qpdf-cli"
+description = "A qpdf-shaped command line over pdfc-core, so qpdf's own performance_check script can time it (upstream benchmark mirror; never shipped)"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone: not a member of the pdf-common workspace.
+[workspace]
+
+[dependencies]
+pdfc-core = { path = "../../../../pdfc-core" }
+
+[profile.release]
+codegen-units = 1
+lto = true

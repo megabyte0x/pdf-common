@@ -1,0 +1,12 @@
+[package]
+name = "pdfc-ccitt"
+description = "CCITT Group 3 and Group 4 fax decoding for PDF images, written from scratch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lints]
+workspace = true

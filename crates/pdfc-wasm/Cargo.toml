@@ -1,0 +1,30 @@
+[package]
+name = "pdfc-wasm"
+description = "WASM bindings for pdfc-ops over a small C ABI, with no imports and no wasm-bindgen glue"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+pdfc-core.workspace = true
+pdfc-ops.workspace = true
+
+[lints.rust]
+# The exported C ABI takes raw pointers from JavaScript. Unsafe code is
+# confined to this crate and every block carries a SAFETY comment.
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+module_name_repetitions = "allow"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

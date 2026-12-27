@@ -1,0 +1,13 @@
+{
+  "name": "pdfc-bench-js-refs",
+  "private": true,
+  "description": "Pinned JavaScript reference packages for pdfc-bench (never shipped).",
+  "dependencies": {
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "6.5.438",
+    "pptxgenjs": "4.0.1"
+  },
+  "overrides": {
+    "image-size": "2.3.0"
+  }
+}

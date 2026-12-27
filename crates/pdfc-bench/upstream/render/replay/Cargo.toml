@@ -1,0 +1,21 @@
+[package]
+name = "pdfc-render-replay"
+description = "Replays a directory of PDFs (PDFium's testing/resources at chromium/8206) through PDFium and pdfc-render."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+pdfc-core = { path = "../../../../pdfc-core" }
+pdfc-render = { path = "../../../../pdfc-render" }
+pdfc-raster = { path = "../../../../pdfc-raster" }
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_latest", "thread_safe"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+
+# A standalone workspace: this harness is not part of pdf-common's workspace.
+[workspace]

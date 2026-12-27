@@ -1,0 +1,16 @@
+[package]
+name = "pdfc-ops"
+description = "PDF page and document editing: split, merge, select, rotate, scale, n-up, stamps, redaction, bookmarks, labels, attachments, metadata"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+pdfc-core.workspace = true
+pdfc-flate.workspace = true
+
+[lints]
+workspace = true

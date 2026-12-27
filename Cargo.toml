@@ -1,0 +1,108 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = [
+    "crates/pdfc",
+    "crates/pdfc-shape",
+    "crates/pdfc-color",
+    "crates/pdfc-jpx",
+    "crates/pdfc-jbig2",
+    "crates/pdfc-ccitt",
+    "crates/pdfc-render",
+    "crates/pdfc-text",
+    "crates/pdfc-content",
+    "crates/pdfc-office",
+    "crates/pdfc-compress",
+    "crates/pdfc-build",
+    "crates/pdfc-flate",
+    "crates/pdfc-crypto",
+    "crates/pdfc-core",
+    "crates/pdfc-ops",
+    "crates/pdfc-zip",
+    "crates/pdfc-jpeg",
+    "crates/pdfc-wasm",
+    "crates/pdfc-encoding",
+    "crates/pdfc-png",
+    "crates/pdfc-webp",
+    "crates/pdfc-font",
+    "crates/pdfc-raster",
+    "crates/pdfc-sanitize",
+    "crates/pdfc-http",
+    "crates/pdfc-pptx",
+    "crates/pdfc-ocr",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+repository = "https://github.com/megabyte0x/pdf-common"
+readme = "README.md"
+
+[workspace.dependencies]
+pdfc-shape = { path = "crates/pdfc-shape", version = "0.1.0" }
+pdfc-color = { path = "crates/pdfc-color", version = "0.1.0" }
+pdfc-jpx = { path = "crates/pdfc-jpx", version = "0.1.0" }
+pdfc-jbig2 = { path = "crates/pdfc-jbig2", version = "0.1.0" }
+pdfc-ccitt = { path = "crates/pdfc-ccitt", version = "0.1.0" }
+pdfc-render = { path = "crates/pdfc-render", version = "0.1.0" }
+pdfc-text = { path = "crates/pdfc-text", version = "0.1.0" }
+pdfc-content = { path = "crates/pdfc-content", version = "0.1.0" }
+pdfc-office = { path = "crates/pdfc-office", version = "0.1.0" }
+pdfc-compress = { path = "crates/pdfc-compress", version = "0.1.0" }
+pdfc-build = { path = "crates/pdfc-build", version = "0.1.0" }
+pdfc-flate = { path = "crates/pdfc-flate", version = "0.1.0" }
+pdfc-crypto = { path = "crates/pdfc-crypto", version = "0.1.0" }
+pdfc-core = { path = "crates/pdfc-core", version = "0.1.0" }
+pdfc-ops = { path = "crates/pdfc-ops", version = "0.1.0" }
+pdfc-zip = { path = "crates/pdfc-zip", version = "0.1.0" }
+pdfc-jpeg = { path = "crates/pdfc-jpeg", version = "0.1.0" }
+pdfc-encoding = { path = "crates/pdfc-encoding", version = "0.1.0" }
+pdfc-png = { path = "crates/pdfc-png", version = "0.1.0" }
+pdfc-webp = { path = "crates/pdfc-webp", version = "0.1.0" }
+pdfc-font = { path = "crates/pdfc-font", version = "0.1.0" }
+pdfc-raster = { path = "crates/pdfc-raster", version = "0.1.0" }
+pdfc-sanitize = { path = "crates/pdfc-sanitize", version = "0.1.0" }
+pdfc-http = { path = "crates/pdfc-http", version = "0.1.0" }
+pdfc-pptx = { path = "crates/pdfc-pptx", version = "0.1.0" }
+pdfc-ocr = { path = "crates/pdfc-ocr", version = "0.1.0" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Codecs and parsers convert between integer widths on purpose; each cast is
+# bounds-checked by the surrounding logic, so these pedantic lints are noise.
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_lossless = "allow"
+module_name_repetitions = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "allow"
+dbg_macro = "deny"
+todo = "deny"
+print_stdout = "warn"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+
+# Size-tuned profile for WASM builds, used for binary-size comparisons.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"

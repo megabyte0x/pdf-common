@@ -1,0 +1,24 @@
+# tjbench's method (libjpeg-turbo 3.2.1, src/tjbench.c) applied to
+# pdfc-jpeg, so its numbers line up with upstream's own benchmark. Its own
+# workspace: it is not part of the pdf-common build.
+[package]
+name = "pdfc-tjbench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[dependencies]
+pdfc-jpeg = { path = "../../../pdfc-jpeg" }
+pdfc-png = { path = "../../../pdfc-png" }
+# Only for `make-inputs`: the jpeg_decode bench encodes its progressive input
+# with this crate, at the version pinned in pdfc-bench.
+jpeg-encoder = "=0.7.1"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"

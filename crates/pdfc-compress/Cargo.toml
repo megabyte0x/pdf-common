@@ -1,0 +1,29 @@
+[package]
+name = "pdfc-compress"
+description = "Bounded PDF stream and image recompression"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+pdfc-content.workspace = true
+pdfc-render.workspace = true
+pdfc-color.workspace = true
+pdfc-crypto.workspace = true
+pdfc-font.workspace = true
+pdfc-core.workspace = true
+pdfc-ops.workspace = true
+pdfc-jpeg.workspace = true
+pdfc-flate.workspace = true
+pdfc-text.workspace = true
+pdfc-encoding.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+pdfc-build.workspace = true
+pdfc-png.workspace = true

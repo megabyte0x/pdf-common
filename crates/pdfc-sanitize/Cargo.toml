@@ -1,0 +1,14 @@
+[package]
+name = "pdfc-sanitize"
+description = "HTML/SVG/MathML sanitizer with a WHATWG tokenizer and tree builder, written from scratch (replaces DOMPurify)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

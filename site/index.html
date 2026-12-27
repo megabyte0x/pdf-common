@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pdf-common — Pure-Rust PDF Stack, Measured</title>
+<meta name="description" content="27 zero-dependency Rust PDF libraries benchmarked head-to-head against PDFium, qpdf, Skia, FreeType, HarfBuzz, libjpeg-turbo, zlib, and OpenSSL.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem("pdfc-theme");
+    const theme = saved === "dark" || saved === "light"
+      ? saved
+      : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  } catch (_) {}
+})();
+</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav class="topbar" aria-label="Primary">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="#top">
+      <span class="brand-sq" aria-hidden="true"></span>
+      <span>PDF-COMMON</span>
+    </a>
+    <div class="nav-links">
+      <a href="#sprint">TIMING</a>
+      <a href="#crates">CRATES</a>
+      <a href="#benchmarks">RACES</a>
+      <a href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
+      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <div class="hero-grid">
+      <h1>Pure-Rust PDF stack,<br>measured against C &amp; C++.</h1>
+      <div class="hero-aside">
+        <p>22 of 27 zero-dependency crates raced against PDFium, qpdf, Skia, FreeType, HarfBuzz, libjpeg-turbo, libwebp, zlib, OpenSSL, and Tesseract.</p>
+        <div class="mono meta-line" id="platform"></div>
+      </div>
+    </div>
+
+    <div class="kpi-grid" id="tiles"></div>
+
+    <div class="instrument">
+      <div class="inst-head">
+        <span>ALL 149 RACES &middot; LOG SPEEDUP</span>
+        <span class="inst-legend">
+          <span><i class="swatch pass"></i>&ge;1.5&times;</span>
+          <span><i class="swatch mid"></i>1&ndash;1.5&times;</span>
+          <span><i class="swatch fail"></i>&lt;1&times;</span>
+        </span>
+      </div>
+      <div id="hero-swarm" class="swarm-plot"></div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section id="sprint" aria-labelledby="sprint-title">
+    <div class="sec-head">
+      <div class="sec-title">
+        <span class="sec-idx">01</span>
+        <h2 id="sprint-title">Head-to-head wall clock</h2>
+      </div>
+      <button type="button" class="bracket-btn" id="replay-btn">[&#8635; REPLAY]</button>
+    </div>
+    <div class="sprint-grid" id="sprint-grid"></div>
+  </section>
+
+  <section id="crates" aria-labelledby="crates-title">
+    <div class="sec-head">
+      <div class="sec-title">
+        <span class="sec-idx">02</span>
+        <h2 id="crates-title">22 benchmarked crates</h2>
+      </div>
+      <span class="mono muted" style="font-size:11.5px">CLICK ANY CELL TO INSPECT</span>
+    </div>
+    <div class="cards" id="cards"></div>
+  </section>
+
+  <section id="benchmarks" aria-labelledby="race-title">
+    <div class="sec-head">
+      <div class="sec-title">
+        <span class="sec-idx">03</span>
+        <h2 id="race-title">Every race</h2>
+      </div>
+      <div class="view-switch" role="group" aria-label="View">
+        <button type="button" class="bracket-btn" data-view="chart" aria-pressed="true">[PLOT]</button>
+        <button type="button" class="bracket-btn" data-view="table" aria-pressed="false">[TABLE]</button>
+      </div>
+    </div>
+
+    <div class="controls-bar">
+      <div class="chips" id="group-chips" role="group" aria-label="Category"></div>
+      <div class="controls-right">
+        <input type="search" id="search-input" class="ctrl-in" placeholder="Filter…" autocomplete="off" spellcheck="false" aria-label="Filter benchmarks">
+        <select id="status-filter" class="ctrl-in" aria-label="Status">
+          <option value="all">STATUS: ALL</option>
+          <option value="pass">STATUS: &ge;1.5&times;</option>
+          <option value="mid">STATUS: 1&ndash;1.5&times;</option>
+          <option value="slower">STATUS: &lt;1&times;</option>
+          <option value="below">STATUS: &lt;1.5&times;</option>
+          <option value="moved">STATUS: CROSSED 1.5&times;</option>
+        </select>
+        <select id="sort-select" class="ctrl-in" aria-label="Sort">
+          <option value="crate">SORT: CRATE</option>
+          <option value="fastest">SORT: FASTEST</option>
+          <option value="slowest">SORT: SLOWEST</option>
+          <option value="gain">SORT: GAIN</option>
+        </select>
+      </div>
+    </div>
+
+    <figure class="instrument">
+      <div class="inst-head">
+        <div class="inst-legend" id="race-legend"></div>
+        <div class="mono muted" id="result-count"></div>
+      </div>
+      <div id="race-chart" class="chart"></div>
+      <div id="race-table" class="table-view" hidden></div>
+    </figure>
+  </section>
+</main>
+
+<dialog id="detail" aria-labelledby="detail-title">
+  <div class="dialog-chrome">
+    <span class="mono" id="detail-kicker"></span>
+    <form method="dialog"><button class="bracket-btn" aria-label="Close">[X]</button></form>
+  </div>
+  <div id="detail-body"></div>
+</dialog>
+
+<div id="tooltip" class="tooltip" role="status" hidden></div>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="method-strip">
+      <span>PARITY-CHECKED</span>
+      <span>PINNED REFS</span>
+      <span>30-BATCH MEDIAN</span>
+      <span>UPSTREAM SUITES REPLAYED</span>
+      <span>LOSSES VISIBLE</span>
+    </div>
+    <div class="footer-row">
+      <div class="cmd-inline">
+        <code>cargo bench --locked -p pdfc-bench --features industry-refs --bench png</code>
+        <button type="button" class="bracket-btn" data-copy="cargo bench --locked -p pdfc-bench --features industry-refs --bench png">[COPY]</button>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/RESULTS-x86.md" target="_blank" rel="noopener">X86-64</a>
+        <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/RESULTS.md" target="_blank" rel="noopener">APPLE M2</a>
+        <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/UPSTREAM.md" target="_blank" rel="noopener">UPSTREAM</a>
+        <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/WHY-PDF-COMMON.md" target="_blank" rel="noopener">NOTES</a>
+        <a href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB</a>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

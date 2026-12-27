@@ -1,0 +1,351 @@
+//! Turning pages into form `XObjects` (ISO 32000-2 §8.10), the building
+//! block of n-up, booklets and PDF watermarks, and importing a page from
+//! another document.
+
+use std::collections::{HashMap, VecDeque};
+
+use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
+
+use crate::doc::{self, inherited, rotation};
+use crate::error::{OpsError, OpsResult, invalid};
+use crate::geom::{Matrix, Rect};
+use crate::subset::remap_references;
+
+/// A page captured as a form `XObject`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageForm {
+    /// The form `XObject`.
+    pub id: ObjectId,
+    /// Width as displayed (after the page's `/Rotate`), in points.
+    pub width_pt: f64,
+    /// Height as displayed, in points.
+    pub height_pt: f64,
+}
+
+/// The matrix that maps the visible area `crop` of a page rotated by
+/// `rotate` degrees clockwise onto `[0, w] x [0, h]` as displayed.
+#[must_use]
+pub fn display_matrix(crop: &Rect, rotate: i64) -> Matrix {
+    let (x0, y0, x1, y1) = (crop.x0, crop.y0, crop.x1, crop.y1);
+    let (a, b, c, d, e, f) = match rotate.rem_euclid(360) {
+        90 => (0.0, -1.0, 1.0, 0.0, -y0, x1),
+        180 => (-1.0, 0.0, 0.0, -1.0, x1, y1),
+        270 => (0.0, 1.0, -1.0, 0.0, y1, -x0),
+        _ => (1.0, 0.0, 0.0, 1.0, -x0, -y0),
+    };
+    Matrix { a, b, c, d, e, f }
+}
+
+const STREAMS_MAX: usize = 1024;
+const ENCODED_BYTES_MAX: usize = 64 << 20;
+const DECODED_BYTES_MAX: usize = 32 << 20;
+
+fn form_streams<'s, 'a>(document: &'s Document<'a>, page: ObjectId) -> OpsResult<&'s [Object<'a>]> {
+    let dict = document.get_dictionary(page)?;
+    let Ok(contents) = dict.get(b"Contents") else {
+        return Ok(&[]);
+    };
+    match document.dereference(contents) {
+        Object::Array(items) if items.len() > STREAMS_MAX => Err(OpsError::Limit("form streams")),
+        Object::Array(items) => Ok(items),
+        Object::Stream(_) => Ok(std::slice::from_ref(contents)),
+        _ => Err(invalid("invalid form contents")),
+    }
+}
+
+fn form_stream<'a>(
+    document: &Document<'a>,
+    page: ObjectId,
+    mut dict: Dictionary<'a>,
+    budget: Option<&mut usize>,
+) -> OpsResult<Stream<'a>> {
+    let streams = form_streams(document, page)?;
+    let mut local = ENCODED_BYTES_MAX + DECODED_BYTES_MAX;
+    let validate_single = budget.is_some();
+    let remaining = budget.unwrap_or(&mut local);
+    let mut encoded_left = ENCODED_BYTES_MAX;
+    let mut decoded = Vec::new();
+    for item in streams {
+        let source = document.dereference(item).as_stream()?;
+        let length = source.content.len();
+        encoded_left = encoded_left
+            .checked_sub(length)
+            .ok_or(OpsError::Limit("encoded form streams"))?;
+        *remaining = remaining
+            .checked_sub(length)
+            .ok_or(OpsError::Limit("document budget"))?;
+        if streams.len() == 1 {
+            // The builder validates even a single stream. Other callers can reuse
+            // encoded bytes without needing a decoder for their filter chain.
+            if validate_single {
+                let part = doc::decode_strict(source, (*remaining).min(DECODED_BYTES_MAX))?;
+                *remaining -= part.len();
+            }
+            for key in [b"Filter".as_slice(), b"DecodeParms"] {
+                if let Ok(value) = source.dict.get(key) {
+                    dict.set(key, value.clone());
+                }
+            }
+            return Ok(Stream {
+                content: source.content.clone(),
+                dict,
+            });
+        }
+        let limit = (*remaining).min(DECODED_BYTES_MAX - decoded.len());
+        let part = doc::decode_strict(source, limit)?;
+        debug_assert!(part.len() <= limit);
+        *remaining -= part.len();
+        // A stream boundary may fall inside an operator, string or inline image.
+        decoded
+            .try_reserve(part.len())
+            .map_err(|_| OpsError::Limit("form content"))?;
+        decoded.extend_from_slice(&part);
+    }
+    let mut stream = Stream::new(dict, decoded);
+    stream.compress(6);
+    Ok(stream)
+}
+
+/// Makes a form `XObject` showing `page` as displayed: clipped to its crop
+/// box, rotated by its `/Rotate`, with its lower-left corner at the origin.
+/// A page with one content stream shares that stream's encoded bytes;
+/// several streams are decoded and joined. Annotations are not included.
+///
+/// # Errors
+/// Rejects invalid, unsupported or oversized content streams.
+pub fn page_to_form(document: &mut Document<'_>, page: ObjectId) -> OpsResult<PageForm> {
+    capture(document, page, None)
+}
+
+/// Captures a page while charging encoded and decoded bytes to the caller's budget.
+///
+/// # Errors
+/// Rejects malformed content, unsupported filters or exhausted budgets.
+pub fn page_to_form_bounded(
+    document: &mut Document<'_>,
+    page: ObjectId,
+    remaining: &mut usize,
+) -> OpsResult<PageForm> {
+    capture(document, page, Some(remaining))
+}
+
+fn inherited_box(
+    document: &Document<'_>,
+    mut page: ObjectId,
+    key: &[u8],
+) -> OpsResult<Option<Rect>> {
+    for _ in 0..=pdfc_core::MAX_PAGE_TREE_DEPTH {
+        let node = document.get_dictionary(page)?;
+        if let Ok(value) = node.get(key)
+            && !document.dereference(value).is_null()
+        {
+            return Rect::from_object(document, value)
+                .filter(|r| r.is_usable() && r.width().is_finite() && r.height().is_finite())
+                .map(Some)
+                .ok_or_else(|| invalid("invalid page rectangle"));
+        }
+        let Ok(parent) = node.get(b"Parent") else {
+            return Ok(None);
+        };
+        page = parent.as_reference()?;
+    }
+    Err(OpsError::Limit("page box inheritance"))
+}
+
+fn visible_box(document: &Document<'_>, page: ObjectId) -> OpsResult<Rect> {
+    let media = inherited_box(document, page, b"MediaBox")?.unwrap_or(doc::DEFAULT_MEDIA_BOX);
+    let Some(crop) = inherited_box(document, page, b"CropBox")? else {
+        return Ok(media);
+    };
+    crop.intersection(&media)
+        .filter(Rect::is_usable)
+        .ok_or_else(|| invalid("CropBox does not overlap MediaBox"))
+}
+
+fn capture(
+    document: &mut Document<'_>,
+    page: ObjectId,
+    remaining: Option<&mut usize>,
+) -> OpsResult<PageForm> {
+    let crop = visible_box(document, page)?;
+    let rotate = rotation(document, page);
+    let matrix = display_matrix(&crop, rotate);
+    let mut dict = Dictionary::with_capacity(8);
+    dict.set("Type", Object::name("XObject"));
+    dict.set("Subtype", Object::name("Form"));
+    dict.set("BBox", crop.to_object());
+    dict.set("Matrix", matrix.to_object());
+    if let Some(resources) = inherited(document, page, b"Resources").cloned() {
+        dict.set("Resources", resources);
+    }
+    let mut form = form_stream(document, page, dict, remaining)?;
+    form.dict.set("Length", form.content.len());
+    let (width_pt, height_pt) = if rotate % 180 == 0 {
+        (crop.width(), crop.height())
+    } else {
+        (crop.height(), crop.width())
+    };
+    let id = document.add_object(form);
+    Ok(PageForm {
+        id,
+        width_pt,
+        height_pt,
+    })
+}
+
+fn detached_page(source: &Document<'_>, page: ObjectId) -> OpsResult<Dictionary<'static>> {
+    let mut page_dict = source.get_dictionary(page)?.clone().into_owned();
+    page_dict.remove(b"Parent");
+    // A null entry is equivalent to an absent key, including on intermediate nodes.
+    let mut current = page;
+    for _ in 0..=pdfc_core::MAX_PAGE_TREE_DEPTH {
+        let node = source.get_dictionary(current)?;
+        for key in doc::INHERITABLE {
+            if page_dict
+                .get(key)
+                .is_ok_and(|v| !source.dereference(v).is_null())
+            {
+                continue;
+            }
+            page_dict.remove(key);
+            if let Ok(value) = node.get(key)
+                && !source.dereference(value).is_null()
+            {
+                page_dict.set(key, value.clone().into_owned());
+            }
+        }
+        if doc::INHERITABLE.iter().all(|key| page_dict.has(key)) {
+            break;
+        }
+        let Ok(parent) = node.get(b"Parent") else {
+            break;
+        };
+        current = parent.as_reference()?;
+    }
+    // Resolve defaults before the destination can supply a different ancestor.
+    if !page_dict.has(b"MediaBox") {
+        page_dict.set("MediaBox", doc::DEFAULT_MEDIA_BOX.to_object());
+    }
+    if !page_dict.has(b"CropBox") {
+        page_dict.set("CropBox", page_dict.get(b"MediaBox")?.clone());
+    }
+    if !page_dict.has(b"Rotate") {
+        page_dict.set("Rotate", 0);
+    }
+    if !page_dict.has(b"Resources") {
+        page_dict.set("Resources", Dictionary::new());
+    }
+    Ok(page_dict)
+}
+
+/// Copies page `page_index` (0-based) of `source`, with everything it
+/// reaches, into `target` and returns the new page dictionary's id. The
+/// copy has no `/Parent` and carries its inherited attributes itself; it is
+/// not added to `target`'s page tree.
+///
+/// # Errors
+/// [`crate::OpsError::Invalid`] when the page does not exist.
+pub fn import_page(
+    target: &mut Document<'_>,
+    source: &Document<'_>,
+    page_index: usize,
+) -> OpsResult<ObjectId> {
+    let pages = doc::page_list(source)?;
+    let page = *pages
+        .get(page_index)
+        .ok_or_else(|| invalid(format!("page {page_index} is out of range")))?;
+    // Remapping can turn a dangling box reference into null and lose the clip.
+    visible_box(source, page)?;
+    let page_dict = detached_page(source, page)?;
+    let excluded: std::collections::HashSet<ObjectId> = pages.iter().copied().collect();
+    let mut id_map: HashMap<ObjectId, ObjectId> = HashMap::new();
+    let new_page = target.new_object_id();
+    id_map.insert(page, new_page);
+    let mut queue: VecDeque<ObjectId> = VecDeque::new();
+    enqueue_references(
+        &Object::Dictionary(page_dict.clone()),
+        &excluded,
+        source,
+        target,
+        &mut id_map,
+        &mut queue,
+    );
+    let mut copied = Vec::new();
+    // Each id is queued once, on its first insertion into `id_map`.
+    while let Some(old) = queue.pop_front() {
+        let Ok(object) = source.get_object(old) else {
+            continue;
+        };
+        enqueue_references(object, &excluded, source, target, &mut id_map, &mut queue);
+        copied.push((old, object.clone().into_owned()));
+    }
+    for (old, mut object) in copied {
+        remap_references(&mut object, &id_map);
+        target.objects.insert(id_map[&old], object);
+    }
+    let mut page_object = Object::Dictionary(page_dict);
+    remap_references(&mut page_object, &id_map);
+    target.objects.insert(new_page, page_object);
+    Ok(new_page)
+}
+
+fn enqueue_references(
+    object: &Object<'_>,
+    excluded: &std::collections::HashSet<ObjectId>,
+    source: &Document<'_>,
+    target: &mut Document<'_>,
+    id_map: &mut HashMap<ObjectId, ObjectId>,
+    queue: &mut VecDeque<ObjectId>,
+) {
+    let mut pending = vec![object];
+    // Every node is pushed once.
+    while let Some(node) = pending.pop() {
+        match node {
+            Object::Reference(id) => {
+                let structural = source
+                    .get_dictionary(*id)
+                    .is_ok_and(|d| d.has_type(b"Pages") || d.has_type(b"Catalog"));
+                if !excluded.contains(id)
+                    && !structural
+                    && !id_map.contains_key(id)
+                    && source.objects.contains_key(id)
+                {
+                    id_map.insert(*id, target.new_object_id());
+                    queue.push_back(*id);
+                }
+            }
+            Object::Array(items) => pending.extend(items.iter()),
+            Object::Dictionary(dict) => pending.extend(dict.iter().map(|(_, v)| v)),
+            Object::Stream(stream) => pending.extend(stream.dict.iter().map(|(_, v)| v)),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_matrices_map_the_box_to_the_origin() {
+        let crop = Rect::new(10.0, 20.0, 110.0, 220.0);
+        for (rotate, size) in [
+            (0, (100.0, 200.0)),
+            (90, (200.0, 100.0)),
+            (180, (100.0, 200.0)),
+            (270, (200.0, 100.0)),
+        ] {
+            let mapped = crop.transform(&display_matrix(&crop, rotate));
+            assert!(
+                (mapped.x0).abs() < 1e-9 && (mapped.y0).abs() < 1e-9,
+                "{rotate}"
+            );
+            assert!((mapped.width() - size.0).abs() < 1e-9, "{rotate}");
+            assert!((mapped.height() - size.1).abs() < 1e-9, "{rotate}");
+        }
+        // Rotate 90: the page's top-left corner is displayed top-right.
+        let m = display_matrix(&crop, 90);
+        assert_eq!(m.apply(10.0, 220.0), (200.0, 100.0));
+    }
+}

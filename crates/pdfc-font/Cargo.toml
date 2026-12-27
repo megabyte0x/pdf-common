@@ -1,0 +1,42 @@
+[package]
+name = "pdfc-font"
+description = "OpenType/TrueType/CFF/WOFF/WOFF2 font parsing, glyph outlines, simple text layout and subsetting for PDF embedding, written from scratch (replaces fontkit)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+pdfc-flate.workspace = true
+
+# Same as the workspace lints plus `inline_always`; keep in sync.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_lossless = "allow"
+module_name_repetitions = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "allow"
+dbg_macro = "deny"
+todo = "deny"
+print_stdout = "warn"
+# Outline, charstring and Brotli inner loops are force-inlined: measured
+# faster than the compiler's own choice in the font benchmarks.
+inline_always = "allow"

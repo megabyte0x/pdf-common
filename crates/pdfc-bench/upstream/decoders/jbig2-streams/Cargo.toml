@@ -1,0 +1,19 @@
+[package]
+name = "jbig2-streams"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Substitute for hayro-jbig2's removed benchmark: the test streams that ship
+# with hayro-jbig2 0.5.0, decoded by hayro-jbig2 0.5.0 and pdfc-jbig2.
+# Kept out of the main workspace.
+[workspace]
+
+[dependencies]
+pdfc-jbig2 = { path = "../../../../pdfc-jbig2" }
+hayro-jbig2 = { version = "=0.5.0", default-features = false, features = ["std", "simd"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3

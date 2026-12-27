@@ -1,0 +1,16 @@
+[package]
+name = "pdfc-content"
+description = "PDF page content interpreter with bounded resource use"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+pdfc-core.workspace = true
+pdfc-raster.workspace = true
+
+[lints]
+workspace = true

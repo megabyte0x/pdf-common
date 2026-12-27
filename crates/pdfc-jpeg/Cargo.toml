@@ -1,0 +1,46 @@
+[package]
+name = "pdfc-jpeg"
+description = "JPEG encoder and decoder (baseline, extended and progressive), written from scratch (replaces MozJPEG and libjpeg-turbo via @jsquash/jpeg)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+
+
+# The workspace lints, except that `unsafe_code` is `deny` rather than
+# `forbid`: the decoder's hot loops are also built for AVX2 and BMI2 and
+# need an `unsafe` call to enter that `#[target_feature]` build after a
+# runtime CPU feature check. Those two sites carry `#[allow(unsafe_code)]` and
+# a SAFETY comment. Keep the rest in sync with the workspace `Cargo.toml`.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_lossless = "allow"
+module_name_repetitions = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "allow"
+dbg_macro = "deny"
+todo = "deny"
+print_stdout = "warn"
+# Hot loops are force-inlined into the `#[target_feature]` (AVX2) build of
+# the decoder, which only works when the whole loop is inlined.
+inline_always = "allow"

@@ -1,0 +1,220 @@
+[package]
+name = "pdfc-bench"
+description = "Head-to-head benchmarks: each pdf-common crate against the library it replaces. The only crate allowed external dependencies; it is never shipped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = []
+# Links Homebrew/system C/C++ industry-standard target libraries (OpenSSL, zlib,
+# FreeType, HarfBuzz, libjpeg-turbo, LittleCMS, Skia, PDFium, qpdf).
+industry-refs = [
+    "dep:openssl",
+    "dep:libz-sys",
+    "dep:freetype-rs",
+    "dep:turbojpeg",
+    "dep:lcms2",
+    "dep:skia-safe",
+    "dep:pdfium-render",
+    "dep:qpdf",
+]
+
+[dependencies]
+pdfc-ccitt.workspace = true
+pdfc-jbig2.workspace = true
+pdfc-jpx.workspace = true
+pdfc-color.workspace = true
+hayro-ccitt = "=0.6.0"
+hayro-jbig2 = { version = "=0.5.0", default-features = false, features = ["std", "simd"] }
+hayro-jpeg2000 = { version = "=0.6.0", default-features = false, features = ["std", "simd"] }
+fax = "=0.3.0"
+moxcms = "=0.9.3"
+pdfc-shape.workspace = true
+pdfc-render.workspace = true
+pdfc-text.workspace = true
+pdfc-content.workspace = true
+pdfc-office.workspace = true
+pdfc-compress.workspace = true
+pdfc-build.workspace = true
+pdfc-core.workspace = true
+pdfc-crypto.workspace = true
+pdfc-encoding.workspace = true
+pdfc-flate.workspace = true
+pdfc-jpeg.workspace = true
+pdfc-ops.workspace = true
+pdfc-zip.workspace = true
+pdfc-png.workspace = true
+pdfc-webp.workspace = true
+pdfc-font.workspace = true
+pdfc-raster.workspace = true
+pdfc-sanitize.workspace = true
+pdfc-http.workspace = true
+pdfc-pptx.workspace = true
+pdfc-ocr.workspace = true
+# The libraries being replaced, or their closest Rust equivalents.
+lopdf = { version = "=0.48.0", default-features = false }
+flate2 = "=1.1.11"
+crc32fast = "=1.5.6"
+adler2 = "=2.0.1"
+md-5 = "=0.11.0"
+sha2 = "=0.11.3"
+aes = "=0.9.4"
+cbc = { version = "=0.2.1", features = ["alloc"] }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
+jpeg-encoder = "=0.7.1"
+encoding_rs = "=0.8.44"
+png = "=0.18.1"
+image-webp = "=0.2.5"
+webp = { version = "=0.3.1", default-features = false }
+skrifa = "=0.50.0"
+harfrust = "=0.16.2"
+subsetter = "=0.2.6"
+brotli = "=9.1.5"
+zune-jpeg = "=0.5.15"
+zune-core = "=0.5.4"
+tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
+ammonia = "=4.2.6"
+hyper = { version = "=1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
+http-body-util = "=0.1.5"
+bytes = "=1.12.2"
+httparse = "=1.10.1"
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "net", "io-util", "fs", "sync"] }
+# Renders test pages for pdfc-ocr from system fonts; the OCR reference is the
+# `tesseract` command-line tool, spawned when installed.
+ab_glyph = "=0.2.33"
+
+# Industry C/C++ target references (system libraries via pkg-config, enabled by `industry-refs`).
+openssl = { version = "=0.10.82", optional = true }
+libz-sys = { version = "=1.1.33", optional = true }
+freetype-rs = { version = "=0.38.0", optional = true }
+turbojpeg = { version = "=1.6.0", default-features = false, features = ["pkg-config"], optional = true }
+lcms2 = { version = "=6.3.0", optional = true }
+skia-safe = { version = "=0.159.0", optional = true }
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_latest", "thread_safe"], optional = true }
+qpdf = { version = "=0.3.8", optional = true }
+
+[build-dependencies]
+pkg-config = "=0.3.34"
+
+# The library holds no benchmarks; keeping libtest out of `cargo bench`
+# lets harness flags such as --quick reach the benches.
+[lib]
+bench = false
+
+[dev-dependencies]
+allocation-counter = "=0.8.1"
+# Parse-tree parity for pdfc-sanitize; the same version ammonia uses.
+html5ever = "=0.40.1"
+markup5ever_rcdom = "=0.40.1"
+# A conforming XML parser, to check that every generated part is well-formed.
+roxmltree = "=0.21.3"
+
+[[bench]]
+name = "flate"
+harness = false
+
+[[bench]]
+name = "crypto"
+harness = false
+
+[[bench]]
+name = "pdf"
+harness = false
+
+[[bench]]
+name = "zip"
+harness = false
+
+[[bench]]
+name = "jpeg"
+harness = false
+
+[[bench]]
+name = "encoding"
+harness = false
+
+[[bench]]
+name = "png"
+harness = false
+
+[[bench]]
+name = "webp"
+harness = false
+
+[[bench]]
+name = "font"
+harness = false
+
+[[bench]]
+name = "jpeg_decode"
+harness = false
+
+[[bench]]
+name = "raster"
+harness = false
+
+[[bench]]
+name = "sanitize"
+harness = false
+
+[[bench]]
+name = "http"
+harness = false
+
+[[bench]]
+name = "pptx"
+harness = false
+
+[[bench]]
+name = "editing"
+harness = false
+
+[[bench]]
+name = "ocr"
+harness = false
+
+[[bench]]
+name = "creation"
+harness = false
+
+[[bench]]
+name = "reading"
+harness = false
+
+[[bench]]
+name = "engines"
+harness = false
+
+# pdfc-bench is the only crate that links C/C++ reference libraries via FFI,
+# so it uses `deny` (not `forbid`) for `unsafe_code` and restricts `unsafe` to
+# its dedicated FFI wrapper modules (`src/zlib.rs`, `src/harfbuzz.rs`).
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_lossless = "allow"
+module_name_repetitions = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "allow"
+dbg_macro = "deny"
+todo = "deny"
+print_stdout = "warn"

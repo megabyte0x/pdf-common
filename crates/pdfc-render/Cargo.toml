@@ -1,0 +1,29 @@
+[package]
+name = "pdfc-render"
+description = "Renders PDF pages to RGBA pixels"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+pdfc-ccitt.workspace = true
+pdfc-jbig2.workspace = true
+pdfc-jpx.workspace = true
+pdfc-color.workspace = true
+pdfc-encoding.workspace = true
+pdfc-ops.workspace = true
+pdfc-text.workspace = true
+pdfc-content.workspace = true
+pdfc-core.workspace = true
+pdfc-raster.workspace = true
+pdfc-font.workspace = true
+pdfc-jpeg.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+pdfc-flate.workspace = true

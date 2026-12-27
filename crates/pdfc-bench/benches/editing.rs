@@ -1,0 +1,202 @@
+//! pdfc-ops page editing against qpdf 12.4.3 (target for split, extract,
+//! delete, encrypt), pdf-lib 1.17.1 (target for stamp-text and n-up), and
+//! lopdf 0.48 (Rust context), on a 400-page text PDF.
+#![allow(missing_docs, clippy::expect_used)]
+
+use std::fs;
+use std::hint::black_box;
+use std::path::Path;
+use std::process::Command;
+
+use pdfc_bench::harness::{Harness, Throughput};
+#[cfg(feature = "industry-refs")]
+use pdfc_bench::qpdf_ref;
+use pdfc_bench::text_pdf;
+use pdfc_core::{EncryptionSettings, Permissions};
+use pdfc_ops::impose::{NupOptions, n_up};
+use pdfc_ops::pages::{delete_pages, edit_bytes};
+use pdfc_ops::stamp::{Anchor, TextStamp, stamp_text};
+use pdfc_ops::subset::{PageSubsetter, split_single_pages};
+
+const PAGES: usize = 400;
+
+fn split(h: &mut Harness, pdf: &[u8]) {
+    let mut group = h.group("split-singles/text-400p");
+    group
+        .throughput(Throughput::Bytes(pdf.len() as u64))
+        .sample_size(5)
+        .ours("pdfc-ops", || {
+            split_single_pages(black_box(pdf)).expect("split")
+        });
+    #[cfg(feature = "industry-refs")]
+    group.reference("qpdf", || {
+        qpdf_ref::split_single_pages(black_box(pdf)).expect("qpdf split")
+    });
+    group.context("lopdf", || {
+        pdfc_bench::baseline::editing::split_single_pages(black_box(pdf)).expect("split")
+    });
+}
+
+fn extract(h: &mut Harness, pdf: &[u8]) {
+    // Every fourth page: 100 pages spread over the document.
+    let ours: Vec<usize> = (0..PAGES).step_by(4).collect();
+    let theirs: Vec<u32> = ours.iter().map(|&i| i as u32 + 1).collect();
+    let mut group = h.group("extract-100/text-400p");
+    group.sample_size(20).ours("pdfc-ops", || {
+        PageSubsetter::new(black_box(pdf))
+            .and_then(|s| s.extract(&ours))
+            .expect("extract")
+    });
+    #[cfg(feature = "industry-refs")]
+    group.reference("qpdf", || {
+        qpdf_ref::extract_pages(black_box(pdf), &ours).expect("qpdf extract")
+    });
+    group.context("lopdf", || {
+        pdfc_bench::baseline::editing::extract_pages(black_box(pdf), &theirs).expect("extract")
+    });
+}
+
+fn delete(h: &mut Harness, pdf: &[u8]) {
+    let ours: Vec<usize> = (1..PAGES).step_by(2).collect();
+    let theirs: Vec<u32> = ours.iter().map(|&i| i as u32 + 1).collect();
+    let mut group = h.group("delete-every-other/text-400p");
+    group.sample_size(20).ours("pdfc-ops", || {
+        edit_bytes(black_box(pdf), |doc| delete_pages(doc, &ours)).expect("delete")
+    });
+    #[cfg(feature = "industry-refs")]
+    group.reference("qpdf", || {
+        qpdf_ref::delete_pages(black_box(pdf), &ours).expect("qpdf delete")
+    });
+    group.context("lopdf", || {
+        pdfc_bench::baseline::editing::delete_pages(black_box(pdf), &theirs).expect("delete")
+    });
+}
+
+fn encrypt(h: &mut Harness, pdf: &[u8]) {
+    let settings = EncryptionSettings {
+        permissions: Permissions {
+            copy: false,
+            ..Permissions::ALL
+        },
+        ..EncryptionSettings::aes256(b"user", b"owner")
+    };
+    let key = [0x5A_u8; 32];
+    let mut group = h.group("encrypt-aes256/text-400p");
+    group
+        .throughput(Throughput::Bytes(pdf.len() as u64))
+        .sample_size(20)
+        .ours("pdfc-ops", || {
+            pdfc_ops::doc::open(black_box(pdf))
+                .expect("open")
+                .save_encrypted(&settings)
+                .expect("encrypt")
+        });
+    #[cfg(feature = "industry-refs")]
+    group.reference("qpdf", || {
+        qpdf_ref::encrypt_aes256(black_box(pdf), "user", "owner").expect("qpdf encrypt")
+    });
+    group.context("lopdf", || {
+        pdfc_bench::baseline::editing::encrypt_aes256(black_box(pdf), "user", "owner", &key)
+            .expect("encrypt")
+    });
+}
+
+fn run_pdf_lib(mode: &str, pdf: &[u8], expected_pages: usize, quick: bool) -> Option<f64> {
+    let manifest_dir = env!("CARGO_MANIFEST_DIR");
+    let node_modules = format!("{manifest_dir}/node_modules");
+    if !Command::new("node")
+        .env("NODE_PATH", &node_modules)
+        .args(["-e", "require.resolve('pdf-lib')"])
+        .output()
+        .ok()?
+        .status
+        .success()
+    {
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("pdfc-editing-{mode}-{}", std::process::id()));
+    fs::create_dir_all(&dir).ok()?;
+    let input = dir.join("in.pdf");
+    let output = dir.join("out.pdf");
+    fs::write(&input, pdf).ok()?;
+    let samples = if quick { "3" } else { "7" };
+    let script = Path::new(manifest_dir).join("helpers/editing.cjs");
+    let status = Command::new("node")
+        .env("NODE_PATH", &node_modules)
+        .arg(&script)
+        .arg(mode)
+        .arg(&input)
+        .arg(&output)
+        .arg(samples)
+        .output()
+        .ok()?;
+    assert!(
+        status.status.success(),
+        "pdf-lib {mode} failed: {}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let result_bytes = fs::read(&output).expect("pdf-lib output");
+    let parsed = lopdf::Document::load_mem(&result_bytes).expect("valid pdf-lib output");
+    assert_eq!(
+        parsed.get_pages().len(),
+        expected_pages,
+        "pdf-lib {mode} page count"
+    );
+    if mode == "stamp" {
+        let text = parsed.extract_text(&[1]).expect("extract stamped text");
+        assert!(
+            text.contains("CONFIDENTIAL"),
+            "pdf-lib stamp missing CONFIDENTIAL"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+    String::from_utf8_lossy(&status.stdout).trim().parse().ok()
+}
+
+fn stamp(h: &mut Harness, pdf: &[u8]) {
+    let mut stamp = TextStamp::new("CONFIDENTIAL");
+    stamp.size_pt = 24.0;
+    stamp.placement.anchor = Anchor::BottomLeft;
+    stamp.placement.offset_pt = (72.0, 72.0);
+    let mut group = h.group("stamp-text/text-400p");
+    let quick = group.is_quick();
+    group
+        .sample_size(20)
+        .ours("pdfc-ops", || {
+            edit_bytes(black_box(pdf), |doc| stamp_text(doc, None, &stamp)).expect("stamp")
+        })
+        .reference_external("pdf-lib", || run_pdf_lib("stamp", pdf, PAGES, quick))
+        .context("lopdf", || {
+            pdfc_bench::baseline::editing::stamp_text(black_box(pdf), "CONFIDENTIAL", 72.0, 72.0)
+                .expect("stamp")
+        });
+}
+
+fn nup(h: &mut Harness, pdf: &[u8]) {
+    let mut group = h.group("n-up-4/text-400p");
+    let quick = group.is_quick();
+    group
+        .sample_size(20)
+        .ours("pdfc-ops", || {
+            edit_bytes(black_box(pdf), |doc| n_up(doc, &NupOptions::per_sheet(4))).expect("n-up")
+        })
+        .reference_external("pdf-lib", || {
+            run_pdf_lib("nup", pdf, PAGES.div_ceil(4), quick)
+        })
+        .context("lopdf", || {
+            pdfc_bench::baseline::editing::n_up_4(black_box(pdf)).expect("n-up")
+        });
+}
+
+fn main() {
+    pdfc_bench::check_industry_refs();
+    let pdf = text_pdf(PAGES, false);
+    let mut h = Harness::from_args();
+    split(&mut h, &pdf);
+    extract(&mut h, &pdf);
+    delete(&mut h, &pdf);
+    encrypt(&mut h, &pdf);
+    stamp(&mut h, &pdf);
+    nup(&mut h, &pdf);
+    h.finish();
+}

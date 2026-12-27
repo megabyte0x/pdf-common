@@ -1,0 +1,19 @@
+# Replays the raster workloads of Skia's own benchmark tool, nanobench
+# (m159), through skia-safe and pdfc-raster. Not part of the workspace: see
+# README.md.
+[package]
+name = "pdfc-raster-nanobench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+pdfc-raster = { path = "../../../pdfc-raster" }
+skia-safe = "=0.159.0"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+
+[workspace]

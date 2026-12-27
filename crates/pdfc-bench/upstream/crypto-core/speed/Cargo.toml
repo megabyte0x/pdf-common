@@ -1,0 +1,16 @@
+[package]
+name = "pdfc-crypto-speed"
+description = "pdfc-crypto timed the way `openssl speed -evp` times OpenSSL (upstream benchmark mirror; never shipped)"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone: not a member of the pdf-common workspace.
+[workspace]
+
+[dependencies]
+pdfc-crypto = { path = "../../../../pdfc-crypto" }
+
+[profile.release]
+codegen-units = 1
+lto = true

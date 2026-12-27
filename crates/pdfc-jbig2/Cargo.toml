@@ -1,0 +1,15 @@
+[package]
+name = "pdfc-jbig2"
+description = "JBIG2 decoder for images embedded in PDF, written from scratch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+pdfc-ccitt.workspace = true
+
+[lints]
+workspace = true

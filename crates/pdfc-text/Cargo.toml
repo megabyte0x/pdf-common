@@ -1,0 +1,20 @@
+[package]
+name = "pdfc-text"
+description = "Text, glyph positions, outlines and annotations from PDF pages"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+pdfc-content.workspace = true
+pdfc-core.workspace = true
+pdfc-raster.workspace = true
+pdfc-encoding.workspace = true
+pdfc-flate.workspace = true
+pdfc-ops.workspace = true
+
+[lints]
+workspace = true
