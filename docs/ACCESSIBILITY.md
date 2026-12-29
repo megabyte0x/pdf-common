@@ -114,13 +114,15 @@ Tagging doesn't add what was never there. Scans need text recognition first, and
 
 A manual of 537 pages with 24,492 blocks takes 0.29 s to read, 0.23 s to tag and 0.18 s to check.
 
-## Merge and extract
+## Merge, split and extract
 
-`merge_pdfs` and `extract_pages` in `pdfc-ops` keep the tags, bookmarks, named destinations and languages of tagged files. Nothing needs to be switched on. When only some of the pages are taken, elements without content left are dropped, and links to missing pages go with them.
+`pdfc-ops` keeps the tags, bookmarks, named destinations and languages of tagged files when it merges, splits or extracts pages. Nothing needs to be switched on. When only some of the pages are taken, elements without content left are dropped, bookmarks and named destinations to other pages go, and links to them lead nowhere.
 
 - Merging tagged with untagged files keeps the tags, but the result doesn't pretend to be tagged throughout: `/Marked` is `false`, there is no PDF/UA claim, and `merge_pdfs_with` names the untagged inputs in its notes.
-- A merged file claims PDF/UA only when every input does, for the same part. An extract never claims it, because a part of a document can break rules that the whole keeps, such as the order of heading levels. Run `check` on it.
-- `split_ranges` and `PageExtractor` keep the tags as well. The other split functions (`PageSubsetter`, `split_every`, `split_by_ranges`, `extract_range`, `split_by_bookmarks`) still drop them.
+- A merged file claims PDF/UA only when every input does, for the same part. A part never claims it, because a part of a document can break rules that the whole keeps, such as the order of heading levels. Run `check` on it.
+- Blank table cells and other elements without content stay with the content before them in the same row or element.
+- A page taken more than once has tags in its first copy only, so the result has `/Marked false`.
+- When the structure tree can't be followed, `PageExtractor`, `extract_pages` and `split_ranges` give an error. The other split functions leave the tags out.
 
 ## Check
 
@@ -163,9 +165,11 @@ Not checked and not reported, both for PDF/UA-2 only:
 
 [veraPDF](https://verapdf.org) is the open validator the PDF Association supports. It served as an independent reference and is not part of any crate.
 
-- 720 small documents, most with one mistake, for both parts: the same rules are reported for 693. The other 27 differ on purpose, each with its reason, in `crates/pdfc-ua/tests/verapdf.rs`.
+- 756 small documents, most with one mistake, for both parts: the same rules are reported for 726. The other 30 differ on purpose, each with its reason, in `crates/pdfc-ua/tests/verapdf.rs`.
 - 17 files made by Typst, WeasyPrint and LibreOffice, held against both parts: no difference.
 - 571 real files after [tagging them](#tag-a-file-that-has-no-tags): both tools could read 555 of them in full, and the same rules are reported for all but 8.
+- 76 real files that came with tags: both tools could read 71 in full, and the same rules are reported for 64 (PDF/UA-1) and 63 (PDF/UA-2).
+- 1,615 parts split from those two groups: the same rules are reported for all but 17. Parts of files that pass break no new rule except the order of heading levels and, for PDF/UA-2, links that led to other pages.
 - Files created by pdf-common, and merges of files that pass, pass veraPDF for the part they claim.
 
 To repeat the comparison after changing the documents:
@@ -206,6 +210,8 @@ Untagged files take the same path as before. The 46 existing jobs that touch the
 | Merge 2 tagged files of 20 pages | 6.61 ms | PDFBox 16.7 ms | 2.5× | iText 9.39 ms (1.4×); qpdf, tags lost 3.51 ms (0.53×) |
 | Merge 20 tagged files of 20 pages | 78.0 ms | PDFBox 182 ms | 2.3× | iText 109 ms (1.4×); qpdf, tags lost 40.8 ms (0.52×) |
 | Extract 100 of 200 tagged pages | 28.1 ms | PDFBox 86.3 ms | 3.1× | iText 31.9 ms (1.1×) |
+| Split 20 tagged pages into single files | 5.12 ms | PDFBox 12.5 ms | 2.4× | iText 5.7 and 9.9 ms in two runs |
+| Split 200 tagged pages into single files | 64.2 ms | PDFBox 398 ms | 6.2× | iText 133 ms (2.1×) |
 | Check for PDF/UA-1, 20 pages | 3.55 ms | veraPDF 127 ms | 35.7× | pdfua, 12 rules 39.7 ms (11×) |
 | Check for PDF/UA-1, 200 pages | 34.7 ms | veraPDF 1,394 ms | 40.2× | pdfua, 12 rules 418 ms (12×) |
 | Check krilla's file for PDF/UA-1, 20 pages | 3.98 ms | veraPDF 138 ms | 34.6× | pdfua, 12 rules 56.2 ms (14×) |
@@ -220,7 +226,7 @@ Speedup is the other tool's time divided by ours, and below 1× means it is fast
 - **WebAssembly size:** `pdfc-wasm` merges tagged files too, so the module grows from 566 to 769 KB (183 to 239 KB with gzip).
 - **What a check compares:** pdfc-ua covers the rules [described above](#check), and veraPDF covers all rules of its profile. The files in the table pass both.
 
-Method: Intel Xeon (AVX-512), 4 vCPUs in a cloud VM, 15 GB RAM, Ubuntu 24.04, Rust 1.100.1, OpenJDK 21.0.13, Python 3.13, on 2026-12-29. Times are the mean of two full runs' medians; the PDF/UA-2 row is one run. The runs agreed within 5%, except iText's extraction at 11%. Java and Python tools ran in warm processes that timed themselves, Java after eight seconds of warm-up. Reports made by pdf-common and krilla hold the same pages, structure and text, which `accessibility_parity.rs` tests. Every reference result had to keep the tags, except qpdf's. iText also lays out the text itself, so its creation times include more work.
+Method: Intel Xeon (AVX-512), 4 vCPUs in a cloud VM, 15 GB RAM, Ubuntu 24.04, Rust 1.100.1, OpenJDK 21.0.13, Python 3.13, on 2026-12-29. Times are the mean of two full runs' medians; the PDF/UA-2 row is one run. The runs agreed within 5%, except iText's extraction at 11% and PDFBox's splitting of 200 pages at 12%. Java and Python tools ran in warm processes that timed themselves, Java after eight seconds of warm-up. Reports made by pdf-common and krilla hold the same pages, structure and text, which `accessibility_parity.rs` tests. Every reference result had to keep the tags, except qpdf's. iText also lays out the text itself, so its creation times include more work.
 
 ```sh
 mvn -f crates/pdfc-bench/helpers/accessibility/pom.xml dependency:copy-dependencies -DoutputDirectory=/tmp/ua-lib

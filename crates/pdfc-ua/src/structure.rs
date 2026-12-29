@@ -17,6 +17,12 @@ use crate::tree::{Element, Kid};
 /// for content.
 const GROUPING_DEPTH_MAX: usize = 64;
 
+/// `true` for a text string without characters, with or without the mark of
+/// its encoding.
+pub(crate) fn is_empty_text(text: &[u8]) -> bool {
+    matches!(text, b"" | b"\xFE\xFF" | b"\xFF\xFE" | b"\xEF\xBB\xBF")
+}
+
 /// Whether a text string uses Unicode private-use characters.
 pub(crate) fn has_private_use(text: &[u8]) -> bool {
     decode_text_string(text)
@@ -272,6 +278,21 @@ impl<'a> Checker<'a> {
                     .any(|kid| self.holds_text(kid, depth + 1))
     }
 
+    /// Whether page content is a kid of the element or of groupings without
+    /// a meaning of their own in it.
+    fn holds_plain_content(&self, element: &Element<'_>) -> bool {
+        let mut pending = vec![element];
+        // Every element of the tree has one parent and comes up once.
+        while let Some(next) = pending.pop() {
+            if self.holds_content(next) {
+                return true;
+            }
+            let kids = self.tree.elements_of(self.tree.kids(next));
+            pending.extend(kids.filter(|kid| kid.kind().is_some_and(Kind::is_transparent)));
+        }
+        false
+    }
+
     fn holds_content(&self, element: &Element<'_>) -> bool {
         self.tree
             .kids(element)
@@ -355,7 +376,7 @@ impl<'a> Checker<'a> {
             .dict
             .get_deref(key, self.document)
             .and_then(Object::as_str)
-            .is_ok_and(|text| !text.is_empty())
+            .is_ok_and(|text| !is_empty_text(text))
     }
 
     /// Rules on single types.
@@ -459,7 +480,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Kind::LI => {
-                if self.holds_content(element) {
+                if self.holds_plain_content(element) {
                     self.report.add(Rule::ListItemContent, place);
                 }
             }

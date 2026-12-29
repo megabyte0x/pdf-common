@@ -81,6 +81,7 @@ pub mod std14;
 pub mod structure;
 pub mod subset;
 mod support;
+mod tag_index;
 pub mod text;
 pub mod xmp;
 pub mod xobject;

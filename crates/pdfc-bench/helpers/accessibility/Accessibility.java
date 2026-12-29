@@ -51,6 +51,8 @@ public class Accessibility {
             case "merge-itext" -> () -> mergeIText(in);
             case "extract-pdfbox" -> () -> extractPdfBox(in.get(0));
             case "extract-itext" -> () -> extractIText(in.get(0));
+            case "split-pdfbox" -> () -> splitPdfBox(in.get(0));
+            case "split-itext" -> () -> splitIText(in.get(0));
             case "walk-pdfbox" -> () -> walkPdfBox(in.get(0));
             case "create-itext" -> () -> createIText(in.get(0), Integer.parseInt(new String(in.get(1)).trim()));
             default -> throw new IllegalArgumentException(args[0]);
@@ -128,6 +130,35 @@ public class Accessibility {
         target.close();
         source.close();
         return out.toByteArray();
+    }
+
+    // Writes one file per page and returns the last.
+    static byte[] splitPdfBox(byte[] in) throws Exception {
+        byte[] last = null;
+        try (PDDocument source = Loader.loadPDF(in)) {
+            for (PDDocument part : new Splitter().split(source)) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                part.save(out);
+                part.close();
+                last = out.toByteArray();
+            }
+        }
+        return last;
+    }
+
+    static byte[] splitIText(byte[] in) throws Exception {
+        byte[] last = null;
+        PdfDocument source = new PdfDocument(new PdfReader(new ByteArrayInputStream(in)));
+        for (int page = 1; page <= source.getNumberOfPages(); page++) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            PdfDocument target = new PdfDocument(new PdfWriter(out));
+            target.setTagged();
+            source.copyPagesTo(page, page, target);
+            target.close();
+            last = out.toByteArray();
+        }
+        source.close();
+        return last;
     }
 
     // Opens the file and counts its structure elements.
