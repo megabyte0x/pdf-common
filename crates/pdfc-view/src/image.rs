@@ -473,6 +473,43 @@ fn fax(
     Some(out)
 }
 
+/// Renames the three components of an image to R, G and B, which says that
+/// they are just that.
+fn name_rgb(data: &mut [u8]) {
+    let mut ids = [0u8; 3];
+    let mut p = 2;
+    while p + 4 <= data.len() {
+        if data[p] != 0xff || matches!(data[p + 1], 0 | 0xff | 0xd0..=0xd7) {
+            p += 1;
+            continue;
+        }
+        let (mark, len) = (data[p + 1], usize::from(data[p + 2]) << 8 | usize::from(data[p + 3]));
+        // The component ids are three bytes apart in a frame header and two
+        // in a scan header.
+        let (first, step) = match mark {
+            0xc4 | 0xc8 | 0xcc => (0, 0),
+            0xc0..=0xcf => (p + 10, 3),
+            0xda => (p + 5, 2),
+            _ => (0, 0),
+        };
+        if step > 0 && p + 2 + len <= data.len() {
+            let n = usize::from(data[first - 1]).min(3);
+            for i in 0..n {
+                let Some(id) = data.get_mut(first + i * step) else {
+                    return;
+                };
+                if step == 3 {
+                    ids[i] = *id;
+                    *id = b"RGB"[i];
+                } else if let Some(k) = ids.iter().position(|v| v == id) {
+                    *id = b"RGB"[k];
+                }
+            }
+        }
+        p += 2 + len;
+    }
+}
+
 fn jpeg(
     mut data: Vec<u8>,
     transform: Option<i64>,
@@ -501,6 +538,9 @@ fn jpeg(
             0xff, 0xee, 0, 14, b'A', b'd', b'o', b'b', b'e', 0, 100, 0, 0, 0, 0, t,
         ];
         data.splice(2..2, mark);
+        if t == 0 && meta.components == 3 {
+            name_rgb(&mut data);
+        }
         meta = pdfc_jpeg::read_metadata(&data, &limits).ok()?;
     }
     let format = match meta.color_space {
@@ -526,7 +566,16 @@ fn jpeg(
         limits,
         ..DecodeOptions::default()
     };
-    pdfc_jpeg::decode(&data, &options).ok()
+    let mut img = pdfc_jpeg::decode(&data, &options).ok()?;
+    if meta.color_space == ColorSpace::Ycck {
+        // YCC stands for the complement of the inks, as libjpeg has it.
+        for p in img.pixels.chunks_exact_mut(4) {
+            for v in &mut p[..3] {
+                *v = 255 - *v;
+            }
+        }
+    }
+    Some(img)
 }
 
 // ------------------------------------------------------ color conversion
@@ -975,11 +1024,14 @@ impl Placed {
 
     /// The pixels an upright image fills, whole ones only; `None` for one
     /// that is turned.
-    pub(crate) fn snapped(m: &Matrix) -> Option<[f64; 4]> {
+    pub(crate) fn snapped(m: &Matrix, exact: bool) -> Option<[f64; 4]> {
         if !m.is_rectilinear() {
             return None;
         }
         let b = m.bounds([0.0, 0.0, 1.0, 1.0]);
+        if exact {
+            return Some(b);
+        }
         // A sliver outside the pixel grid does not take a pixel of its own.
         let near = |lo: f64, hi: f64| {
             let (a, b) = ((lo + 0.001).floor(), (hi - 0.001).ceil());
@@ -991,7 +1043,7 @@ impl Placed {
     }
 
     fn make(&self) -> Option<Canvas> {
-        if let Some(r) = Self::snapped(&self.matrix) {
+        if let Some(r) = Self::snapped(&self.matrix, self.image.is_stencil()) {
             return self.upright(r);
         }
         self.turned()

@@ -300,6 +300,7 @@ impl<'a, 'b> Interp<'a, 'b> {
     /// Runs a page's `/Contents`: one stream or several as if joined.
     pub(crate) fn page(&mut self, contents: &Obj, res: &Res) {
         let doc = self.doc.clone();
+        let keep = self.state.clone();
         match doc.resolve(contents) {
             Obj::Stream(s) => {
                 let d = filter::decode_plain(&doc, &s, CONTENT_BYTES_MAX);
@@ -318,6 +319,10 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
             _ => {}
         }
+        // Annotations start from the page as it was.
+        self.state = keep;
+        self.marks.clear();
+        self.hidden = 0;
     }
 
     /// Runs one content stream. States it saved and did not restore go.
@@ -650,7 +655,12 @@ impl<'a, 'b> Interp<'a, 'b> {
                 }
             }
             b"d0" => {}
-            b"d1" => self.uncolored = true,
+            b"d1" => {
+                self.uncolored = true;
+                self.state.stroke = self.state.fill.clone();
+                self.state.stroke_alpha = self.state.fill_alpha;
+                self.state.touch();
+            }
             // Marked content.
             b"BMC" => self.marks.push(false),
             b"BDC" => {
@@ -900,6 +910,9 @@ impl<'a, 'b> Interp<'a, 'b> {
                         _ => Space::Rgb.rgb(&c),
                     },
                 };
+            } else if matches!(space.as_deref(), Some(Space::Cmyk)) {
+                // No ink at all, as other viewers take it.
+                backdrop = [1.0; 3];
             }
         }
         let transfer = Function::load(&doc, &doc.get(d, b"TR")).map(|f| {
@@ -1479,7 +1492,7 @@ impl<'a, 'b> Interp<'a, 'b> {
 
     fn image(&mut self, img: Arc<Image>) {
         let m = self.state.ctm;
-        let snapped = image::Placed::snapped(&m);
+        let snapped = image::Placed::snapped(&m, img.is_stencil());
         let b = snapped.unwrap_or_else(|| m.bounds([0.0, 0.0, 1.0, 1.0]));
         let Some(bounds) = self.seen(b) else {
             return;
@@ -1582,7 +1595,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let (size, stretch, rise) = (s.size, s.stretch, s.rise);
         let (cs, ws, mode) = (s.char_space, s.word_space, s.mode);
         let glyph_matrix = Matrix([size * stretch, 0.0, 0.0, size, 0.0, rise]);
-        let first = self.batch.glyphs.len();
+        let mut first = self.batch.glyphs.len();
         let mut bounds = EMPTY;
         let fills = matches!(mode, 0 | 2 | 4 | 6);
         let strokes = matches!(mode, 1 | 2 | 5 | 6);
@@ -1613,6 +1626,8 @@ impl<'a, 'b> Interp<'a, 'b> {
                     if fills {
                         // Each glyph is filled before it is stroked.
                         self.glyph_run(first, bounds, &at);
+                        first = self.batch.glyphs.len();
+                        bounds = EMPTY;
                     }
                     self.stroke_glyph(&o, &glyph_matrix, c, font.vertical);
                 }
@@ -1638,14 +1653,9 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.chars = chars;
     }
 
-    // Paints the glyphs added since `first`, unless they already were.
+    // Paints the glyphs added since `first`.
     fn glyph_run(&mut self, first: usize, bounds: [f64; 4], m: &Matrix) {
         let last = self.batch.glyphs.len();
-        let done = self.batch.items.last().map_or(0, |i| match i.shape {
-            Shape::Glyphs { range, .. } => range[1] as usize,
-            _ => 0,
-        });
-        let first = first.max(done);
         if first == last {
             return;
         }
@@ -1697,13 +1707,10 @@ impl<'a, 'b> Interp<'a, 'b> {
         let marks = std::mem::take(&mut self.marks);
         let hidden = self.hidden;
         self.state.ctm = t3.matrix.then(at);
-        self.state.line = Arc::new(StrokeStyle::default());
         self.state.touch();
         if self.state.ctm.is_finite() {
             let data = self.content(proc);
             let uncolored = self.uncolored;
-            self.state.stroke = self.state.fill.clone();
-            self.state.stroke_alpha = self.state.fill_alpha;
             self.depth += 1;
             let own = t3.resources.dict().cloned();
             self.run(&data, if own.is_some() { &own } else { res });
@@ -1756,7 +1763,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let bbox = doc
             .nums(&doc.get(&form.dict, b"BBox"), 4)
             .filter(|v| v.len() == 4)
-            .map_or([0.0, 0.0, 1.0, 1.0], |v| [v[0], v[1], v[2], v[3]]);
+            .map_or([0.0, 0.0, r[2] - r[0], r[3] - r[1]], |v| [v[0], v[1], v[2], v[3]]);
         let m = doc
             .nums(&doc.get(&form.dict, b"Matrix"), 6)
             .and_then(|v| Matrix::from_slice(&v))

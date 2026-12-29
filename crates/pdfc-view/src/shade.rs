@@ -115,7 +115,9 @@ impl Shading {
             }
             _ => return None,
         };
-        if kind < 4 && funcs.is_none() {
+        // All but the first kind want functions of one variable.
+        let ins = |f: &Functions| f.0.iter().all(|f| f.ins() == if kind == 1 { 2 } else { 1 });
+        if (kind < 4 && funcs.is_none()) || !funcs.as_ref().is_none_or(ins) {
             return None;
         }
         let background = doc

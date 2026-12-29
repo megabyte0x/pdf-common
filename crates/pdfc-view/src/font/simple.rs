@@ -51,7 +51,8 @@ impl Encoding {
                             if let Some(slot) =
                                 usize::try_from(code).ok().and_then(|c| names.get_mut(c))
                             {
-                                *slot = Some(n);
+                                // Naming no glyph leaves the code as it was.
+                                *slot = Some(n).filter(|n| n.bytes() != b".notdef");
                             }
                             code = code.saturating_add(1);
                         }

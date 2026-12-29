@@ -407,8 +407,9 @@ impl Stroker<'_> {
             Join::Round => {
                 let a0 = (u[0] * s).atan2(-u[1] * s);
                 let sweep = cross.atan2(dot);
+                // Straight back: around the end, not through the line.
                 let sweep = if cross == 0.0 {
-                    std::f64::consts::PI
+                    -std::f64::consts::PI
                 } else {
                     sweep
                 };
@@ -710,7 +711,9 @@ fn dashed(
         let mut i = 0;
         loop {
             let l = style.dash[i % count];
-            if r < l || i >= 2 * count {
+            // A dash of no length starts right here.
+            let dot = l == 0.0 && r == 0.0 && i.is_multiple_of(2);
+            if r < l || dot || i >= 2 * count {
                 return (i, (l - r).max(0.0));
             }
             r -= l;
@@ -819,6 +822,12 @@ fn dashed(
         }
     }
     flush(s, &mut line, &mut sm, last_u);
+    // A dash of no length that falls on the very end.
+    let next = style.dash[(i + 1) % count];
+    if !closed && !i.is_multiple_of(2) && next == 0.0 && left <= period * 1e-6 {
+        line.push(pts[n - 1]);
+        flush(s, &mut line, &mut sm, last_u);
+    }
 }
 
 /// Edges of a whole path, for callers that keep one.

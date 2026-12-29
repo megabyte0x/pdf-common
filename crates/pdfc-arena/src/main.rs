@@ -42,7 +42,7 @@ fn main() -> ExitCode {
     );
     let limit = std::env::var("PDFC_TIME_LIMIT").ok().and_then(|v| v.parse().ok());
     let options = RenderOptions {
-        time_limit: Some(Duration::from_secs(limit.unwrap_or(85))),
+        time_limit: Some(Duration::from_secs(limit.unwrap_or(40))),
         ..RenderOptions::default()
     };
     let mut code = ExitCode::SUCCESS;

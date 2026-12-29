@@ -92,7 +92,8 @@ impl Crypt {
             strings,
             streams,
             encrypt_metadata,
-            locked: !ok,
+            // Only attachments may be encrypted.
+            locked: !ok && (strings != Method::Identity || streams != Method::Identity),
             skip,
         })
     }
