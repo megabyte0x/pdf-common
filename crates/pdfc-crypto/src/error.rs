@@ -2,7 +2,8 @@
 
 use std::fmt;
 
-/// Errors returned by the cipher constructors and the block-mode helpers.
+/// Errors returned by the cipher and public-key constructors and the
+/// block-mode helpers.
 ///
 /// The hash functions cannot fail and never return this type.
 #[non_exhaustive]
@@ -17,6 +18,9 @@ pub enum CryptoError {
     /// The PKCS#7 padding at the end of decrypted data is malformed, which
     /// usually means a wrong key or corrupted ciphertext.
     InvalidPadding,
+    /// A public key is malformed: an even RSA modulus or a bad exponent, a
+    /// point that is not on its curve, or an encoding that cannot be read.
+    InvalidKey,
 }
 
 impl fmt::Display for CryptoError {
@@ -25,6 +29,7 @@ impl fmt::Display for CryptoError {
             Self::InvalidKeyLength => "invalid key length",
             Self::InvalidDataLength => "data length is not a valid number of cipher blocks",
             Self::InvalidPadding => "invalid PKCS#7 padding",
+            Self::InvalidKey => "malformed public key",
         })
     }
 }

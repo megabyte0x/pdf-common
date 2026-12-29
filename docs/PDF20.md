@@ -127,6 +127,50 @@ bounded opens. To rewrite one on purpose, remove its signatures first:
 signature. Verifying signatures and saving without breaking them come with
 stage 6.
 
+### Checking signatures: the mathematics
+
+`pdfc-crypto` checks the signature algorithms that PDF 2.0 and its
+extensions name. It only checks: there is no private-key code, and signing
+goes through a signer the caller supplies.
+
+| Algorithm | Where it comes from | Module |
+|---|---|---|
+| RSA with PKCS #1 v1.5 padding | ISO 32000-2 §12.8 | `rsa` |
+| RSA with PSS padding (MGF1 or SHAKE256) | ISO 32000-2 §12.8 | `rsa` |
+| ECDSA on P-256, P-384, P-521, brainpoolP256r1, P384r1, P512r1 | ISO/TS 32002 | `ec` |
+| Ed25519 and Ed448 | ISO/TS 32002 | `eddsa` |
+| SHA-256, SHA-384, SHA-512 | ISO 32000-2 | `sha2` |
+| SHA3-256, SHA3-384, SHA3-512, SHAKE256 | ISO/TS 32001 | `sha3` |
+| SHA-1, MD5 (reading old signatures only; `is_broken`) | PDF 1.x | `sha1`, `md5` |
+| HMAC and HKDF | ISO/TS 32004 (integrity check) | `hash` |
+
+Evidence: every vector of Project Wycheproof for these schemes, 18,206
+tests in 63 files, gives the expected answer; 5,340 of them are in
+`crates/pdfc-crypto/tests/data` and run in CI, and
+`PDFC_WYCHEPROOF_TSV=<folder>` runs a larger set converted with
+`crates/pdfc-crypto/tools/gen_vectors.py`.
+
+Speed, in instructions for one check of one signature (valgrind, x86-64;
+lower is better). OpenSSL 3.0 is the target reference, the Rust crates are
+context:
+
+| Check | pdfc-crypto | OpenSSL | Rust crate |
+|---|---:|---:|---:|
+| RSA 2048, PKCS #1 v1.5, SHA-256 | 449 k | 332 k | 949 k (`rsa`) |
+| RSA 2048, PSS, SHA-256 | 488 k | 382 k | 981 k (`rsa`) |
+| ECDSA P-256 | 2.10 M | 0.87 M | 2.28 M (`p256`) |
+| ECDSA P-384 | 6.07 M | 9.02 M | |
+| Ed25519 | 1.46 M | 1.55 M | 0.33 M (`ed25519-dalek`) |
+| Ed448 | 6.45 M | 2.78 M | |
+| SHA-1, 4 MB | 92.7 M | 50.0 M | 89.7 M (`sha1`) |
+| SHA3-256, 4 MB | 195 M | 151 M | 196 M (`sha3`) |
+
+One check takes between 0.04 ms (RSA) and 0.5 ms (Ed448). The curves run
+on one big-number arithmetic for every field, where OpenSSL and
+`ed25519-dalek` have arithmetic written for one prime; that is the
+distance on P-256, Ed448 and Ed25519. SHA-1 has no SHA-extension path yet.
+Reading certificates and signature containers out of a PDF comes next.
+
 ## Encryption
 
 PDF 2.0 keeps one way to encrypt with a password: AES-256 (revision 6).
