@@ -685,6 +685,29 @@ impl Painter {
             self.scratch = scratch;
             return;
         }
+        if let (Shape::Dots(range), Paint::Solid(c)) = (&item.shape, &look.paint)
+            && look.alpha >= 1.0
+            && look.blend == Blend::Normal
+            && layer.is_paper()
+            && limits.none(b)
+        {
+            let shift = self.shift.map(|v| v.round() as i32);
+            let drops = blend::Drops::new(*c);
+            for d in &batch.dots[range[0] as usize..range[1] as usize] {
+                let (x, y) = (d.x + shift[0], d.y + shift[1]);
+                if x >= b[0] && x < b[2] && y >= b[1] && y < b[3] {
+                    let at = layer.at(x, y);
+                    layer.coats = layer.coats.wrapping_add(1);
+                    let coat = layer.coats;
+                    if let Some(out) = layer.direct.as_deref_mut() {
+                        drops.on(&mut out[at * 3..at * 3 + 3], d.share, coat);
+                    }
+                }
+            }
+            self.row = row;
+            self.scratch = scratch;
+            return;
+        }
         let free = ink >= 1.0 && limits.none(b);
         let mut emit = |r: Row<'_>| {
             if !free {

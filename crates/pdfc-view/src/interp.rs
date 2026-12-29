@@ -9,7 +9,7 @@ use crate::font::{Char, Font};
 use crate::func::Function;
 use crate::image::{self, Image};
 use crate::layers::Layers;
-use crate::lex::{Lexer, is_regular, number};
+use crate::lex::{Lexer, is_regular};
 use crate::list::{
     BAND_ROWS,
     Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look, Paint,
@@ -1876,6 +1876,17 @@ impl<'a, 'b> Interp<'a, 'b> {
         let Some(font) = self.state.font.clone() else {
             return;
         };
+        let s = &self.state;
+        if s.mode == 0 && self.hidden == 0 && font.type3.is_none() {
+            let glyph = Matrix([s.size * s.stretch, 0.0, 0.0, s.size, 0.0, s.rise]);
+            let m = glyph.then(&self.tm).then(&s.ctm);
+            if m.shrinks_below(TINY_TEXT)
+                && let Some(grains) = font.grains(text)
+            {
+                self.grains(grains, &m);
+                return;
+            }
+        }
         let mut chars = std::mem::take(&mut self.chars);
         font.decode(text, &mut chars);
         let s = &self.state;
@@ -1886,7 +1897,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let mut bounds = EMPTY;
         if mode == 0 && font.type3.is_none() && self.hidden == 0 {
             let m = glyph_matrix.then(&self.tm).then(&self.state.ctm);
-            if m.scales().0 < TINY_TEXT {
+            if m.shrinks_below(TINY_TEXT) {
                 self.tiny_text(&font, &chars, &glyph_matrix);
                 self.chars = chars;
                 return;
@@ -1949,6 +1960,51 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.chars = chars;
     }
 
+    // Text of a one-byte font as points: `m` takes them to pixels.
+    fn grains<'g>(&mut self, grains: impl Iterator<Item = (u8, &'g crate::font::Grain)>, m: &Matrix) {
+        let s = &self.state;
+        let (size, stretch) = (s.size, s.stretch);
+        let (cs, ws) = (s.char_space, s.word_space);
+        let det = m.det().abs();
+        let line = self.tm.then(&s.ctm);
+        let first = self.batch.dots.len();
+        let (mut done, mut bounds) = (0.0, EMPTY);
+        // The cell being filled, and what it holds.
+        let mut cell = [f64::NAN; 2];
+        let mut ink = 0.0;
+        let dots = &mut self.batch.dots;
+        let mut put = |cell: [f64; 2], ink: f64| {
+            if ink > 0.0 && cell[0].abs() < 1e8 && cell[1].abs() < 1e8 {
+                grow(&mut bounds, cell);
+                grow(&mut bounds, cell.map(|v| v + 1.0));
+                dots.push(Speck {
+                    x: cell[0] as i32,
+                    y: cell[1] as i32,
+                    share: ink as f32,
+                });
+            }
+        };
+        for (b, g) in grains {
+            if let Some(d) = &g.dot {
+                let p = [
+                    m.0[0] * d.at[0] + m.0[2] * d.at[1] + m.0[4] + done * line.0[0],
+                    m.0[1] * d.at[0] + m.0[3] * d.at[1] + m.0[5] + done * line.0[1],
+                ];
+                let to = [p[0].floor(), p[1].floor()];
+                if to != cell {
+                    put(cell, ink);
+                    (cell, ink) = (to, 0.0);
+                }
+                ink += d.area * det;
+            }
+            let extra = if b == 32 { cs + ws } else { cs };
+            done += (g.width * size + extra) * stretch;
+        }
+        put(cell, ink);
+        self.tm = Matrix::translate(done, 0.0).then(&self.tm);
+        self.dots_from(first, bounds);
+    }
+
     // Shows text too small to read by the ink of its letters.
     fn tiny_text(&mut self, font: &Font, chars: &[Char], glyph: &Matrix) {
         let s = &self.state;
@@ -1998,6 +2054,11 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         let step = if font.vertical { [0.0, done] } else { [done, 0.0] };
         self.tm = Matrix::translate(step[0], step[1]).then(&self.tm);
+        self.dots_from(first, bounds);
+    }
+
+    // Makes an item of the points from `first` on.
+    fn dots_from(&mut self, first: usize, bounds: [f64; 4]) {
         let end = self.batch.dots.len();
         if first == end {
             return;

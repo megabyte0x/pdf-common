@@ -20,7 +20,9 @@ const MEETINGS_MIN: f64 = 0.3;
 /// With this many, drawing the page once is given up.
 const MEETINGS_ENOUGH: u64 = 2;
 /// Pages that took longer than this are refined less.
-const FINEST_AFTER: Duration = Duration::from_secs(4);
+const FINE_AFTER: Duration = Duration::from_secs(4);
+/// With time for this many drawings like the last, a finer one is made.
+const FINEST_TIMES: u32 = 12;
 /// Threads that paint.
 const THREADS_MAX: usize = 64;
 /// Batches read before the first of them is painted.
@@ -396,7 +398,7 @@ impl Document {
         if width == 0 || height == 0 || width > SIDE_MAX || height > SIDE_MAX {
             return Err(Error::PageSize);
         }
-        let begun = Instant::now(); if std::env::var_os("TT").is_some() {eprintln!("begin");}
+        let begun = Instant::now();
         let limit = options.time_limit.map(|t| begun + t);
         let mut first = {
             // A page that is mostly edges need not be finished before it is
@@ -409,28 +411,36 @@ impl Document {
         let mut rgb = std::mem::take(&mut first.rgb);
         let mut finer = false;
         let pixels = f64::from(width) * f64::from(height);
-        if std::env::var_os("PARTLY").is_some() {
-            eprintln!("PARTLY {:.3} {:?}", first.meetings as f64 / pixels, first.patterns);
-        }
         let spent = begun.elapsed();
         if let Some(more) = options.refine
             && first.complete
             && (first.patterns || first.meetings as f64 > pixels * MEETINGS_MIN)
             && spent < more
         {
-            let mut fine = if spent < FINEST_AFTER { 8 } else { 4 };
-            if let Some(f) = std::env::var("FINE").ok().and_then(|v| v.parse().ok()) { fine = f; }
-            fine = fine.min(SIDE_MAX / width.max(height));
+            let most = SIDE_MAX / width.max(height);
+            let mut fine = if spent < FINE_AFTER { 8 } else { 4 }.min(most);
             let end = begun + spent + more;
             let end = limit.map_or(end, |l| l.min(end));
             // Most of the time for the first try, the rest for a cheaper one.
             while fine >= 2 && !finer {
                 let left = end.saturating_duration_since(Instant::now());
                 let limit = Some(if fine > 4 { end - left / 4 } else { end });
-                let t=Instant::now(); let samples = self.pass(page, [width, height], fine, limit, u64::MAX, options); if std::env::var_os("PARTLY").is_some() { eprintln!("spent {spent:?} fine {fine} {:?} {}", t.elapsed(), samples.complete);}
+                let start = Instant::now();
+                let mut samples = self.pass(page, [width, height], fine, limit, u64::MAX, options);
                 if samples.complete {
-                    average(&samples.rgb, fine as usize, width as usize, &mut rgb, threads_of(options));
+                    let threads = threads_of(options);
+                    average(&samples.rgb, fine as usize, width as usize, &mut rgb, threads);
                     finer = true;
+                    let left = end.saturating_duration_since(Instant::now());
+                    if start.elapsed() * FINEST_TIMES < left && fine * 2 <= most {
+                        // It was easy: as fine again.
+                        drop(samples);
+                        fine *= 2;
+                        samples = self.pass(page, [width, height], fine, Some(end), u64::MAX, options);
+                        if samples.complete {
+                            average(&samples.rgb, fine as usize, width as usize, &mut rgb, threads);
+                        }
+                    }
                 } else if fine <= 4 {
                     break;
                 }
@@ -440,7 +450,6 @@ impl Document {
         if !first.useful && !finer {
             rgb = self.pass(page, [width, height], 1, limit, u64::MAX, options).rgb;
         }
-        if std::env::var_os("TT").is_some() {eprintln!("all {:?}", begun.elapsed());}
         Ok(Bitmap { width, height, rgb })
     }
 
@@ -546,7 +555,7 @@ impl Document {
         });
         let res = page.resources.dict().cloned();
         let contents = page.dict.raw(b"Contents").cloned().unwrap_or(Obj::Null);
-        let t0=Instant::now(); run.page(&contents, &res); if std::env::var_os("TT").is_some() {eprintln!("read {:?}", t0.elapsed());}
+        run.page(&contents, &res);
         if !options.without_annotations
             && let Obj::Arr(list) = self.get(&page.dict, b"Annots")
         {
@@ -557,7 +566,7 @@ impl Document {
             }
         }
         let complete = !run.stopped;
-        let t1=Instant::now(); let _ = run.finish(); if std::env::var_os("TT").is_some() {eprintln!("finish {:?}", t1.elapsed());}
+        let _ = run.finish();
         complete
     }
 }

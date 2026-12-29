@@ -87,6 +87,7 @@ impl Tracer {
 
     /// Follows one operator, unless it is not one that builds paths.
     #[inline]
+    #[inline]
     pub(crate) fn follow(&mut self, word: &[u8], n: &[f64]) -> bool {
         let k = n.len();
         // The last operands count when there are too many.
@@ -361,6 +362,16 @@ impl Tape {
             let begin = lex.pos;
             match b {
                 b'0'..=b'9' | b'+' | b'-' | b'.' => {
+                    if open && self.nums.len() == self.rest[0] && self.objs.len() == self.rest[1] {
+                        lex.pos = self.segments(data, begin, stop);
+                        if lex.pos >= stop {
+                            self.end_path(&mut open);
+                            break End::More(lex.pos);
+                        }
+                        if lex.pos > begin {
+                            continue;
+                        }
+                    }
                     let rest = &data[lex.pos..];
                     let read = plain_number(rest).or_else(|| number(rest).map(|n| (n.0, n.3)));
                     if let Some((v, n)) = read {
@@ -474,6 +485,52 @@ impl Tape {
         self.end_path(&mut open);
         self.release(&mut held);
         end
+    }
+
+    // Follows a path as far as it is written the ordinary way, up to `stop`
+    // or a little further. Returns where the first segment that is not
+    // starts.
+    fn segments(&mut self, data: &[u8], mut at: usize, stop: usize) -> usize {
+        let t = &mut self.tracer;
+        while at < stop {
+            let mut n = [0.0; 6];
+            let mut count = 0;
+            let mut p = at;
+            let op = loop {
+                while data.get(p).is_some_and(|b| is_space(*b)) {
+                    p += 1;
+                }
+                let Some(&b) = data.get(p) else {
+                    return at;
+                };
+                if b > b'9' {
+                    break b;
+                }
+                let Some((v, len)) = plain_number(&data[p..]) else {
+                    return at;
+                };
+                let Some(to) = n.get_mut(count) else {
+                    return at;
+                };
+                *to = v;
+                count += 1;
+                p += len;
+            };
+            if !data.get(p + 1).is_some_and(|b| is_space(*b)) {
+                return at;
+            }
+            match (op, count) {
+                (b'm', 2) => t.follow(b"m", &n[..2]),
+                (b'l', 2) => t.follow(b"l", &n[..2]),
+                (b'c', 6) => t.follow(b"c", &n),
+                (b'v', 4) => t.follow(b"v", &n[..4]),
+                (b'y', 4) => t.follow(b"y", &n[..4]),
+                (b'h', 0) => t.follow(b"h", &[]),
+                _ => return at,
+            };
+            at = p + 1;
+        }
+        at
     }
 
     fn end_path(&mut self, open: &mut bool) {

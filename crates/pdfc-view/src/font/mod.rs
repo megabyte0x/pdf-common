@@ -99,6 +99,15 @@ pub(crate) struct Font {
     kind: Kind,
     /// Points kept by all the fonts of the document.
     points: Arc<AtomicU64>,
+    /// For text too small to have a shape, by one-byte character code.
+    grains: OnceLock<Box<[OnceLock<Grain>; 256]>>,
+}
+
+/// A character as a point and its advance, in units of the em.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Grain {
+    pub(crate) width: f64,
+    pub(crate) dot: Option<Dot>,
 }
 
 /// Something loaded once; `K` is kept so that its address stays its own.
@@ -338,6 +347,29 @@ impl Font {
             })),
             (Kind::None, None) => {}
         }
+    }
+
+    /// The characters of a text as points, for fonts with one byte for each
+    /// that are written from left to right.
+    pub(crate) fn grains<'a>(&'a self, text: &'a [u8]) -> Option<impl Iterator<Item = (u8, &'a Grain)>> {
+        if !matches!(self.kind, Kind::Simple(_)) || self.vertical || self.type3.is_some() {
+            return None;
+        }
+        let all = self
+            .grains
+            .get_or_init(|| Box::new([const { OnceLock::new() }; 256]));
+        Some(text.iter().map(move |b| {
+            let grain = all[usize::from(*b)].get_or_init(|| {
+                let mut c = Vec::new();
+                self.decode(&[*b], &mut c);
+                let c = c.first().copied().unwrap_or_default();
+                Grain {
+                    width: c.width,
+                    dot: self.dot(c.glyph),
+                }
+            });
+            (*b, grain)
+        }))
     }
 
     /// A glyph as a point, in units of the em.

@@ -291,6 +291,31 @@ pub(crate) fn over_rgb(dst: &mut [u8], cov: &[f32], src: &[Px], alpha: f32) {
     }
 }
 
+/// One color over single pixels, as [`solid_rgb`] would.
+pub(crate) struct Drops {
+    c: Rgb,
+}
+
+impl Drops {
+    pub(crate) fn new(c: Rgb) -> Self {
+        Self {
+            c: c.map(|v| v.clamp(0.0, 1.0) * 255.0),
+        }
+    }
+
+    pub(crate) fn on(&self, d: &mut [u8], k: f32, coat: u32) {
+        const COAT: f64 = 0.754_877_666;
+        let k = k.min(1.0);
+        let noise = (f64::from(coat) * COAT).fract() as f32;
+        for (d, c) in d.iter_mut().zip(self.c) {
+            let v = f32::from(*d);
+            let by = (c - v) * k;
+            let round = if by.abs() < 3.0 && k < 1.0 { noise } else { 0.5 };
+            *d = (v + by + round) as i32 as u8;
+        }
+    }
+}
+
 /// Whether a mode shows its source unchanged on white: then it makes no
 /// difference whether white was painted or is the paper.
 pub(crate) const fn keeps_on_white(mode: Blend) -> bool {

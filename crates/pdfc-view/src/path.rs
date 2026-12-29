@@ -72,6 +72,11 @@ impl Matrix {
         let max = f64::midpoint(p, q).sqrt();
         (max, if max > 0.0 { d / max } else { 0.0 })
     }
+    /// Whether no length comes out as long as `t` times itself.
+    pub(crate) fn shrinks_below(&self, t: f64) -> bool {
+        let m = &self.0;
+        m[0] * m[0] + m[1] * m[1] + m[2] * m[2] + m[3] * m[3] < t * t || self.scales().0 < t
+    }
     pub(crate) fn is_finite(&self) -> bool {
         self.0.iter().all(|x| x.is_finite())
     }
