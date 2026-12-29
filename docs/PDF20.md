@@ -41,7 +41,7 @@ transparency and font rules, AES-256 password preparation) are tracked in the
 second table.
 
 <!-- COVERAGE:BEGIN -->
-572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 41%, keep 83%, write 70%**.
+572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 44%, keep 83%, write 70%**.
 
 | Area | What it covers | New objects | Keys added | Keys retired | Read | Keep | Write | Stage |
 | --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
@@ -68,7 +68,7 @@ second table.
 | geospatial | Geospatial measurement and point data | 1 | 2 | 0 | no | yes | no | 7 |
 | 3d | 3D views, nodes, cross sections and measurements, as data | 2 | 7 | 1 | no | yes | no | 7 |
 | rich-media | Projection and RichMedia annotations and the action that drives them | 2 | 0 | 13 | no | yes | no | 7 |
-| forms | XFA, NeedAppearances, paper metadata and submit character sets, retired | 0 | 1 | 16 | part | yes | yes | 7 |
+| forms | XFA, NeedAppearances, paper metadata and submit character sets, retired | 0 | 1 | 16 | yes | yes | yes | 7 |
 | movie-sound | Movie and Sound annotations and actions, retired | 0 | 9 | 88 | n/a | yes | yes | 7 |
 | alternate-presentations | Alternate presentations and NeedsRendering, retired | 0 | 0 | 6 | n/a | part | yes | 3 |
 | opi | Open Prepress Interface dictionaries, retired | 0 | 0 | 39 | n/a | yes | yes | 9 |
@@ -178,6 +178,56 @@ What is checked and what is not:
   free-number list of folders are not modelled.
 - Merge, split and extract do not carry these objects yet; that is the
   "keep" column of the table above.
+
+## Forms
+
+PDF 2.0 retires `/NeedAppearances`, the flag that told a reader to draw the
+fields of a form itself, and requires every field to carry what it shows.
+`pdfc_ops::forms` fills in fields and draws them:
+
+| Function | What it does |
+| --- | --- |
+| `list_fields` | Every field with its full name, kind, value, choices, flags and where it is shown |
+| `set_field` | Stores a value and redraws that field |
+| `generate_appearances` | Redraws every field from its stored value and removes `/NeedAppearances` |
+
+```rust
+use pdfc_ops::forms::{generate_appearances, set_field, FieldValue};
+
+# fn demo(doc: &mut pdfc_core::Document<'_>) -> Result<(), pdfc_ops::OpsError> {
+set_field(doc, "person.name", &FieldValue::Text("Ada Lovelace".into()))?;
+set_field(doc, "newsletter", &FieldValue::State("Yes".into()))?;
+set_field(doc, "country", &FieldValue::Choices(vec!["fr".into()]))?;
+let report = generate_appearances(doc)?;
+assert!(report.characters_replaced == 0);
+# Ok(())
+# }
+```
+
+What is drawn: text fields on one line or several, comb fields, passwords as
+asterisks, the chosen entry of a drop-down list, list boxes with the chosen
+entries highlighted, and check boxes and radio buttons, which are switched to
+the right one of their existing pictures or given a check mark or a dot when
+they have none. Alignment, the colour and size of the field's default
+appearance, automatic font size, background, border and quarter-turn
+rotation are honoured. Push buttons and signature fields are left alone.
+
+Limits, all reported or documented:
+
+- Text is set in the field's own font when that is a standard 14 font with
+  Windows encoding, and in Helvetica otherwise. A character outside
+  Windows-1252 is drawn as `?` and counted in `characters_replaced`. The
+  stored value always keeps the real text.
+- Scripts that format, check or compute values are never run. The report
+  counts the fields that carry one.
+- Rich text is drawn as plain text, and a rich text value is dropped when the
+  plain value changes.
+- Checked on this machine: MuPDF 1.28 reads back every value we set, and its
+  own redraw puts the text within a few pixels of ours. Over the 33 real PDFs
+  with forms in the local collection (859 fields), 32 look the same in MuPDF
+  before and after our redraw; the other is a list-box test file where ours
+  highlights the chosen entries and the original did not. Acrobat was not
+  available to compare with.
 
 ## Brotli streams
 
