@@ -90,15 +90,13 @@ pub(crate) fn decode(
         let b = block(i);
         (band_of(b), b.y, b.x)
     });
-    let mut bands = order
-        .chunk_by(|&a, &b| band_of(block(a)) == band_of(block(b)))
-        .peekable();
+    let together = |a: &u32, b: &u32| band_of(block(*a)) == band_of(block(*b));
 
     // Everything a tile needs at once: its bands, and the levels between
     // the lowest and the highest.
     let mut bytes = 0_usize;
     let mut last = None;
-    for band in bands.clone() {
+    for band in order.chunk_by(together) {
         let (c, r, b) = band_of(block(band[0]));
         let component = &packets.components[usize::from(c)];
         let rect = component.resolutions[usize::from(r)].bands()[usize::from(b)].rect;
@@ -120,6 +118,7 @@ pub(crate) fn decode(
         return Err(Limit);
     }
 
+    let mut bands = order.chunk_by(together).peekable();
     let mut data: Vec<_> = packets
         .components
         .iter()
