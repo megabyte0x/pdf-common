@@ -129,7 +129,7 @@ fn structure<T>(result: pdfc_core::Result<T>) -> Result<T, SignError> {
 }
 
 /// Why no revision could be appended, in this crate's terms.
-fn append_error(error: pdfc_core::Error) -> SignError {
+fn append_error(error: &pdfc_core::Error) -> SignError {
     match error {
         pdfc_core::Error::Unsupported(what) => SignError::Unsupported(what),
         _ => SignError::Malformed("PDF that does not load"),
@@ -425,7 +425,9 @@ pub fn prepare(
     }
     declare_extension(&mut document, catalog)?;
 
-    let mut file = document.save_incremental(original).map_err(append_error)?;
+    let mut file = document
+        .save_incremental(original)
+        .map_err(|error| append_error(&error))?;
     let gap = place_byte_range(&mut file, original.len(), options.reserved)?;
     Ok(Prepared { file, gap })
 }
@@ -593,7 +595,9 @@ pub fn add_validation_data(
     enter(&mut document, &mut store, b"DSS")?;
     dict_mut(&mut document, store.0, &store.1)?.set("Type", Object::name("DSS"));
     declare_extension(&mut document, catalog)?;
-    document.save_incremental(original).map_err(append_error)
+    document
+        .save_incremental(original)
+        .map_err(|error| append_error(&error))
 }
 
 #[cfg(test)]
