@@ -185,22 +185,25 @@ use pdfc_sign::x509::Certificate;
 let file = std::fs::read("signed.pdf")?;
 let root = std::fs::read("root.der")?;
 let anchors = [Certificate::parse(&root)?];
-let options = VerifyOptions { anchors: &anchors, extra_certificates: &[], now: Some(1_798_545_600) };
+let options = VerifyOptions { anchors: &anchors, now: Some(1_798_545_600), ..VerifyOptions::default() };
 let document = pdfc_core::Document::load(&file)?;
 for signature in signatures(&document) {
     let report = signature.verify(&file, &options);
-    println!("{:?}: {:?} {:?}", signature.field_name, report.integrity, report.trust);
+    let changes = signature.later_changes(&file, &document);
+    println!("{:?}: {:?} {:?} {:?} {changes:?}", signature.field_name, report.integrity, report.trust, report.revocation);
 }
 ```
 
-A report keeps apart the three things a signature can show, because a
-single "valid" hides which one failed:
+A report keeps apart the things a signature can show, because a single
+"valid" hides which one failed:
 
-| Question | Field | What it means |
+| Question | Where | What it means |
 |---|---|---|
 | Are the signed bytes unchanged, and does the signature hold? | `integrity` | Says nothing about who signed |
 | How much of the file was signed? | `coverage` | `whole_file` is false when bytes were added after signing |
+| What do the bytes added later change? | `Signature::later_changes` | From nothing, through validation data, form filling and signing, annotations, to anything else |
 | Does the signer lead to a certificate you trust? | `trust` | You pass the trusted certificates; the crate ships none |
+| Was a certificate on that path revoked? | `revocation` | Good, revoked (with the time), or unknown |
 
 Also reported: the signer's certificate, the hash and the signature
 scheme, whether they are weak (MD5, SHA-1, RSA below 2048 bits), the
@@ -218,25 +221,54 @@ Formats: `ETSI.CAdES.detached`, `adbe.pkcs7.detached`, `ETSI.RFC3161`, and
 for old files `adbe.pkcs7.sha1` and `adbe.x509.rsa_sha1` (both reported as
 weak). Containers in BER with indefinite lengths are read.
 
-Evidence: 20 files signed by pyHanko 0.38 and OpenSSL 3.0
+**Revocation.** Revocation lists (CRLs) and OCSP responses are read from
+three places: the document security store that PAdES adds (`/DSS`),
+Adobe's revocation attribute inside the signature, and what the caller
+passes in `VerifyOptions`. Nothing is fetched: a caller that wants fresh
+information fetches it from the addresses the certificate names
+(`Certificate::crl_urls`, `ocsp_urls`) and passes the bytes. A list counts
+only when the certificate's issuer signed it, and a response only when the
+issuer or a responder the issuer delegates to signed it. The answer for a
+path is the worst of its certificates: revoked if any was revoked at or
+before the time judged, good only if every certificate below the trusted
+one has a list or response that covers that time, unknown otherwise. A
+certificate revoked after a verified timestamp was good when it signed.
+
+**What was changed after signing.** A signature that does not cover the
+whole file still verifies, so `later_changes` loads the revision the
+signature covers and compares it with the final file, object by object.
+It names the widest kind of change in the terms of a certification
+signature's permissions (ISO 32000-2, 12.8.2.2), and
+`LaterChanges::allowed_by` says whether a permission of 1, 2 or 3 allows
+it. A change it cannot attribute counts as the widest kind. The answers
+agree with pyHanko's difference analysis on the test files, except that
+pyHanko does not allow annotations at all.
+
+Evidence: 31 files signed by pyHanko 0.38 and OpenSSL 3.0
 (`crates/pdfc-sign/tools/gen_fixtures.py`) with RSA, RSA-PSS, ECDSA on
 three curves, Ed25519, Ed448 and SHA-3, with a signature timestamp, a
 document timestamp, two signers and a certification; four signers that
 must be refused (unknown root, expired, issued by an end-entity
-certificate, a path longer than its authority allows); changed bytes,
-changed signatures and 800 randomly damaged containers. The two real
-signed files of the corpus get the same answer as from pyHanko.
+certificate, a path longer than its authority allows); revoked signers,
+by list and by OCSP, a signer revoked after a timestamp, a forged
+response, and lists and responses with one byte changed; a certified form
+revised five ways after signing; changed bytes, changed signatures, 800
+randomly damaged containers and 900 randomly damaged later revisions. The
+two real signed files of the corpus get the same answers as from pyHanko.
 
 Not checked yet:
 
-- **Revocation.** CRLs and OCSP responses, in the signature or in the
-  document security store, are not read. A revoked certificate passes.
-- **What was added after signing.** `coverage` says that bytes were
-  added, not what they change. Later signatures and timestamps look the
-  same as changed content.
+- **Delta lists and indirect lists.** A revocation list with a critical
+  extension the crate does not process (a delta list, a list from an
+  issuer other than the certificate's) is set aside, which leaves the
+  answer unknown.
+- **Locks on fields.** `later_changes` applies the document-wide
+  permission levels. It does not read the field locks (`FieldMDP`) that
+  can narrow them, and it counts changes to the tag tree as the widest
+  kind.
 - **Name constraints, policy constraints and policy mappings.** A path
   through a certificate that marks one of them critical is refused.
-- **Seed values, locks and usage rights** of signature fields.
+- **Seed values and usage rights** of signature fields.
 
 ## Encryption
 

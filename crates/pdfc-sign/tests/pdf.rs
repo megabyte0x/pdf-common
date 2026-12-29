@@ -10,7 +10,9 @@ use pdfc_crypto::rsa::MaskGeneration;
 use pdfc_sign::SignError;
 use pdfc_sign::algorithm::SignatureScheme;
 use pdfc_sign::chain::ChainError;
+use pdfc_sign::changes::LaterChanges;
 use pdfc_sign::pdf::{Report, SubFilter, VerifyOptions, signatures};
+use pdfc_sign::revocation::RevocationStatus;
 use pdfc_sign::x509::Certificate;
 
 /// 2026-12-29 12:00:00 UTC, the moment the generator signs at.
@@ -31,8 +33,8 @@ fn verify_at(file: &[u8], now: Option<i64>) -> Vec<Report> {
     let anchors = [Certificate::parse(&root).unwrap()];
     let options = VerifyOptions {
         anchors: &anchors,
-        extra_certificates: &[],
         now,
+        ..VerifyOptions::default()
     };
     let document = Document::load(file).unwrap();
     signatures(&document)
@@ -308,6 +310,280 @@ fn the_old_formats_and_a_streamed_container() {
     assert_eq!(common_name(&report), "Old Alice");
 }
 
+/// Verifies the one signature of a file with the test root trusted and
+/// the given revocation lists and OCSP responses passed in.
+fn verify_with(name: &str, crls: &[&str], responses: &[&str], now: i64) -> Report {
+    let crls: Vec<Vec<u8>> = crls.iter().map(|name| data(name)).collect();
+    let responses: Vec<Vec<u8>> = responses.iter().map(|name| data(name)).collect();
+    verify_with_bytes(name, &crls, &responses, now)
+}
+
+/// As [`verify_with`], with the lists and responses as bytes.
+fn verify_with_bytes(name: &str, crls: &[Vec<u8>], responses: &[Vec<u8>], now: i64) -> Report {
+    let root = data("root.der");
+    let anchors = [Certificate::parse(&root).unwrap()];
+    let crls: Vec<&[u8]> = crls.iter().map(Vec::as_slice).collect();
+    let responses: Vec<&[u8]> = responses.iter().map(Vec::as_slice).collect();
+    let options = VerifyOptions {
+        anchors: &anchors,
+        crls: &crls,
+        ocsp_responses: &responses,
+        now: Some(now),
+        ..VerifyOptions::default()
+    };
+    let file = data(name);
+    let document = Document::load(&file).unwrap();
+    let found = signatures(&document);
+    assert_eq!(found.len(), 1, "{name}");
+    found[0].verify(&file, &options)
+}
+
+#[test]
+fn revocation_lists() {
+    let lists = ["intermediate.crl", "root.crl"];
+    let week_later = NOW + 7 * DAY;
+
+    // Nothing to go by: unknown, which is not the same as good.
+    let report = verify_with("rsa-pkcs1-sha256.pdf", &[], &[], week_later);
+    assert!(report.trust.as_ref().unwrap().is_ok());
+    assert_eq!(report.revocation, Some(RevocationStatus::Unknown));
+    // Only the signer's list: the intermediate is not vouched for.
+    let report = verify_with(
+        "rsa-pkcs1-sha256.pdf",
+        &["intermediate.crl"],
+        &[],
+        week_later,
+    );
+    assert_eq!(report.revocation, Some(RevocationStatus::Unknown));
+    // Both lists, and the signer is on neither.
+    let report = verify_with("rsa-pkcs1-sha256.pdf", &lists, &[], week_later);
+    assert_eq!(report.revocation, Some(RevocationStatus::Good));
+
+    // Revoked ten days before signing. The signature itself still holds.
+    let report = verify_with("revoked.pdf", &lists, &[], week_later);
+    assert!(report.covers_whole_file());
+    assert!(report.trust.as_ref().unwrap().is_ok());
+    assert_eq!(
+        report.revocation,
+        Some(RevocationStatus::Revoked {
+            time: NOW - 10 * DAY
+        })
+    );
+
+    // Revoked five days after a signature that a timestamp fixes in time:
+    // the certificate was good when it signed.
+    let report = verify_with("revoked-later.pdf", &lists, &[], week_later);
+    assert_eq!(report.judged_at, Some(NOW));
+    assert_eq!(report.revocation, Some(RevocationStatus::Good));
+    // The same revocation counts against a signature without a timestamp,
+    // which is judged at the caller's time.
+    let reports = verify_at(&data("revoked-later.pdf"), None);
+    assert_eq!(
+        reports[0].judged_at,
+        Some(NOW),
+        "still the timestamp's time"
+    );
+
+    // A list or a response whose signature does not hold is not evidence,
+    // in either direction: one changed byte anywhere.
+    let (list, root_list) = (data("intermediate.crl"), data("root.crl"));
+    let response = data("olga-revoked.ocsp");
+    for at in (0..list.len()).step_by(7) {
+        let mut forged = list.clone();
+        forged[at] ^= 0x20;
+        let report =
+            verify_with_bytes("revoked.pdf", &[forged, root_list.clone()], &[], week_later);
+        assert_ne!(report.revocation, Some(RevocationStatus::Good), "byte {at}");
+    }
+    for at in (0..response.len()).step_by(5) {
+        let mut forged = response.clone();
+        forged[at] ^= 0x20;
+        let report = verify_with_bytes("ocsp.pdf", &[root_list.clone()], &[forged], NOW + 7200);
+        assert_ne!(report.revocation, Some(RevocationStatus::Good), "byte {at}");
+    }
+    // A list from another issuer with the same serial numbers says nothing.
+    let report = verify_with("revoked.pdf", &["root.crl"], &[], week_later);
+    assert_eq!(report.revocation, Some(RevocationStatus::Unknown));
+
+    // A list that was issued before the time asked about and is due for
+    // renewal before it says nothing about that time.
+    let report = verify_with("rsa-pkcs1-sha256.pdf", &lists, &[], NOW + 100 * DAY);
+    assert_eq!(report.revocation, Some(RevocationStatus::Unknown));
+}
+
+#[test]
+fn ocsp_responses() {
+    let hour_later = NOW + 2 * 3600;
+    // Only the root's list is passed for the intermediate; the signer's
+    // status comes from the responder that the intermediate delegates to.
+    let report = verify_with("ocsp.pdf", &["root.crl"], &["olga-good.ocsp"], hour_later);
+    assert!(report.trust.as_ref().unwrap().is_ok());
+    // The root's list is issued later than the time asked about, so it
+    // covers it.
+    assert_eq!(report.revocation, Some(RevocationStatus::Good));
+
+    let report = verify_with(
+        "ocsp.pdf",
+        &["root.crl"],
+        &["olga-revoked.ocsp"],
+        hour_later,
+    );
+    assert_eq!(
+        report.revocation,
+        Some(RevocationStatus::Revoked { time: NOW - DAY })
+    );
+
+    // A response signed by a certificate the issuer never authorized is
+    // not evidence.
+    let report = verify_with(
+        "ocsp.pdf",
+        &["root.crl"],
+        &["olga-good-forged.ocsp"],
+        hour_later,
+    );
+    assert_eq!(report.revocation, Some(RevocationStatus::Unknown));
+
+    // A response about someone else says nothing about this signer.
+    let report = verify_with(
+        "revoked.pdf",
+        &["root.crl"],
+        &["olga-good.ocsp"],
+        hour_later,
+    );
+    assert_eq!(report.revocation, Some(RevocationStatus::Unknown));
+}
+
+#[test]
+fn revocation_information_inside_the_file() {
+    // The document security store of PAdES.
+    let file = data("security-store.pdf");
+    let document = Document::load(&file).unwrap();
+    let found = signatures(&document);
+    assert!(!found[0].store.crls.is_empty(), "the store holds the lists");
+    let report = verify_with("security-store.pdf", &[], &[], NOW + 3600);
+    assert!(report.is_intact(), "{:?}", report.integrity);
+    assert!(report.trust.as_ref().unwrap().is_ok());
+    assert_eq!(report.revocation, Some(RevocationStatus::Good));
+
+    // Adobe's signed attribute.
+    let report = verify_with("adobe-revocation-archive.pdf", &[], &[], NOW + 3600);
+    assert!(report.covers_whole_file(), "{:?}", report.integrity);
+    assert_eq!(report.revocation, Some(RevocationStatus::Good));
+}
+
+/// What was changed after the first signature of a file.
+fn changes_after_first(name: &str) -> (Option<u8>, LaterChanges) {
+    let file = data(name);
+    let document = Document::load(&file).unwrap();
+    let found = signatures(&document);
+    let first = &found[0];
+    (
+        first.certification,
+        first.later_changes(&file, &document).unwrap(),
+    )
+}
+
+#[test]
+fn what_was_changed_after_signing() {
+    // Nothing follows the only signature.
+    assert_eq!(
+        changes_after_first("rsa-pkcs1-sha256.pdf").1,
+        LaterChanges::None
+    );
+    assert_eq!(
+        changes_after_first("certified-form.pdf"),
+        (Some(2), LaterChanges::None)
+    );
+
+    // A document timestamp and validation data keep a signature
+    // verifiable and change nothing a reader sees.
+    assert_eq!(
+        changes_after_first("document-timestamp.pdf").1,
+        LaterChanges::ValidationData
+    );
+    assert_eq!(
+        changes_after_first("security-store.pdf").1,
+        LaterChanges::ValidationData
+    );
+    // A second signature.
+    assert_eq!(
+        changes_after_first("two-signatures.pdf").1,
+        LaterChanges::FormFillingAndSigning
+    );
+
+    // A form certified for filling in, then revised once more.
+    let (permission, changes) = changes_after_first("after-filled-field.pdf");
+    assert_eq!(
+        (permission, changes),
+        (Some(2), LaterChanges::FormFillingAndSigning)
+    );
+    assert!(changes.allowed_by(2) && !changes.allowed_by(1));
+
+    let (_, changes) = changes_after_first("after-note.pdf");
+    assert_eq!(changes, LaterChanges::Annotations);
+    assert!(changes.allowed_by(3) && !changes.allowed_by(2));
+
+    for name in [
+        "after-content.pdf",
+        "after-open-action.pdf",
+        "after-new-field.pdf",
+    ] {
+        let (_, changes) = changes_after_first(name);
+        assert_eq!(changes, LaterChanges::Other, "{name}");
+        assert!(!changes.allowed_by(3), "{name}");
+    }
+
+    // The signatures themselves still verify: the signed bytes are as
+    // they were, which is why the comparison is needed.
+    for name in ["after-content.pdf", "after-note.pdf"] {
+        let report = &verify_at(&data(name), Some(NOW))[0];
+        assert!(report.is_intact() && !report.covers_whole_file(), "{name}");
+    }
+}
+
+#[test]
+fn damaged_later_revisions_are_compared_quietly() {
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for name in [
+        "after-note.pdf",
+        "after-filled-field.pdf",
+        "two-signatures.pdf",
+    ] {
+        let original = data(name);
+        let document = Document::load(&original).unwrap();
+        let first = &signatures(&document)[0];
+        let signed_len = first.coverage(&original).unwrap().signed_len as usize;
+        let honest = first.later_changes(&original, &document).unwrap();
+        let mut seen_other = false;
+        for _ in 0..300 {
+            let mut file = original.clone();
+            for _ in 0..=(random() % 3) {
+                let at = signed_len + (random() as usize) % (original.len() - signed_len);
+                file[at] = (random() % 256) as u8;
+            }
+            let Ok(document) = Document::load(&file) else {
+                continue;
+            };
+            // Must not panic, whatever the later revision turned into.
+            for signature in signatures(&document) {
+                if let Some(changes) = signature.later_changes(&file, &document) {
+                    seen_other |= changes > honest;
+                }
+            }
+        }
+        assert!(
+            seen_other,
+            "{name}: some damage should read as a wider change"
+        );
+    }
+}
+
 /// The offset of `needle` in `file`.
 fn find(file: &[u8], needle: &[u8]) -> usize {
     file.windows(needle.len())
@@ -395,8 +671,8 @@ fn damaged_containers_are_refused_quietly() {
     let anchors = [Certificate::parse(&root).unwrap()];
     let options = VerifyOptions {
         anchors: &anchors,
-        extra_certificates: &[],
         now: Some(NOW),
+        ..VerifyOptions::default()
     };
     for name in [
         "rsa-pkcs1-sha256.pdf",
@@ -478,7 +754,7 @@ fn folder_of_signed_files() {
         for (index, signature) in signatures(&document).iter().enumerate() {
             let report = signature.verify(&file, &VerifyOptions::default());
             lines.push(format!(
-                "{name}\t{index}\t{}\t{}\t{:?}\t{:?}\t{:?}",
+                "{name}\t{index}\t{}\t{}\t{:?}\t{:?}\t{:?}\t{:?}",
                 signature.field_name.clone().unwrap_or_default(),
                 if report.is_intact() {
                     "intact"
@@ -488,6 +764,7 @@ fn folder_of_signed_files() {
                 report.coverage.as_ref().map(|coverage| coverage.whole_file),
                 report.integrity,
                 signature.sub_filter,
+                signature.later_changes(&file, &document),
             ));
         }
     }

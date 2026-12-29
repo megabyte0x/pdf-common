@@ -303,3 +303,211 @@ def openssl_streamed(signed):
 
 
 write("openssl-indefinite.pdf", legacy(b"adbe.pkcs7.detached", openssl_streamed))
+
+
+# Revocation: lists and OCSP responses, in files for the caller to pass in
+# and inside signed PDFs.
+from cryptography.x509 import ocsp
+from pyhanko_certvalidator import ValidationContext
+
+HOUR = datetime.timedelta(hours=1)
+
+
+def crl(issuer_cert, issuer_key, revoked, this_update, next_update):
+    builder = (x509.CertificateRevocationListBuilder()
+               .issuer_name(issuer_cert.subject)
+               .last_update(this_update).next_update(next_update)
+               .add_extension(x509.CRLNumber(1), critical=False))
+    for cert, when in revoked:
+        builder = builder.add_revoked_certificate(
+            x509.RevokedCertificateBuilder().serial_number(cert.serial_number).revocation_date(when).build())
+    digest = hashes.SHA256()
+    return builder.sign(issuer_key, digest).public_bytes(serialization.Encoding.DER)
+
+
+def plain_signer(cert, key, chain=(inter, root)):
+    return signers.SimpleSigner(asn1(cert), asn1_key(key), store(*chain))
+
+
+rita_key = ec.generate_private_key(ec.SECP256R1())
+rita = certificate("Rita revoked", rita_key, inter, inter_key)
+larry_key = ec.generate_private_key(ec.SECP256R1())
+larry = certificate("Larry revoked later", larry_key, inter, inter_key)
+olga_key = ec.generate_private_key(ec.SECP256R1())
+olga = certificate("Olga OCSP", olga_key, inter, inter_key)
+
+write("revoked.pdf", sign(MINIMAL_PDF, plain_signer(rita, rita_key)))
+write("revoked-later.pdf", sign(MINIMAL_PDF, plain_signer(larry, larry_key), timestamper=stamper()))
+write("ocsp.pdf", sign(MINIMAL_PDF, plain_signer(olga, olga_key)))
+
+# Lists issued six days after the signing, as a caller would fetch them.
+write("intermediate.crl", crl(inter, inter_key, [(rita, NOW - 10 * DAY), (larry, NOW + 5 * DAY)],
+                              NOW + 6 * DAY, NOW + 36 * DAY))
+write("root.crl", crl(root, root_key, [], NOW + 6 * DAY, NOW + 36 * DAY))
+
+# An OCSP responder that the intermediate delegates to.
+responder_key = ec.generate_private_key(ec.SECP256R1())
+responder = certificate("pdfc test OCSP responder", responder_key, inter, inter_key,
+                        usages=[ExtendedKeyUsageOID.OCSP_SIGNING])
+
+
+def ocsp_response(cert, status, signer_cert, signer_key, revoked_at=None):
+    builder = ocsp.OCSPResponseBuilder().add_response(
+        cert=cert, issuer=inter, algorithm=hashes.SHA256(), cert_status=status,
+        this_update=NOW + HOUR, next_update=NOW + DAY,
+        revocation_time=revoked_at, revocation_reason=None,
+    ).responder_id(ocsp.OCSPResponderEncoding.HASH, signer_cert).certificates([signer_cert])
+    return builder.sign(signer_key, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
+
+
+write("olga-good.ocsp", ocsp_response(olga, ocsp.OCSPCertStatus.GOOD, responder, responder_key))
+write("olga-revoked.ocsp", ocsp_response(olga, ocsp.OCSPCertStatus.REVOKED, responder, responder_key,
+                                         revoked_at=NOW - DAY))
+# Signed by someone the intermediate never authorized.
+write("olga-good-forged.ocsp", ocsp_response(olga, ocsp.OCSPCertStatus.GOOD, other_root, other_root_key))
+
+# Revocation information inside the file: the document security store
+# (PAdES) and Adobe's signed attribute.
+current_lists = [crl(inter, inter_key, [(rita, NOW - 10 * DAY)], NOW - DAY, NOW + 30 * DAY),
+                 crl(root, root_key, [], NOW - DAY, NOW + 30 * DAY)]
+
+
+def sign_with_validation_info(the_signer, subfilter):
+    context = ValidationContext(trust_roots=[asn1(root)], other_certs=[asn1(inter)],
+                                crls=current_lists, allow_fetching=False, moment=NOW + HOUR,
+                                revocation_mode="hard-fail")
+    writer = IncrementalPdfFileWriter(io.BytesIO(MINIMAL_PDF))
+    meta = signers.PdfSignatureMetadata(
+        field_name="Signature1", md_algorithm="sha256", subfilter=subfilter,
+        embed_validation_info=True, validation_context=context)
+    out = io.BytesIO()
+    signers.PdfSigner(meta, the_signer).sign_pdf(writer, output=out, bytes_reserved=16384)
+    return out.getvalue()
+
+
+write("security-store.pdf", sign_with_validation_info(
+    signer("Alice RSA", rsa_key), fields.SigSeedSubFilter.PADES))
+write("adobe-revocation-archive.pdf", sign_with_validation_info(
+    signer("Alice RSA", rsa_key), fields.SigSeedSubFilter.ADOBE_PKCS7_DETACHED))
+
+
+# Changes made after signing: a certified form, then one more revision.
+import re
+
+import pikepdf
+
+
+def form_pdf():
+    """A one-page PDF with one text field."""
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 10 Tf 0 g) >> >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << >>"
+        b" /Annots [5 0 R] >>",
+        b"<< /Length 22 >>\nstream\n0 0 m 100 100 l S    \n\nendstream",
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /Rect [20 150 180 170] /P 3 0 R /F 4 >>",
+    ]
+    out = bytearray(b"%PDF-1.7\n")
+    offsets = []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    for offset in offsets:
+        out += b"%010d 00000 n \n" % offset
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+    return bytes(out)
+
+
+def certify(data, permission):
+    writer = IncrementalPdfFileWriter(io.BytesIO(data))
+    meta = signers.PdfSignatureMetadata(
+        field_name="Signature1", md_algorithm="sha256", subfilter=fields.SigSeedSubFilter.PADES,
+        certify=True, docmdp_permissions=permission)
+    out = io.BytesIO()
+    signers.PdfSigner(meta, signer("Alice RSA", rsa_key)).sign_pdf(writer, output=out)
+    return out.getvalue()
+
+
+def revise(data, edit):
+    """Appends a revision: `edit(pdf)` returns {number: object} to write."""
+    with pikepdf.open(io.BytesIO(data)) as pdf:
+        size = int(pdf.trailer.Size)
+        root = pdf.trailer.Root.objgen[0]
+        changed = {number: obj.unparse(resolved=True) if not isinstance(obj, bytes) else obj
+                   for number, obj in edit(pdf, size).items()}
+    previous = int(re.findall(rb"startxref\s+(\d+)", data)[-1])
+    assert data[previous:previous + 4] == b"xref", "the fixture generator writes classic tables"
+    out = bytearray(data)
+    if not out.endswith(b"\n"):
+        out += b"\n"
+    offsets = {}
+    for number, body in sorted(changed.items()):
+        offsets[number] = len(out)
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n"
+    for number, offset in sorted(offsets.items()):
+        out += b"%d 1\n%010d 00000 n \n" % (number, offset)
+    new_size = max(size, max(offsets) + 1)
+    out += b"trailer\n<< /Size %d /Root %d 0 R /Prev %d >>\nstartxref\n%d\n%%%%EOF\n" % (
+        new_size, root, previous, xref)
+    return bytes(out)
+
+
+def fill_field(pdf, size):
+    field = pdf.get_object(5, 0)
+    field.V = pikepdf.String("Ada")
+    return {5: field}
+
+
+def with_reference(holder, key, number):
+    """The object that holds the array under `key`, with one more reference."""
+    array = holder["/" + key]
+    if array.is_indirect:
+        body = array.unparse(resolved=True)
+        assert body.rstrip().endswith(b"]")
+        return array.objgen[0], body.rstrip()[:-1] + b" %d 0 R ]" % number
+    body, count = re.subn(rb"/%s\s*\[" % key.encode(), b"/%s [ %d 0 R " % (key.encode(), number),
+                          holder.unparse(resolved=True))
+    assert count == 1 and holder.is_indirect
+    return holder.objgen[0], body
+
+
+def add_note(pdf, size):
+    number, body = with_reference(pdf.pages[0].obj, "Annots", size)
+    note = b"<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (A note) /P 3 0 R >>"
+    return {number: body, size: note}
+
+
+def change_content(pdf, size):
+    return {4: b"<< /Length 23 >>\nstream\n0 0 m 200 200 l S     \n\nendstream"}
+
+
+def add_open_action(pdf, size):
+    catalog = pdf.trailer.Root
+    catalog.OpenAction = pikepdf.Array([pdf.pages[0].obj, pikepdf.Name.Fit])
+    return {catalog.objgen[0]: catalog}
+
+
+def add_text_field(pdf, size):
+    form = pdf.trailer.Root.AcroForm
+    assert form.is_indirect or not form.Fields.is_indirect or True
+    if form.is_indirect or form.Fields.is_indirect:
+        number, body = with_reference(form, "Fields", size)
+    else:
+        body, count = re.subn(rb"/Fields\s*\[", b"/Fields [ %d 0 R " % size,
+                              pdf.trailer.Root.unparse(resolved=True))
+        assert count == 1
+        number = pdf.trailer.Root.objgen[0]
+    return {number: body, size: b"<< /FT /Tx /T (Extra) /V (sneaked in) >>"}
+
+
+certified = certify(form_pdf(), fields.MDPPerm.FILL_FORMS)
+write("certified-form.pdf", certified)
+write("after-filled-field.pdf", revise(certified, fill_field))
+write("after-note.pdf", revise(certified, add_note))
+write("after-content.pdf", revise(certified, change_content))
+write("after-open-action.pdf", revise(certified, add_open_action))
+write("after-new-field.pdf", revise(certified, add_text_field))

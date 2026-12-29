@@ -23,14 +23,19 @@
 //! | [`cms`] | `SignedData` containers and their signers | RFC 5652, RFC 5035 |
 //! | [`tsp`] | Timestamp tokens | RFC 3161 |
 //! | [`chain`] | The path from a signer to a trusted certificate | RFC 5280 §6 |
+//! | [`revocation`] | Revocation lists and OCSP responses | RFC 5280 §5, RFC 6960 |
 //! | [`algorithm`] | Algorithm identifiers and public keys | RFC 4055, 5480, 8410, 8702 |
 //! | [`pdf`] | The signatures of a PDF and what each covers | ISO 32000-2 §12.8, `PAdES` |
+//! | [`changes`] | What was changed in a file after a signature | ISO 32000-2 §12.8.2.2 |
 //!
 //! # What is not checked
 //!
 //! Name constraints, policy constraints and policy mappings are not
 //! processed: a path through a certificate that marks one of them critical
 //! is refused ([`chain::ChainError::UnhandledCriticalExtension`]).
+//! Nothing is fetched from a network: revocation information comes from
+//! the file or from the caller. Field locks and seed values of signature
+//! fields are not read.
 //!
 //! # Limits
 //!
@@ -41,10 +46,12 @@
 
 pub mod algorithm;
 pub mod chain;
+pub mod changes;
 pub mod cms;
 pub mod der;
 pub mod oid;
 pub mod pdf;
+pub mod revocation;
 pub mod tsp;
 pub mod x509;
 
