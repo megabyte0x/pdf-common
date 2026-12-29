@@ -137,6 +137,17 @@ pub(crate) fn over(dst: &mut [Px], cov: &[f32], src: &[Px], alpha: f32) {
 const RUN: usize = 16;
 
 /// One color over a row of bytes, by coverage.
+/// Gives every pixel one color.
+pub(crate) fn fill_rgb(dst: &mut [u8], color: [u8; 3]) {
+    let mut full = [0u8; RUN * 3];
+    for p in full.chunks_exact_mut(3) {
+        p.copy_from_slice(&color);
+    }
+    for d in dst.chunks_mut(RUN * 3) {
+        d.copy_from_slice(&full[..d.len()]);
+    }
+}
+
 pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32) {
     let c = c.map(|v| v.clamp(0.0, 1.0) * 255.0);
     let bytes = c.map(|v| (v + 0.5) as u8);

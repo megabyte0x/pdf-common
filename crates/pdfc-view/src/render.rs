@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 const SIDE_MAX: u32 = 1 << 15;
 /// Pages with more meetings of shapes per pixel than this are refined.
 const MEETINGS_MIN: f64 = 0.3;
+/// With this many, drawing the page once is given up.
+const MEETINGS_ENOUGH: u64 = 8;
 /// Pages that took longer than this are refined less.
 const FINEST_AFTER: Duration = Duration::from_millis(1000);
 /// Threads that paint.
@@ -59,6 +61,8 @@ struct Pass {
     meetings: u64,
     // There are patterns inside of patterns smaller than pixels.
     patterns: bool,
+    // It was not given up on the way.
+    useful: bool,
     complete: bool,
 }
 
@@ -127,6 +131,8 @@ struct Stage<'b> {
     bands: Vec<(Mutex<Band<'b>>, Condvar)>,
     // Pixels at the edges of shapes, over and over.
     partly: AtomicU64,
+    // With more of them than this, what is painted is of no use.
+    enough: u64,
     queue: Mutex<Queue>,
     changed: Condvar,
 }
@@ -146,7 +152,7 @@ fn wait<'a, T>(c: &Condvar, g: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
 }
 
 impl<'b> Stage<'b> {
-    fn new(width: u32, height: u32, out: &'b mut [u8]) -> Self {
+    fn new(width: u32, height: u32, out: &'b mut [u8], enough: u64) -> Self {
         let row = width as usize * 3;
         Self {
             view: [0, 0, width as i32, height as i32],
@@ -162,6 +168,7 @@ impl<'b> Stage<'b> {
                 })
                 .collect(),
             partly: AtomicU64::new(0),
+            enough,
             queue: Mutex::default(),
             changed: Condvar::new(),
         }
@@ -226,7 +233,7 @@ impl<'b> Stage<'b> {
 
     fn band(&self, k: usize, job: &Job, band: &mut Band<'b>, painter: &mut Painter) {
         let (items, alpha) = &job.bins[k];
-        if items.is_empty() && !job.last {
+        if items.is_empty() && !job.last || self.partly.load(Ordering::Relaxed) > self.enough {
             return;
         }
         let Band { layers, out, .. } = band;
@@ -361,8 +368,15 @@ impl Document {
         }
         let begun = Instant::now();
         let limit = options.time_limit.map(|t| begun + t);
-        let first = self.pass(page, [width, height], 1, limit, options);
-        let mut rgb = first.rgb;
+        let mut first = {
+            // A page that is mostly edges need not be finished before it is
+            // drawn better.
+            let enough = options.refine.map_or(u64::MAX, |_| {
+                u64::from(width) * u64::from(height) * MEETINGS_ENOUGH
+            });
+            self.pass(page, [width, height], 1, limit, enough, options)
+        };
+        let mut rgb = std::mem::take(&mut first.rgb);
         let pixels = f64::from(width) * f64::from(height);
         let spent = begun.elapsed();
         if let Some(more) = options.refine
@@ -374,11 +388,15 @@ impl Document {
             let fine = fine.min(SIDE_MAX / width.max(height));
             if fine >= 2 {
                 let limit = Some(limit.map_or(begun + spent + more, |l| l.min(begun + spent + more)));
-                let samples = self.pass(page, [width, height], fine, limit, options);
+                let samples = self.pass(page, [width, height], fine, limit, u64::MAX, options);
                 if samples.complete {
                     average(&samples.rgb, fine as usize, width as usize, &mut rgb, threads_of(options));
+                    first.useful = true;
                 }
             }
+        }
+        if !first.useful {
+            rgb = self.pass(page, [width, height], 1, limit, u64::MAX, options).rgb;
         }
         Ok(Bitmap { width, height, rgb })
     }
@@ -391,14 +409,15 @@ impl Document {
         size: [u32; 2],
         fine: u32,
         limit: Option<Instant>,
+        enough: u64,
         options: &RenderOptions,
     ) -> Pass {
         let [width, height] = size.map(|v| v * fine);
         let threads = threads_of(options);
         // White comes later, from the threads that touch the memory first.
         let mut rgb = vec![0; width as usize * height as usize * 3];
-        let stage = Stage::new(width, height, &mut rgb);
-        let painter = || Painter::with(self.glyphs.clone()).sampling(fine > 1);
+        let stage = Stage::new(width, height, &mut rgb, enough);
+        let painter = || Painter::with(self.glyphs.clone(), enough / 4).sampling(fine > 1);
         let start = |name: &str| {
             std::thread::Builder::new()
                 .name(name.into())
@@ -437,6 +456,7 @@ impl Document {
             rgb,
             meetings,
             patterns: shared.patterns,
+            useful: meetings <= enough,
             complete,
         }
     }

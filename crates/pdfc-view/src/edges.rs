@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicUsize;
 use crate::path::{Matrix, Path, Verb};
 
 /// Largest distance in pixels between a curve and its segments.
-const FLATNESS: f64 = 0.04;
+pub(crate) const FLATNESS: f64 = 0.04;
 /// Segments one curve is cut into.
 const CURVE_SEGMENTS_MAX: f64 = 1024.0;
 /// Dashes drawn one by one along one path; more are drawn by their mean ink.
@@ -196,6 +196,8 @@ pub(crate) struct Sink {
     // Whether to look for them; and the last one's box and direction.
     pub(crate) small: bool,
     last: ([f32; 4], f32),
+    /// How far a curve may be from the lines it becomes.
+    pub(crate) flatness: f64,
     // The visible box, with a margin.
     clip: [f64; 4],
 }
@@ -207,6 +209,7 @@ impl Sink {
             specks: Vec::new(),
             small: false,
             last: ([0.0; 4], 0.0),
+            flatness: FLATNESS,
             clip,
         }
     }
@@ -453,7 +456,7 @@ impl Sink {
             self.line(a, d);
             return;
         }
-        let n = curve_steps(a, b, c, d, FLATNESS);
+        let n = curve_steps(a, b, c, d, self.flatness);
         let mut prev = a;
         for i in 1..n {
             let q = curve_at(a, b, c, d, f64::from(i) / f64::from(n));
@@ -901,7 +904,7 @@ impl Sink {
                 }
                 Verb::Curve => {
                     let (b, c, d) = (next(), next(), next());
-                    let n = curve_steps(cur, b, c, d, FLATNESS);
+                    let n = curve_steps(cur, b, c, d, self.flatness);
                     let mut prev = cur;
                     for i in 1..=n {
                         let q = curve_at(cur, b, c, d, f64::from(i) / f64::from(n));

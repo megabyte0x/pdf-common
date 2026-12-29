@@ -34,6 +34,8 @@ pub(crate) struct Raster {
     pending: Vec<Active>,
     cuts: Vec<f32>,
     ended: Vec<Active>,
+    spans: Vec<[i32; 2]>,
+    flat: Vec<f32>,
     slice: Vec<Cross>,
     grid: Vec<i32>,
     /// Pixels partly covered so far.
@@ -95,6 +97,12 @@ pub(crate) struct Row<'a> {
     pub(crate) cov: &'a mut [f32],
 }
 
+/// What covers a row: some pixels wholly, or a share of each.
+pub(crate) enum Piece<'a> {
+    Spans(i32, &'a [[i32; 2]]),
+    Row(Row<'a>),
+}
+
 // Adds to `acc` a border that goes from `a` to `b` over a height `h`:
 // pixels to its right gain `h`, those it crosses their share.
 #[inline]
@@ -145,8 +153,37 @@ impl Raster {
         edges: &[Edge],
         specks: &[Speck],
         even_odd: bool,
-        [x0, y0, x1, y1]: [i32; 4],
+        b: [i32; 4],
         mut emit: impl FnMut(Row<'_>),
+    ) {
+        let mut flat = std::mem::take(&mut self.flat);
+        let w = (b[2] - b[0]).max(0) as usize;
+        self.trace(edges, specks, even_odd, b, |p| match p {
+            Piece::Row(r) => emit(r),
+            Piece::Spans(y, spans) => {
+                flat.clear();
+                flat.resize(w, 0.0);
+                for s in spans {
+                    flat[(s[0] - b[0]) as usize..(s[1] - b[0]) as usize].fill(1.0);
+                }
+                emit(Row {
+                    y,
+                    x0: b[0],
+                    cov: &mut flat,
+                });
+            }
+        });
+        self.flat = flat;
+    }
+
+    /// Like [`Self::fill`], but tells of what is wholly covered as spans.
+    pub(crate) fn trace(
+        &mut self,
+        edges: &[Edge],
+        specks: &[Speck],
+        even_odd: bool,
+        [x0, y0, x1, y1]: [i32; 4],
+        mut emit: impl FnMut(Piece<'_>),
     ) {
         if x1 <= x0 || y1 <= y0 {
             return;
@@ -166,15 +203,14 @@ impl Raster {
             if !specks.is_empty() {
                 for (y, row) in (y0..).zip(self.specks.chunks_exact_mut(w)) {
                     if clamp(row) {
-                        emit(Row { y, x0, cov: row });
+                        emit(Piece::Row(Row { y, x0, cov: row }));
                     }
                 }
             }
             return;
         }
-        self.acc.clear();
+        // Every row leaves nothing but zeros in `acc`.
         self.acc.resize(w + 2, 0.0);
-        self.cov.clear();
         self.cov.resize(w, 0.0);
         // Edges ordered by the row they start in.
         let first_row = |e: &Edge| {
@@ -235,20 +271,25 @@ impl Raster {
                     .map(|i| Active::new(&edges[*i as usize], fx)),
             );
             if self.sampled
-                && let Some(mut any) = self.sample_row(even_odd, top + 0.5)
+                && self.sample_row(even_odd, top + 0.5, x0)
             {
-                if !specks.is_empty() {
-                    for (c, s) in self.cov.iter_mut().zip(&self.specks[r * w..]) {
-                        *c += s;
+                let y = y0 + r as i32;
+                if specks.is_empty() {
+                    if !self.spans.is_empty() {
+                        emit(Piece::Spans(y, &self.spans));
                     }
-                    any = clamp(&mut self.cov);
-                }
-                if any {
-                    emit(Row {
-                        y: y0 + r as i32,
-                        x0,
-                        cov: &mut self.cov,
-                    });
+                } else {
+                    self.cov.copy_from_slice(&self.specks[r * w..][..w]);
+                    for s in &self.spans {
+                        self.cov[(s[0] - x0) as usize..(s[1] - x0) as usize].fill(1.0);
+                    }
+                    if clamp(&mut self.cov) {
+                        emit(Piece::Row(Row {
+                            y,
+                            x0,
+                            cov: &mut self.cov,
+                        }));
+                    }
                 }
                 self.pending.retain(|e| e.bottom > bottom);
                 continue;
@@ -283,21 +324,21 @@ impl Raster {
                 any = clamp(&mut self.cov);
             }
             if any {
-                emit(Row {
+                emit(Piece::Row(Row {
                     y: y0 + r as i32,
                     x0,
                     cov: &mut self.cov,
-                });
+                }));
             }
             self.live.retain(|e| e.bottom > bottom);
             self.pending.retain(|e| e.bottom > bottom);
         }
     }
 
-    // The pixels of a row whose middle is inside; whether there are any.
-    // `None` when most of what is inside is too thin for that.
-    fn sample_row(&mut self, even_odd: bool, y: f32) -> Option<bool> {
-        self.cov.fill(0.0);
+    // Finds the pixels of a row whose middle is inside. `false` when most of
+    // what is inside is too thin for that.
+    fn sample_row(&mut self, even_odd: bool, y: f32, x0: i32) -> bool {
+        self.spans.clear();
         self.ended.clear();
         for e in self.live.iter().chain(&self.pending) {
             if e.bottom <= y {
@@ -305,7 +346,7 @@ impl Raster {
             }
         }
         self.order(y);
-        let (mut wind, mut from, mut any) = (0i32, 0usize, false);
+        let (mut wind, mut from) = (0i32, 0usize);
         let (mut left, mut thin, mut thick) = (0.0, 0u32, 0u32);
         let w = self.cov.len();
         for e in &self.live {
@@ -326,14 +367,12 @@ impl Raster {
                     thick += 1;
                 }
                 if x > from {
-                    self.cov[from..x].fill(1.0);
-                    any = true;
+                    self.spans.push([x0 + from as i32, x0 + x as i32]);
                 }
             }
         }
         if inside(wind, even_odd) && from < w {
-            self.cov[from..].fill(1.0);
-            any = true;
+            self.spans.push([x0 + from as i32, x0 + w as i32]);
         }
         if thin > thick {
             // As it was: those that begin in this row wait again.
@@ -345,9 +384,9 @@ impl Raster {
                 }
                 e.top <= y - 0.5
             });
-            return None;
+            return false;
         }
-        Some(any)
+        true
     }
 
     fn row(&mut self, even_odd: bool, top: f32) {
