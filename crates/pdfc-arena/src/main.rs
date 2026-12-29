@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How much longer a page may take to be drawn better.
-const REFINE_FOR: Duration = Duration::from_secs(25);
+/// How long a page may take to be drawn better.
+const REFINE_FOR: Duration = Duration::from_secs(40);
 
 fn quoted(e: impl Display) -> String {
     format!("\"{}\"", e.to_string().replace(['"', '\\'], "'"))

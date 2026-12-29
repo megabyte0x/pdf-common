@@ -20,8 +20,13 @@ const MEETINGS_MIN: f64 = 0.3;
 const MEETINGS_ENOUGH: u64 = 2;
 /// Pages that took longer than this are refined less.
 const FINE_AFTER: Duration = Duration::from_secs(4);
-/// With time for this many drawings like the last, a finer one is made.
-const FINEST_TIMES: u32 = 12;
+/// A drawing with twice the samples on each side takes up to this many times
+/// as long.
+const FINER_TIMES: f64 = 5.0;
+/// Drawings that are averaged when there is no time for a finer one.
+const SHIFTS_MAX: usize = 5;
+/// More time than the last drawing took that another one may need.
+const SPARE: f64 = 1.1;
 /// Threads that paint.
 const THREADS_MAX: usize = 64;
 /// Batches read before the first of them is painted.
@@ -37,8 +42,9 @@ pub struct RenderOptions {
     /// Stop reading the page after this time and show what is there.
     pub time_limit: Option<Duration>,
     /// Where a page is mostly edges of shapes that meet inside of pixels,
-    /// take up to this much longer to look at every pixel in many places
-    /// instead of taking what covers it as unrelated.
+    /// look at every pixel in many places instead of taking what covers it
+    /// as unrelated, and in more of them as long as the page takes no longer
+    /// than this in all.
     pub refine: Option<Duration>,
     /// Leave out annotations.
     pub without_annotations: bool,
@@ -79,16 +85,23 @@ struct Pass {
     complete: bool,
 }
 
-/// Each pixel becomes the average of `fine` by `fine` others.
-fn average(from: &[u8], fine: usize, width: usize, to: &mut [u8], threads: usize) {
+/// How a page is drawn once.
+#[derive(Clone, Copy)]
+struct Size {
+    pixels: [u32; 2],
+    // Samples along each side of a pixel.
+    fine: u32,
+    // How far the page is moved, in samples.
+    shift: [f64; 2],
+}
+
+/// Adds to each pixel's `sums` the `fine` by `fine` samples made for it.
+fn gather(from: &[u8], fine: usize, width: usize, sums: &mut [u32], threads: usize) {
     let row = width * 3;
-    let part = (to.len() / row).div_ceil(threads.max(1)).max(1);
+    let part = (sums.len() / row).div_ceil(threads.max(1)).max(1);
     std::thread::scope(|s| {
-        let work = |from: &[u8], to: &mut [u8]| {
-            let mut sums = vec![0u32; row];
-            let half = (fine * fine / 2) as u32;
-            for (from, to) in from.chunks_exact(row * fine * fine).zip(to.chunks_exact_mut(row)) {
-                sums.fill(half);
+        let work = |from: &[u8], sums: &mut [u32]| {
+            for (from, sums) in from.chunks_exact(row * fine * fine).zip(sums.chunks_exact_mut(row)) {
                 for line in from.chunks_exact(row * fine) {
                     for (sum, px) in sums.chunks_exact_mut(3).zip(line.chunks_exact(3 * fine)) {
                         for p in px.chunks_exact(3) {
@@ -98,13 +111,10 @@ fn average(from: &[u8], fine: usize, width: usize, to: &mut [u8], threads: usize
                         }
                     }
                 }
-                for (t, s) in to.iter_mut().zip(&sums) {
-                    *t = (s / (fine * fine) as u32) as u8;
-                }
             }
         };
-        for (from, to) in from.chunks(part * row * fine * fine).zip(to.chunks_mut(part * row)) {
-            s.spawn(move || work(from, to));
+        for (from, sums) in from.chunks(part * row * fine * fine).zip(sums.chunks_mut(part * row)) {
+            s.spawn(move || work(from, sums));
         }
     });
 }
@@ -445,57 +455,105 @@ impl Document {
         let to = std::mem::take(&mut image.rgb);
         let begun = Instant::now();
         let limit = options.time_limit.map(|t| begun + t);
+        let whole = Size {
+            pixels: [width, height],
+            fine: 1,
+            shift: [0.0; 2],
+        };
         let mut first = {
             // A page that is mostly edges need not be finished before it is
             // drawn better.
             let enough = options.refine.map_or(u64::MAX, |_| {
                 u64::from(width) * u64::from(height) * MEETINGS_ENOUGH
             });
-            self.pass(page, [width, height], 1, limit, enough, options, to)
+            self.pass(page, whole, limit, enough, options, to)
         };
         let mut rgb = std::mem::take(&mut first.rgb);
         let mut finer = false;
         let pixels = f64::from(width) * f64::from(height);
-        let spent = begun.elapsed();
         if let Some(more) = options.refine
             && first.complete
             && (first.patterns || first.meetings as f64 > pixels * MEETINGS_MIN)
-            && spent < more
+            && begun.elapsed() < more
         {
-            let most = SIDE_MAX / width.max(height);
-            let mut fine = if spent < FINE_AFTER { 8 } else { 4 }.min(most);
-            let end = begun + spent + more;
-            let mut end = limit.map_or(end, |l| l.min(end));
-            while fine >= 2 && !finer {
-                let start = Instant::now();
-                let mut samples = self.pass(page, [width, height], fine, Some(end), u64::MAX, options, Vec::new());
-                if samples.complete {
-                    let threads = threads_of(options);
-                    average(&samples.rgb, fine as usize, width as usize, &mut rgb, threads);
-                    finer = true;
-                    let left = end.saturating_duration_since(Instant::now());
-                    if start.elapsed() * FINEST_TIMES < left && fine * 2 <= most {
-                        // It was easy: as fine again.
-                        drop(samples);
-                        fine *= 2;
-                        samples = self.pass(page, [width, height], fine, Some(end), u64::MAX, options, Vec::new());
-                        if samples.complete {
-                            average(&samples.rgb, fine as usize, width as usize, &mut rgb, threads);
-                        }
-                    }
-                } else if fine <= 4 {
-                    break;
-                }
-                fine /= 2;
-                // A cheaper try may take all of the time there is.
-                end = limit.unwrap_or(end + more / 2);
-            }
+            finer = self.refine(page, &mut rgb, [width, height], begun, options);
         }
         if !first.useful && !finer {
-            rgb = self.pass(page, [width, height], 1, limit, u64::MAX, options, rgb).rgb;
+            rgb = self.pass(page, whole, limit, u64::MAX, options, rgb).rgb;
         }
         image.rgb = rgb;
         Ok(())
+    }
+
+    // Draws the page again with many samples in each pixel, as many as there
+    // is time for. `false` leaves `rgb` as it is.
+    fn refine(
+        self: &Arc<Self>,
+        page: &Page,
+        rgb: &mut [u8],
+        pixels: [u32; 2],
+        begun: Instant,
+        options: &RenderOptions,
+    ) -> bool {
+        let end = begun + options.refine.unwrap_or_default();
+        let left = || end.saturating_duration_since(Instant::now()).as_secs_f64();
+        let most = SIDE_MAX / pixels[0].max(pixels[1]);
+        let mut fine = if begun.elapsed() < FINE_AFTER { 8 } else { 4 }.min(most);
+        let row = pixels[0] as usize;
+        let mut sums = Vec::new();
+        let mut add = |fine: u32, shift: [f64; 2], sums: &mut Vec<u32>, until: Instant| {
+            let start = Instant::now();
+            let size = Size { pixels, fine, shift };
+            let samples = self.pass(page, size, Some(until), u64::MAX, options, Vec::new());
+            if !samples.complete {
+                return None;
+            }
+            sums.resize(rgb.len(), 0);
+            gather(&samples.rgb, fine as usize, row, sums, threads_of(options));
+            Some(start.elapsed().as_secs_f64())
+        };
+        let took = loop {
+            if fine < 2 {
+                return false;
+            }
+            // What is left after this is for a cheaper try.
+            let until = if fine > 4 { end - Duration::from_secs_f64(left() / 3.0) } else { end };
+            if let Some(t) = add(fine, [0.0; 2], &mut sums, until) {
+                break t;
+            }
+            if fine <= 4 {
+                return false;
+            }
+            fine /= 2;
+        };
+        let mut count = fine * fine;
+        let passes = (1 + (left() / (took * SPARE)) as usize).min(SHIFTS_MAX);
+        let mut more = Vec::new();
+        if took * FINER_TIMES < left() && fine * 2 <= most {
+            // It was easy: as fine again.
+            if add(fine * 2, [0.0; 2], &mut more, end).is_some() {
+                sums = more;
+                count = 4 * fine * fine;
+            }
+        } else if passes >= 3 {
+            // Several drawings, each moved a little. Together the samples
+            // are at as many places from left to right as there are drawings,
+            // times `fine`, and from top to bottom too.
+            let n = (passes - 1 | 1) as i32;
+            more.clone_from(&sums);
+            let part = |k: i32| f64::from((k + n / 2).rem_euclid(n) - n / 2) / f64::from(n);
+            let all = (1..=n / 2)
+                .flat_map(|k| [k, -k])
+                .all(|k| add(fine, [part(k), part(2 * k)], &mut more, end).is_some());
+            if all {
+                sums = more;
+                count *= n as u32;
+            }
+        }
+        for (v, sum) in rgb.iter_mut().zip(&sums) {
+            *v = ((sum + count / 2) / count) as u8;
+        }
+        true
     }
 
     // Draws a page once. With `fine` above 1 it is that many times larger,
@@ -503,15 +561,14 @@ impl Document {
     fn pass(
         self: &Arc<Self>,
         page: &Page,
-        size: [u32; 2],
-        fine: u32,
+        size: Size,
         limit: Option<Instant>,
         enough: u64,
         options: &RenderOptions,
         mut rgb: Vec<u8>,
     ) -> Pass {
-        let dbg = Instant::now();
-        let [width, height] = size.map(|v| v * fine);
+        let fine = size.fine;
+        let [width, height] = size.pixels.map(|v| v * fine);
         let threads = threads_of(options);
         // White comes later, from the threads that touch the memory first.
         let bytes = width as usize * height as usize * 3;
@@ -551,7 +608,7 @@ impl Document {
             };
             let shared = &mut shared;
             // The reader paints as well when nobody else does.
-            let read = || self.draw(page, width, height, options, press, shared);
+            let read = || self.draw(page, size, options, press, shared);
             let reader = start("read").spawn_scoped(s, read);
             for _ in 1..threads {
                 let _ = start("paint").spawn_scoped(s, || stage.serve(&mut hire().painter));
@@ -560,7 +617,6 @@ impl Document {
         });
         let complete = complete && !stage.late.load(Ordering::Relaxed);
         let meetings = shared.meetings + stage.partly.load(Ordering::Relaxed);
-        if std::env::var_os("DBG").is_some() { eprintln!("fine {fine} {complete} meet {meetings} pat {} enough {enough} {:?}", shared.patterns, dbg.elapsed()); }
         drop(stage);
         Pass {
             rgb,
@@ -575,15 +631,15 @@ impl Document {
     fn draw(
         self: &Arc<Self>,
         page: &Page,
-        width: u32,
-        height: u32,
+        size: Size,
         options: &RenderOptions,
         press: Press<'_, '_>,
         shared: &mut Shared,
     ) -> bool {
+        let [width, height] = size.pixels.map(|v| v * size.fine);
         let b = page.bounds;
         let (w, h) = (b[2] - b[0], b[3] - b[1]);
-        let [fw, fh] = scaled(page, [width, height], f64::from(shared.fine.max(1)));
+        let [fw, fh] = scaled(page, [width, height], f64::from(size.fine));
         // User space has y up, pixels have it down.
         let base = Matrix::translate(-b[0], -b[1]);
         let turn = match page.rotate {
@@ -592,7 +648,11 @@ impl Document {
             270 => Matrix([0.0, -1.0 / w, -1.0 / h, 0.0, 1.0, 1.0]),
             _ => Matrix([1.0 / w, 0.0, 0.0, -1.0 / h, 0.0, 1.0]),
         };
-        let ctm = base.then(&turn).then(&Matrix::scale(fw, fh));
+        let [dx, dy] = size.shift;
+        let ctm = base
+            .then(&turn)
+            .then(&Matrix::scale(fw, fh))
+            .then(&Matrix::translate(dx, dy));
         let view = [0, 0, width as i32, height as i32];
         let mut run = Interp::new(
             self.clone(),
@@ -608,6 +668,7 @@ impl Document {
             page: b,
             rotate: page.rotate,
             size: [fw, fh],
+            shift: size.shift,
             then: Matrix::IDENTITY,
         });
         let res = page.resources.dict().cloned();

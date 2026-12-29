@@ -16,7 +16,7 @@ const GRID_CUTS: usize = 64;
 /// Rows with more edges than this are counted on a grid.
 const GRID_EDGES_MIN: usize = 1500;
 /// Grid columns per pixel.
-const GRID: usize = 64;
+const GRID: usize = 256;
 /// Rows with up to this many edges may be simple.
 const PLAIN_EDGES_MAX: usize = 128;
 /// Slices are halved at crossings down to this height.

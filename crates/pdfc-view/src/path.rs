@@ -105,6 +105,8 @@ pub(crate) struct Back {
     pub(crate) rotate: u16,
     /// The size of the result in pixels.
     pub(crate) size: [f64; 2],
+    /// How far the page was moved, in pixels.
+    pub(crate) shift: [f64; 2],
     /// From the page's space on, forwards.
     pub(crate) then: Matrix,
 }
@@ -113,7 +115,7 @@ impl Back {
     pub(crate) fn page(&self, p: [f64; 2]) -> [f64; 2] {
         let b = self.page;
         let (w, h) = (b[2] - b[0], b[3] - b[1]);
-        let part = |k: usize, of: f64| p[k] * of / self.size[k];
+        let part = |k: usize, of: f64| (p[k] - self.shift[k]) * of / self.size[k];
         match self.rotate {
             90 => [b[0] + part(1, w), b[1] + part(0, h)],
             180 => [b[2] - part(0, w), b[1] + part(1, h)],
