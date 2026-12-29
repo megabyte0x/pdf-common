@@ -1,9 +1,9 @@
 //! Paints the display list into one band of the page.
 use crate::blend::{self, Source, blended, knocked};
-use crate::edges::{Edge, Sink, stroke};
+use crate::edges::{Edge, Kept, Sink, stroke};
 use crate::glyphs;
 use crate::list::{
-    Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look, Paint, Px,
+    BAND_ROWS, Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look, Paint, Px,
     ShadeScratch, Shape, SoftMask, hollow, meet, outward,
 };
 use crate::path::{Matrix, Path};
@@ -451,19 +451,20 @@ impl Painter {
         item: &Item,
         b: Box4,
         even_odd: bool,
-        kept: &std::sync::OnceLock<Box<[Edge]>>,
+        kept: &std::sync::OnceLock<Kept>,
         emit: &mut impl FnMut(Row<'_>),
         trace: impl Fn(&mut Sink, [f64; 2]),
     ) {
         let still = self.shift == [0.0; 2];
         let r = self.region;
-        if still && (item.bounds[1] < r[1] || item.bounds[3] > r[3]) {
+        let one = r[1].div_euclid(BAND_ROWS) == (r[3] - 1).div_euclid(BAND_ROWS);
+        if still && one && (item.bounds[1] < r[1] || item.bounds[3] > r[3]) {
             let edges = kept.get_or_init(|| {
                 let mut s = Sink::new(margin(item.bounds));
                 trace(&mut s, [0.0; 2]);
-                s.edges.into_boxed_slice()
+                Kept::new(s.edges, [item.bounds[1], item.bounds[3]])
             });
-            self.raster.fill(edges, even_odd, b, emit);
+            self.raster.fill(edges.of([r[1], r[3]]), even_odd, b, emit);
             return;
         }
         let mut s = Sink::new(margin(b));

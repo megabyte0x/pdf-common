@@ -1,4 +1,5 @@
 //! From paths to device-space line segments: flattening, strokes, dashes.
+use crate::list::BAND_ROWS;
 use crate::path::{Matrix, Path, Verb};
 
 /// Largest distance in pixels between a curve and its segments.
@@ -19,6 +20,87 @@ pub(crate) struct Edge {
     pub(crate) y0: f32,
     pub(crate) x1: f32,
     pub(crate) y1: f32,
+}
+
+/// The edges of one shape, ready for every band it reaches.
+#[derive(Debug, Default)]
+pub(crate) struct Kept {
+    edges: Vec<Edge>,
+    // Where those of each band end, from the band `first` on: an edge is
+    // repeated for all it reaches. Empty for few edges.
+    ends: Vec<u32>,
+    first: i32,
+}
+
+/// Shapes with fewer edges than this are not sorted into bands.
+const SORTED_EDGES_MIN: usize = 128;
+
+impl Kept {
+    /// `rows` are those the shape can show in.
+    pub(crate) fn new(edges: Vec<Edge>, rows: [i32; 2]) -> Self {
+        if edges.len() < SORTED_EDGES_MIN || rows[0] >= rows[1] {
+            return Self {
+                edges,
+                ..Self::default()
+            };
+        }
+        let first = rows[0].div_euclid(BAND_ROWS);
+        let last = (rows[1] - 1).div_euclid(BAND_ROWS);
+        let n = (last - first + 1) as usize;
+        let k = 1.0 / BAND_ROWS as f32;
+        let bands = |e: &Edge| {
+            let at = |y: f32| ((y * k).floor() - first as f32).max(0.0) as usize;
+            let (a, b) = (at(e.y0.min(e.y1)), at(e.y0.max(e.y1)));
+            a..(b + 1).min(n)
+        };
+        let mut ends = vec![0u32; n + 1];
+        for e in &edges {
+            for b in bands(e) {
+                ends[b + 1] += 1;
+            }
+        }
+        for i in 0..n {
+            ends[i + 1] += ends[i];
+        }
+        let mut sorted = vec![
+            Edge {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 0.0,
+                y1: 0.0
+            };
+            ends[n] as usize
+        ];
+        for e in &edges {
+            for b in bands(e) {
+                sorted[ends[b] as usize] = *e;
+                ends[b] += 1;
+            }
+        }
+        ends.truncate(n);
+        Self {
+            edges: sorted,
+            ends,
+            first,
+        }
+    }
+
+    /// Those that matter for some rows; there may be others among them.
+    pub(crate) fn of(&self, rows: [i32; 2]) -> &[Edge] {
+        if self.ends.is_empty() {
+            return &self.edges;
+        }
+        let band = rows[0].div_euclid(BAND_ROWS);
+        debug_assert_eq!((rows[1] - 1).div_euclid(BAND_ROWS), band);
+        let Ok(i) = usize::try_from(band - self.first) else {
+            return &[];
+        };
+        let Some(end) = self.ends.get(i) else {
+            return &[];
+        };
+        let start = if i == 0 { 0 } else { self.ends[i - 1] };
+        &self.edges[start as usize..*end as usize]
+    }
 }
 
 /// Collects edges, cut to the part of the page that can show.

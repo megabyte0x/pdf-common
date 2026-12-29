@@ -3,7 +3,7 @@ use crate::doc::{Document, Error, Page};
 use crate::glyphs::Book;
 use crate::interp::{Interp, Output, Shared};
 use crate::layers::Layers;
-use crate::list::{Batch, Blend, Box4, Shape};
+use crate::list::{BAND_ROWS, Batch, Blend, Box4, Shape};
 use crate::obj::Obj;
 use crate::paint::{Layer, Painter, finish};
 use crate::path::Matrix;
@@ -16,8 +16,6 @@ use std::time::{Duration, Instant};
 const SIDE_MAX: u32 = 1 << 15;
 /// Threads that paint.
 const THREADS_MAX: usize = 64;
-/// Rows of pixels painted together.
-const BAND_ROWS: i32 = 32;
 /// Stack of the threads: contents nest inside one another.
 const STACK_BYTES: usize = 256 << 20;
 

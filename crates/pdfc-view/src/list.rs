@@ -1,10 +1,13 @@
 //! The display list: what a page paints, in device space and in order.
 use crate::color::Rgb;
-use crate::edges::{Edge, StrokeStyle};
+use crate::edges::{Kept, StrokeStyle};
 use crate::path::{Matrix, Path, Verb};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+
+/// Rows of pixels painted together.
+pub(crate) const BAND_ROWS: i32 = 32;
 
 /// A pixel: premultiplied red, green, blue and alpha.
 pub(crate) type Px = [f32; 4];
@@ -141,12 +144,12 @@ pub(crate) enum Shape {
     Fill {
         geom: Geom,
         even_odd: bool,
-        edges: OnceLock<Box<[Edge]>>,
+        edges: OnceLock<Kept>,
     },
     Stroke {
         geom: Geom,
         style: u32,
-        edges: OnceLock<Box<[Edge]>>,
+        edges: OnceLock<Kept>,
     },
     /// Glyphs filled one by one; the matrix places them but for their
     /// position.
@@ -220,7 +223,7 @@ pub(crate) struct ClipNode {
     pub(crate) id: u64,
     pub(crate) parent: Option<Arc<Self>>,
     pub(crate) shape: ClipShape,
-    pub(crate) edges: OnceLock<Box<[Edge]>>,
+    pub(crate) edges: OnceLock<Kept>,
 }
 
 impl Drop for ClipNode {
