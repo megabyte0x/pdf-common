@@ -19,8 +19,10 @@ use pdfc_crypto::hash::{HashAlgorithm, Hasher};
 
 use crate::algorithm::SignatureScheme;
 use crate::chain::{ChainError, build_path};
+use crate::changes::{LaterChanges, later_changes};
 use crate::cms::SignedData;
 use crate::der::{Reader, tag};
+use crate::revocation::{Crl, OcspResponse, RevocationStatus, adobe_archive};
 use crate::tsp::Timestamp;
 use crate::x509::Certificate;
 use crate::{SignError, oid};
@@ -29,8 +31,20 @@ use crate::{SignError, oid};
 pub const FIELDS_MAX: usize = 100_000;
 /// Most signatures returned for one document.
 pub const SIGNATURES_MAX: usize = 1024;
-/// Most certificates taken from the document security store.
-const DSS_CERTIFICATES_MAX: usize = 256;
+/// Most entries of each kind taken from the document security store.
+const DSS_ENTRIES_MAX: usize = 256;
+
+/// The document security store (`/DSS`): what a PDF carries so that its
+/// signatures can still be validated later (`PAdES` long-term validation).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecurityStore {
+    /// Certificates, each as encoded.
+    pub certificates: Vec<Vec<u8>>,
+    /// Certificate revocation lists, each as encoded.
+    pub crls: Vec<Vec<u8>>,
+    /// OCSP responses, each as encoded.
+    pub ocsp_responses: Vec<Vec<u8>>,
+}
 
 /// The format of a signature's `/Contents`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +97,8 @@ pub struct Signature<'d> {
     pub certification: Option<u8>,
     /// The certificates of `/Cert`, for `adbe.x509.rsa_sha1`.
     pub certificates: Vec<&'d [u8]>,
+    /// The security store of the document this signature is in.
+    pub store: std::sync::Arc<SecurityStore>,
 }
 
 /// How much of a file a signature covers.
@@ -105,6 +121,11 @@ pub struct VerifyOptions<'o> {
     /// More certificates to build paths with, beside those in the
     /// signature and in the document.
     pub extra_certificates: &'o [Certificate<'o>],
+    /// More revocation lists, each as encoded, beside those in the
+    /// signature and in the document: what the caller fetched.
+    pub crls: &'o [&'o [u8]],
+    /// More OCSP responses, each as encoded.
+    pub ocsp_responses: &'o [&'o [u8]],
     /// The time to judge certificates at when a signature has no verified
     /// timestamp, seconds since 1970. `None`: validity periods are not
     /// checked then.
@@ -138,6 +159,9 @@ pub struct TimestampSummary {
     /// Whether a path from the authority to an anchor was found; `None`
     /// when no anchors were given.
     pub trust: Option<Result<Vec<String>, ChainError>>,
+    /// What revocation information says about that path; `None` without
+    /// one.
+    pub revocation: Option<RevocationStatus>,
 }
 
 /// Everything a check of one signature found.
@@ -162,6 +186,10 @@ pub struct Report {
     /// why there is none; `None` when no anchors were given or the
     /// signature could not be read.
     pub trust: Option<Result<Vec<String>, ChainError>>,
+    /// What revocation information says about the certificates of that
+    /// path, the anchor excepted: revoked if any is, unknown if any is
+    /// not vouched for, good otherwise. `None` without a path.
+    pub revocation: Option<RevocationStatus>,
     /// The time certificates were judged at, seconds since 1970.
     pub judged_at: Option<i64>,
     /// The signing time the signer claims inside the signature.
@@ -197,6 +225,7 @@ impl Report {
 #[must_use]
 pub fn signatures<'d>(document: &'d Document<'_>) -> Vec<Signature<'d>> {
     let mut found: Vec<Signature<'d>> = Vec::new();
+    let store = std::sync::Arc::new(security_store(document));
     let Some(fields) = document
         .catalog()
         .ok()
@@ -249,7 +278,9 @@ pub fn signatures<'d>(document: &'d Document<'_>) -> Vec<Signature<'d>> {
             let object = value.as_reference().ok();
             let fresh = object.is_none_or(|id| seen_values.insert(id));
             if fresh && let Ok(value) = document.dereference(value).as_dict() {
-                found.push(read_signature(document, value, object, name.clone()));
+                let mut signature = read_signature(document, value, object, name.clone());
+                signature.store = std::sync::Arc::clone(&store);
+                found.push(signature);
             }
         }
         if let Some(kids) = dict
@@ -365,6 +396,7 @@ fn read_signature<'d>(
             .and_then(parse_pdf_date),
         certification,
         certificates,
+        store: std::sync::Arc::default(),
     }
 }
 
@@ -465,30 +497,39 @@ fn is_weak(digest: HashAlgorithm, certificate: &Certificate<'_>) -> bool {
             .is_ok_and(|key| key.rsa_bits().is_some_and(|bits| bits < 2048))
 }
 
-/// The certificates of the document security store (`/DSS /Certs`), which
-/// `PAdES` adds for long-term validation.
+/// Reads the document security store (`/DSS`) of `document`.
 #[must_use]
-pub fn dss_certificates(document: &Document<'_>) -> Vec<Vec<u8>> {
-    let Some(list) = document
+pub fn security_store(document: &Document<'_>) -> SecurityStore {
+    let mut store = SecurityStore::default();
+    let Some(dss) = document
         .catalog()
         .ok()
         .and_then(|catalog| catalog.get_optional(b"DSS"))
         .map(|dss| document.dereference(dss))
         .and_then(|dss| dss.as_dict().ok())
-        .and_then(|dss| dss.get_optional(b"Certs"))
-        .map(|list| document.dereference(list))
-        .and_then(|list| list.as_array().ok())
     else {
-        return Vec::new();
+        return store;
     };
-    list.iter()
-        .take(DSS_CERTIFICATES_MAX)
-        .filter_map(|item| document.dereference(item).as_stream().ok())
-        .filter_map(|stream| match stream.decoded_content() {
-            Ok(pdfc_core::Decoded::Data(data)) => Some(data),
-            _ => None,
-        })
-        .collect()
+    let streams = |key: &[u8]| -> Vec<Vec<u8>> {
+        dss.get_optional(key)
+            .map(|list| document.dereference(list))
+            .and_then(|list| list.as_array().ok())
+            .map(|list| {
+                list.iter()
+                    .take(DSS_ENTRIES_MAX)
+                    .filter_map(|item| document.dereference(item).as_stream().ok())
+                    .filter_map(|stream| match stream.decoded_content() {
+                        Ok(pdfc_core::Decoded::Data(data)) => Some(data),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    store.certificates = streams(b"Certs");
+    store.crls = streams(b"CRLs");
+    store.ocsp_responses = streams(b"OCSPs");
+    store
 }
 
 impl Signature<'_> {
@@ -561,6 +602,28 @@ impl Signature<'_> {
         })
     }
 
+    /// What was changed after this signature, by comparing the revision it
+    /// covers with `document`, the whole file as loaded by the caller.
+    ///
+    /// `None` when the signature has no usable byte range. A signed
+    /// revision that does not load on its own counts as
+    /// [`LaterChanges::Other`]. For a certification signature, pass the
+    /// result to [`LaterChanges::allowed_by`] with
+    /// [`Signature::certification`].
+    #[must_use]
+    pub fn later_changes(&self, file: &[u8], document: &Document<'_>) -> Option<LaterChanges> {
+        let coverage = self.coverage(file).ok()?;
+        if coverage.whole_file {
+            return Some(LaterChanges::None);
+        }
+        // Fits in usize: `coverage` checked it against the file's length.
+        let revision = &file[..coverage.signed_len as usize];
+        Some(match Document::load(revision) {
+            Ok(signed) => later_changes(&signed, document),
+            Err(_) => LaterChanges::Other,
+        })
+    }
+
     /// The hash of the signed bytes. Call after [`Signature::coverage`]
     /// succeeded; an unsound byte range hashes as empty.
     #[must_use]
@@ -601,6 +664,7 @@ impl Signature<'_> {
             scheme: None,
             weak: false,
             trust: None,
+            revocation: None,
             judged_at: None,
             claimed_time: self.claimed_time,
             timestamp: None,
@@ -668,23 +732,32 @@ impl Signature<'_> {
             }
         }
 
+        // Revocation information that came with the signature.
+        let mut evidence = Evidence::new(&self.store, options);
+        evidence.crls.extend(container.crls.iter().copied());
+        if let Some((crls, responses)) = signer
+            .revocation_archive
+            .and_then(|bytes| adobe_archive(bytes).ok())
+        {
+            evidence.crls.extend(crls);
+            evidence.responses.extend(responses);
+        }
+
         // The signature timestamp stamps the signature value.
         let mut stamped_time = None;
         if let Some(token) = signer.timestamp_token {
             let outcome = Timestamp::parse(token).and_then(|timestamp| {
                 let authority = timestamp.verify(&mut |hash| hash.digest(signer.signature))?;
-                let trust = (!options.anchors.is_empty()).then(|| {
-                    trust_path(
-                        authority.certificate,
-                        &timestamp.signed_data.certificates,
-                        options,
-                        Some(timestamp.time),
-                    )
-                });
+                let (trust, revocation) = evidence.judge(
+                    authority.certificate,
+                    &timestamp.signed_data.certificates,
+                    Some(timestamp.time),
+                );
                 Ok(TimestampSummary {
                     time: timestamp.time,
                     authority: summary(authority.certificate),
                     trust,
+                    revocation,
                 })
             });
             if let Ok(timestamp) = &outcome {
@@ -696,14 +769,8 @@ impl Signature<'_> {
         // Certificates are judged at the proven signing time when there
         // is one, and at the caller's time otherwise.
         report.judged_at = stamped_time.or(options.now);
-        if !options.anchors.is_empty() {
-            report.trust = Some(trust_path(
-                certificate,
-                &container.certificates,
-                options,
-                report.judged_at,
-            ));
-        }
+        (report.trust, report.revocation) =
+            evidence.judge(certificate, &container.certificates, report.judged_at);
     }
 
     fn verify_timestamp(&self, file: &[u8], options: &VerifyOptions<'_>, report: &mut Report) {
@@ -715,19 +782,18 @@ impl Signature<'_> {
                 || timestamp.imprint_algorithm.is_broken();
             report.signer = Some(summary(authority.certificate));
             report.judged_at = Some(timestamp.time);
-            let trust = (!options.anchors.is_empty()).then(|| {
-                trust_path(
-                    authority.certificate,
-                    &timestamp.signed_data.certificates,
-                    options,
-                    Some(timestamp.time),
-                )
-            });
+            let (trust, revocation) = Evidence::new(&self.store, options).judge(
+                authority.certificate,
+                &timestamp.signed_data.certificates,
+                Some(timestamp.time),
+            );
             report.trust.clone_from(&trust);
+            report.revocation = revocation;
             Ok(TimestampSummary {
                 time: timestamp.time,
                 authority: summary(authority.certificate),
                 trust,
+                revocation,
             })
         });
         report.integrity = outcome.as_ref().map(|_| ()).map_err(|error| *error);
@@ -766,29 +832,94 @@ impl Signature<'_> {
             report.scheme = Some(scheme);
             report.weak = true;
             report.judged_at = options.now;
-            if !options.anchors.is_empty() {
-                report.trust = Some(trust_path(certificate, &certificates, options, options.now));
-            }
+            (report.trust, report.revocation) =
+                Evidence::new(&self.store, options).judge(certificate, &certificates, options.now);
         }
     }
 }
 
-/// The path from `leaf` to an anchor as subjects, or why there is none.
-fn trust_path(
-    leaf: &Certificate<'_>,
-    pool: &[Certificate<'_>],
-    options: &VerifyOptions<'_>,
-    time: Option<i64>,
-) -> Result<Vec<String>, ChainError> {
-    // One pool of what came with the signature and what the caller added.
-    let mut all: Vec<Certificate<'_>> = pool.to_vec();
-    all.extend(options.extra_certificates.iter().cloned());
-    let leaf = leaf.clone();
-    let path = build_path(&leaf, &all, options.anchors, time)?;
-    Ok(path
-        .iter()
-        .map(|certificate| certificate.subject.to_string())
-        .collect())
+/// What a path can be built from and judged by: the certificates and the
+/// revocation information of the document and of the caller.
+struct Evidence<'e> {
+    options: &'e VerifyOptions<'e>,
+    store: &'e SecurityStore,
+    crls: Vec<&'e [u8]>,
+    responses: Vec<&'e [u8]>,
+}
+
+impl<'e> Evidence<'e> {
+    fn new(store: &'e SecurityStore, options: &'e VerifyOptions<'e>) -> Self {
+        let mut crls: Vec<&[u8]> = store.crls.iter().map(Vec::as_slice).collect();
+        crls.extend(options.crls.iter().copied());
+        let mut responses: Vec<&[u8]> = store.ocsp_responses.iter().map(Vec::as_slice).collect();
+        responses.extend(options.ocsp_responses.iter().copied());
+        Self {
+            options,
+            store,
+            crls,
+            responses,
+        }
+    }
+
+    /// The path from `leaf` to an anchor as subjects, or why there is
+    /// none, and what revocation information says about it. Both `None`
+    /// when the caller gave no anchors.
+    fn judge(
+        &self,
+        leaf: &Certificate<'_>,
+        pool: &[Certificate<'_>],
+        time: Option<i64>,
+    ) -> (
+        Option<Result<Vec<String>, ChainError>>,
+        Option<RevocationStatus>,
+    ) {
+        if self.options.anchors.is_empty() {
+            return (None, None);
+        }
+        // One pool: what came with the signature, what the document
+        // stores, what the caller added.
+        let mut all: Vec<Certificate<'_>> = pool.to_vec();
+        all.extend(
+            self.store
+                .certificates
+                .iter()
+                .filter_map(|bytes| Certificate::parse(bytes).ok()),
+        );
+        all.extend(self.options.extra_certificates.iter().cloned());
+        let leaf = leaf.clone();
+        let path = match build_path(&leaf, &all, self.options.anchors, time) {
+            Ok(path) => path,
+            Err(error) => return (Some(Err(error)), None),
+        };
+        let crls: Vec<Crl<'_>> = self
+            .crls
+            .iter()
+            .filter_map(|bytes| Crl::parse(bytes).ok())
+            .collect();
+        let responses: Vec<OcspResponse<'_>> = self
+            .responses
+            .iter()
+            .filter_map(|bytes| OcspResponse::parse(bytes).ok())
+            .collect();
+        // Every certificate but the anchor, each against its issuer.
+        let mut verdict = RevocationStatus::Good;
+        for pair in path.windows(2) {
+            let (certificate, issuer) = (pair[0], pair[1]);
+            match crate::revocation::status(certificate, issuer, &crls, &responses, time) {
+                revoked @ RevocationStatus::Revoked { .. } => {
+                    verdict = revoked;
+                    break;
+                }
+                RevocationStatus::Good => {}
+                _ => verdict = RevocationStatus::Unknown,
+            }
+        }
+        let subjects = path
+            .iter()
+            .map(|certificate| certificate.subject.to_string())
+            .collect();
+        (Some(Ok(subjects)), Some(verdict))
+    }
 }
 
 /// Whether a certificate is one for timestamping: for callers that sort
