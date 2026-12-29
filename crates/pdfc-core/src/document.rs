@@ -64,6 +64,21 @@ pub struct Document<'a> {
     pub(crate) encryption: Option<EncryptionState<'a>>,
 }
 
+/// `major.minor` with exactly one digit each, as in a header or a catalog
+/// `/Version` name.
+pub(crate) fn parse_version(version: &str) -> Option<(u8, u8)> {
+    match version.as_bytes() {
+        [major @ b'0'..=b'9', b'.', minor @ b'0'..=b'9'] => Some((major - b'0', minor - b'0')),
+        _ => None,
+    }
+}
+
+/// The header version as a pair; an unreadable header counts as 1.4, the
+/// version the loader assumes for an empty one.
+pub(crate) fn header_version_pair(version: &str) -> (u8, u8) {
+    parse_version(version).unwrap_or((1, 4))
+}
+
 impl Default for Document<'_> {
     fn default() -> Self {
         Self::with_version("1.7")
@@ -157,6 +172,73 @@ impl<'a> Document<'a> {
                 pending: state.pending,
             }),
         }
+    }
+
+    /// The document's PDF version: the header's, or a later one named by the
+    /// catalog's `/Version` (ISO 32000-2 §7.2.2). A catalog version that is
+    /// malformed or not later than the header is ignored.
+    ///
+    /// # Examples
+    /// ```
+    /// use pdfc_core::{Dictionary, Document, Object};
+    /// let mut doc = Document::with_version("1.4");
+    /// let catalog = doc.add_object(Dictionary::from_iter([
+    ///     ("Type", Object::name("Catalog")),
+    ///     ("Version", Object::name("2.0")),
+    /// ]));
+    /// doc.trailer.set("Root", catalog);
+    /// assert_eq!(doc.effective_version(), "2.0");
+    /// assert!(doc.is_pdf20());
+    /// ```
+    #[must_use]
+    pub fn effective_version(&self) -> &str {
+        let declared = self
+            .catalog()
+            .ok()
+            .and_then(|catalog| catalog.get_optional(b"Version"))
+            .map(|version| self.dereference(version))
+            .and_then(|version| version.as_name().ok())
+            .and_then(|name| std::str::from_utf8(name).ok());
+        match declared {
+            Some(version)
+                if parse_version(version)
+                    .is_some_and(|declared| declared > header_version_pair(&self.version)) =>
+            {
+                version
+            }
+            _ => &self.version,
+        }
+    }
+
+    /// `true` when the [effective version](Self::effective_version) is 2.0
+    /// or later.
+    #[must_use]
+    pub fn is_pdf20(&self) -> bool {
+        // The header test comes first: it is the common case and needs no
+        // catalog lookup.
+        header_version_pair(&self.version) >= (2, 0)
+            || parse_version(self.effective_version()).is_some_and(|pair| pair >= (2, 0))
+    }
+
+    /// Sets the document's version: the header is written as `version`,
+    /// and a catalog `/Version` is removed, because the header now says it.
+    ///
+    /// # Errors
+    /// [`Error::Unsupported`] when `version` is not `major.minor` with one
+    /// digit each, as the header syntax requires.
+    pub fn set_version(&mut self, version: &str) -> Result<()> {
+        if parse_version(version).is_none() {
+            return Err(Error::Unsupported(
+                "a PDF version must be one digit, a dot, one digit",
+            ));
+        }
+        version.clone_into(&mut self.version);
+        if let Ok(root) = self.trailer.get(b"Root").and_then(Object::as_reference)
+            && let Ok(catalog) = self.get_dictionary_mut(root)
+        {
+            catalog.remove(b"Version");
+        }
+        Ok(())
     }
 
     /// `true` while the document is still encrypted, i.e. the trailer has

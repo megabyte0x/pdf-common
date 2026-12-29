@@ -41,13 +41,13 @@ transparency and font rules, AES-256 password preparation) are tracked in the
 second table.
 
 <!-- COVERAGE:BEGIN -->
-572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 20%, keep 83%, write 59%**.
+572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 21%, keep 83%, write 60%**.
 
 | Area | What it covers | New objects | Keys added | Keys retired | Read | Keep | Write | Stage |
 | --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
-| extensions | The Extensions dictionary: developer prefixes, arrays of them, URL and revision | 1 | 4 | 0 | no | part | no | 1 |
+| extensions | The Extensions dictionary: developer prefixes, arrays of them, URL and revision | 1 | 4 | 0 | yes | part | yes | 1, 3 |
 | metadata | XMP metadata on more objects | 0 | 1 | 0 | yes | part | part | 1, 3 |
-| info-dictionary | Info dictionary keys other than the two dates, retired in favour of XMP | 0 | 0 | 8 | yes | part | part | 1 |
+| info-dictionary | Info dictionary keys other than the two dates, retired in favour of XMP | 0 | 0 | 8 | yes | part | yes | 1, 3 |
 | procset-and-names | ProcSet and the Name key of fonts and XObjects, retired | 0 | 0 | 10 | n/a | yes | yes | 1 |
 | font-sets-retired | CharSet and CIDSet in font descriptors, retired | 0 | 0 | 4 | n/a | yes | yes | 1 |
 | file-names-retired | System-specific file names and Launch parameters, retired | 0 | 0 | 14 | n/a | yes | yes | 1 |
@@ -81,11 +81,11 @@ second table.
 
 | PDF 2.0 rule | Read | Keep | Write | Stage |
 | --- | --- | --- | --- | --- |
-| Version in the header or the catalog, whichever is later | yes | part | part | 1 |
-| UTF-8 text strings | yes | yes | no | 1 |
-| Trailer ID required | n/a | part | part | 1 |
+| Version in the header or the catalog, whichever is later | yes | yes | yes | 1 |
+| UTF-8 text strings | yes | yes | yes | 1 |
+| Trailer ID required | n/a | yes | yes | 1 |
 | A length key for inline images | yes | yes | no | 1 |
-| Standard 14 fonts with widths and a descriptor | yes | yes | no | 1 |
+| Standard 14 fonts with widths and a descriptor | yes | yes | yes | 1 |
 | AES-256 passwords prepared with SASLprep, permissions check value | no | n/a | no | 2 |
 | Document-level data kept by merge, split and extract | n/a | part | n/a | 3 |
 | The PDF 2.0 tag set, headings beyond H6, MathML | yes | yes | part | 4 |
@@ -93,6 +93,38 @@ second table.
 | ICC version 2 and 4 profiles | part | yes | n/a | 5 |
 | CAdES signatures, timestamps, long-term validation data | no | part | no | 6 |
 | AES-GCM, the integrity check, the Brotli filter (extensions) | no | part | no | 8 |
+
+## Writing PDF 2.0
+
+A document is PDF 2.0 when its header says so, or when its catalog names a
+later version than the header. `pdfc_core::Document::effective_version` gives
+the answer, `is_pdf20` tests it and `set_version` declares it. Every
+operation keeps a 2.0 file at 2.0.
+
+- **Create:** `pdfc_build::Builder::pdf20()` before the first page. Tagging as
+  PDF/UA-2 declares 2.0 by itself.
+- **Upgrade:** `pdfc_ops::pdf20::upgrade` declares 2.0 on an existing
+  document, moves its Info dictionary to XMP, removes retired keys that carry
+  no information and completes standard 14 fonts. Its report lists the
+  retired features it left in place, such as movie annotations or XFA.
+- **What 2.0 output gets by itself:** a file identifier in the trailer, UTF-8
+  text strings where ASCII is not enough, and standard fonts with widths and a
+  descriptor. A file below 2.0 is written exactly as before.
+- **Extensions:** `pdfc_ops::pdf20::read_extensions` and `add_extension` read
+  and declare developer extensions, such as an ISO technical specification.
+
+## Signed files
+
+Every save in pdf-common rewrites the whole file, which breaks a digital
+signature while the signature dictionary stays in the file. So every path
+that rewrites a file refuses a signed document with `Unsupported("signed
+PDF")`: `doc::open`, `pages::edit_bytes`, `PageSubsetter`, rotation and the
+bounded opens. To rewrite one on purpose, remove its signatures first:
+`doc::open_with_signatures(bytes, SignaturePolicy::Remove)`,
+`rotate_pdf_right_angle_with(.., SignaturePolicy::Remove)` or
+`doc::remove_signatures`. `doc::is_signed` tells whether a document carries a
+signature. Verifying signatures and saving without breaking them come with
+stage 6.
 
 ## The speed rule
 
@@ -105,11 +137,25 @@ python3 scripts/bench-compare.py --base origin/main --groups pdf,editing
 
 The script builds both checkouts into separate target folders and runs each
 bench target in alternating rounds on one machine, pdf-common's side only. It
-reports, per race, the median over rounds of `base time / new time`.
+reports, per race, two readings of `base time / new time`: the median over
+rounds of the ratio within a round, and the ratio of the best time each side
+reached. Other load on the machine only ever adds time, so the best times are
+the steadier reading on a busy machine.
 
-- **Pass line:** every race at 0.97 or above, and the geometric mean of all
-  compared races at 0.99 or above. 3% is the spread between two runs of the
-  same code on the reference machine.
+- **Pass line:** no race below 0.97 on both readings, and the geometric mean
+  of the medians at 0.99 or above. 3% is the spread between two runs of the
+  same code on the reference machine. A race below the line on one reading
+  only is timed again at full length (`--full --filter <race>`).
+- **When timing cannot tell.** On a machine that does other work the same
+  race reads up to 25% apart between two rounds, and no number of rounds
+  brings that under 3%. Then the instructions one call executes are counted
+  for both builds (`scripts/bench-instructions.py`, which reads a
+  `valgrind --tool=callgrind` profile). That count does not depend on the
+  load, so it shows whether the change made the code path longer.
+- **Same benchmark program on both sides.** A race that only one side has
+  changes the allocator's state for the races after it, which reads as a
+  slowdown the library does not have. New races are merged first, and the
+  comparison runs against a base that has them.
 - **New work races too.** A feature that had no race gets one, against the
   tool people use for that job, and is listed as new.
 - **Where it runs:** on one quiet machine, not in CI, whose shared runners are

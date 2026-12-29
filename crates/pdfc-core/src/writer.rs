@@ -238,6 +238,12 @@ impl<'a> Document<'a> {
             &mut allocate_number,
             crypt,
         );
+        if !trailer.has(b"ID") && self.is_pdf20() {
+            // PDF 2.0 requires a file identifier (ISO 32000-2 §14.4).
+            let id = file_identifier(&out, locations.len());
+            let string = || Object::String(id.to_vec(), StringFormat::Hexadecimal);
+            trailer.set("ID", Object::Array(vec![string(), string()]));
+        }
         if xref_stream {
             let xref_number = allocate_number();
             write_xref_stream(&mut out, &mut locations, xref_number, &trailer);
@@ -283,6 +289,24 @@ impl<'a> Document<'a> {
             )
         })
     }
+}
+
+/// Bytes hashed from each end of the body for a generated file identifier.
+const IDENTIFIER_SAMPLE_BYTES: usize = 4096;
+
+/// A file identifier for a document that has none: MD5 over the size of
+/// the body written so far, the number of objects, and the first and last
+/// [`IDENTIFIER_SAMPLE_BYTES`] of that body. The same document saved twice
+/// gets the same identifier; the cost does not grow with the file.
+fn file_identifier(body: &[u8], objects: usize) -> [u8; 16] {
+    let mut hasher = pdfc_crypto::md5::Md5::new();
+    hasher.update(&(body.len() as u64).to_le_bytes());
+    hasher.update(&(objects as u64).to_le_bytes());
+    let head = body.len().min(IDENTIFIER_SAMPLE_BYTES);
+    hasher.update(&body[..head]);
+    let tail = body.len().saturating_sub(IDENTIFIER_SAMPLE_BYTES).max(head);
+    hasher.update(&body[tail..]);
+    hasher.finalize()
 }
 
 /// Keep small gaps as free entries. With sparse IDs, emit contiguous

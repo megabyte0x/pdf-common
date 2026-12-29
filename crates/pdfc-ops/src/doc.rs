@@ -21,25 +21,44 @@ pub(crate) const DEFAULT_MEDIA_BOX: Rect = Rect {
     y1: 792.0,
 };
 
-/// Loads unencrypted input for editing. Even an empty user password can
-/// protect a document against changes. Use [`open_with_password`] to
-/// explicitly open encrypted input.
+/// The message of the refusal that every rewriting path gives a signed
+/// document.
+pub(crate) const SIGNED_REFUSAL: &str = "signed PDF";
+
+/// Loads unencrypted, unsigned input for editing. Even an empty user
+/// password can protect a document against changes; use
+/// [`open_with_password`] to explicitly open encrypted input.
+///
+/// A signed document is refused: every save in this crate rewrites the
+/// whole file, which breaks the signature while the signature dictionary
+/// stays in place and still looks valid to a casual reader. Use
+/// [`open_with_signatures`] to remove the signatures on purpose.
 ///
 /// # Errors
 /// [`OpsError::Invalid`] for unreadable input and
-/// [`OpsError::Unsupported`] for a password-protected document.
+/// [`OpsError::Unsupported`] for a password-protected or signed document.
 pub fn open(bytes: &[u8]) -> OpsResult<Document<'_>> {
-    let document = Document::load(bytes)?;
+    open_with_signatures(bytes, SignaturePolicy::Reject)
+}
+
+/// As [`open`], with a choice of what happens to a signed document:
+/// refuse it, or remove its signatures (see [`SignaturePolicy`]).
+///
+/// # Errors
+/// As [`open`]; `Limit("signatures")` for more than [`SIGNATURES_MAX`].
+pub fn open_with_signatures(bytes: &[u8], signatures: SignaturePolicy) -> OpsResult<Document<'_>> {
+    let mut document = Document::load(bytes)?;
     if document.is_encrypted() || document.was_encrypted() {
         return Err(OpsError::Unsupported(
             "the document is encrypted; open it with its password",
         ));
     }
+    apply_signature_policy(&mut document, signatures)?;
     Ok(document)
 }
 
 /// Loads `bytes` and decrypts it with `password` (user or owner password)
-/// when it is encrypted.
+/// when it is encrypted. A signed document is refused, as in [`open`].
 ///
 /// # Errors
 /// As for [`open`]; a wrong password is [`OpsError::Unsupported`].
@@ -50,7 +69,97 @@ pub fn open_with_password<'a>(bytes: &'a [u8], password: &[u8]) -> OpsResult<Doc
             .decrypt(password)
             .map_err(|_| OpsError::Unsupported("wrong password"))?;
     }
+    apply_signature_policy(&mut document, SignaturePolicy::Reject)?;
     Ok(document)
+}
+
+/// The one rule for signed input on every path that rewrites a file:
+/// refuse it, or remove the signatures when the caller asked for that.
+/// Returns the number of signatures removed.
+pub(crate) fn apply_signature_policy(
+    document: &mut Document<'_>,
+    signatures: SignaturePolicy,
+) -> OpsResult<usize> {
+    if !is_signed(document) {
+        return Ok(0);
+    }
+    match signatures {
+        SignaturePolicy::Reject => Err(OpsError::Unsupported(SIGNED_REFUSAL)),
+        SignaturePolicy::Remove => remove_signatures(document),
+    }
+}
+
+/// Most form fields visited when looking for a signature.
+const SIGNATURE_SEARCH_FIELDS_MAX: usize = 1 << 20;
+
+/// `true` when the document carries a signature: a signature field with a
+/// value (an approval or certification signature, or a document
+/// timestamp), or signed permissions in the catalog.
+///
+/// Signature values hang off the interactive form, so a document without
+/// one is answered by a single catalog lookup.
+#[must_use]
+pub fn is_signed(document: &Document<'_>) -> bool {
+    let Ok(catalog) = document.catalog() else {
+        return false;
+    };
+    if catalog.has(b"Perms") {
+        return true;
+    }
+    let Some(fields) = catalog
+        .get_optional(b"AcroForm")
+        .map(|form| document.dereference(form))
+        .and_then(|form| form.as_dict().ok())
+        .and_then(|form| form.get_optional(b"Fields"))
+        .map(|fields| document.dereference(fields))
+        .and_then(|fields| fields.as_array().ok())
+    else {
+        return false;
+    };
+    // Each stack entry: a field and whether an ancestor made it a
+    // signature field (`/FT` is inheritable).
+    let mut stack: Vec<(&Object<'_>, bool)> = fields.iter().map(|field| (field, false)).collect();
+    let mut visited = HashSet::new();
+    let mut steps = 0_usize;
+    while let Some((field, inherited)) = stack.pop() {
+        steps += 1;
+        if steps > SIGNATURE_SEARCH_FIELDS_MAX {
+            // Too many fields to rule a signature out: err on the side of
+            // not rewriting.
+            return true;
+        }
+        if let Object::Reference(id) = field
+            && !visited.insert(*id)
+        {
+            continue;
+        }
+        let Ok(dict) = document.dereference(field).as_dict() else {
+            continue;
+        };
+        let is_signature = match dict
+            .get_optional(b"FT")
+            .map(|ft| document.dereference(ft))
+            .and_then(|ft| ft.as_name().ok())
+        {
+            Some(name) => name == b"Sig",
+            None => inherited,
+        };
+        if is_signature
+            && dict
+                .get_optional(b"V")
+                .is_some_and(|v| !document.dereference(v).is_null())
+        {
+            return true;
+        }
+        if let Some(kids) = dict
+            .get_optional(b"Kids")
+            .map(|kids| document.dereference(kids))
+            .and_then(|kids| kids.as_array().ok())
+        {
+            stack.extend(kids.iter().map(|kid| (kid, is_signature)));
+        }
+    }
+    false
 }
 
 /// Serialises an edited document compactly (object streams and a
@@ -797,8 +906,13 @@ fn repair_accounting(pdf: &mut Document<'_>) -> OpsResult<usize> {
 }
 
 /// Removes signature values, signature dictionaries, catalog `/Perms` and
-/// `/AcroForm` `/SigFlags`.
-fn remove_signatures(pdf: &mut Document<'_>) -> OpsResult<usize> {
+/// `/AcroForm` `/SigFlags`, so that a rewrite does not leave signatures in
+/// the file that it has just broken. Returns the number of signature
+/// objects and direct signature values removed.
+///
+/// # Errors
+/// `Limit("signatures")` for more than [`SIGNATURES_MAX`].
+pub fn remove_signatures(pdf: &mut Document<'_>) -> OpsResult<usize> {
     let mut sig_objects = HashSet::new();
     let mut fields = Vec::new();
     for (&id, object) in &pdf.objects {

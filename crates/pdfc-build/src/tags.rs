@@ -372,7 +372,7 @@ impl Builder {
         };
         self.xmp(&structure::accessibility_xmp(Some(title), Some(identifier)))?;
         if part == UaPart::Ua2 {
-            self.pdf.version = "2.0".to_string();
+            self.pdf.set_version("2.0")?;
         }
         let catalog = self.pdf.trailer.get(b"Root")?.as_reference()?;
         let catalog = self.pdf.get_dictionary_mut(catalog)?;

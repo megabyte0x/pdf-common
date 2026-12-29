@@ -1661,6 +1661,7 @@ name = "pdfc-ops"
 version = "0.1.0"
 dependencies = [
  "pdfc-core",
+ "pdfc-encoding",
  "pdfc-flate",
 ]
 
