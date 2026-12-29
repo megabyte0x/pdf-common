@@ -48,7 +48,7 @@ fn embedded_files_tree<'s, 'a>(document: &'s Document<'a>) -> Option<&'s Object<
     names.get(b"EmbeddedFiles").ok()
 }
 
-fn describe(
+pub(crate) fn describe(
     document: &Document<'_>,
     name: String,
     spec: &Object<'_>,
@@ -188,6 +188,23 @@ fn add_file_specification(
     data: &[u8],
     options: &AttachmentOptions,
 ) -> OpsResult<ObjectId> {
+    let spec = new_file_specification(document, name, data, options)?;
+    let key = encode_text(name);
+    let mut entries = owned_entries(document);
+    entries.retain(|(k, _)| *k != key);
+    entries.push((key, Object::Reference(spec)));
+    store_tree(document, entries)?;
+    Ok(spec)
+}
+
+/// Adds an embedded file stream and its file specification to `document`
+/// without listing it anywhere, and returns the specification.
+pub(crate) fn new_file_specification(
+    document: &mut Document<'_>,
+    name: &str,
+    data: &[u8],
+    options: &AttachmentOptions,
+) -> OpsResult<ObjectId> {
     if name.is_empty() {
         return Err(invalid("attachment name must not be empty"));
     }
@@ -213,13 +230,21 @@ fn add_file_specification(
     if let Some(description) = &options.description {
         spec.set("Desc", text_object(description));
     }
-    let spec = document.add_object(spec);
+    Ok(document.add_object(spec))
+}
+
+/// Lists the file specification `spec` in the `/EmbeddedFiles` tree under
+/// `name`, replacing an entry with the same name.
+pub(crate) fn list_specification(
+    document: &mut Document<'_>,
+    name: &str,
+    spec: ObjectId,
+) -> OpsResult<()> {
     let key = encode_text(name);
     let mut entries = owned_entries(document);
     entries.retain(|(k, _)| *k != key);
     entries.push((key, Object::Reference(spec)));
-    store_tree(document, entries)?;
-    Ok(spec)
+    store_tree(document, entries)
 }
 
 /// Removes the document-level file `name`; returns whether it existed.

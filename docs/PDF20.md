@@ -41,7 +41,7 @@ transparency and font rules, AES-256 password preparation) are tracked in the
 second table.
 
 <!-- COVERAGE:BEGIN -->
-572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 22%, keep 83%, write 61%**.
+572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 41%, keep 83%, write 70%**.
 
 | Area | What it covers | New objects | Keys added | Keys retired | Read | Keep | Write | Stage |
 | --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
@@ -61,10 +61,10 @@ second table.
 | annotations | Blend mode, opacity, language and associated files on every annotation; real paths; stamp intent | 2 | 83 | 0 | no | yes | no | 5, 7 |
 | tagged-pdf | Namespaces, pronunciation hints, references between tags, new attributes; Suspects and revision numbers retired | 4 | 13 | 7 | yes | part | part | 4 |
 | structure-destinations | Links and destinations that point at a tag | 4 | 3 | 0 | yes | yes | part | 4 |
-| associated-files | Associated files and their file specifications | 2 | 0 | 4 | no | part | part | 3, 7 |
-| document-parts | Document parts and the action that goes to one | 2 | 0 | 0 | no | part | no | 3, 7 |
-| collections | Portfolio colours, split view, folders; the Flash navigator, retired | 4 | 0 | 14 | no | part | no | 3, 7 |
-| requirements | The 24 new requirement types | 25 | 2 | 0 | no | part | no | 3, 7 |
+| associated-files | Associated files and their file specifications | 2 | 0 | 4 | yes | part | yes | 3, 7 |
+| document-parts | Document parts and the action that goes to one | 2 | 0 | 0 | yes | part | yes | 3, 7 |
+| collections | Portfolio colours, split view, folders; the Flash navigator, retired | 4 | 0 | 14 | yes | part | yes | 3, 7 |
+| requirements | The 24 new requirement types | 25 | 2 | 0 | yes | part | yes | 3, 7 |
 | geospatial | Geospatial measurement and point data | 1 | 2 | 0 | no | yes | no | 7 |
 | 3d | 3D views, nodes, cross sections and measurements, as data | 2 | 7 | 1 | no | yes | no | 7 |
 | rich-media | Projection and RichMedia annotations and the action that drives them | 2 | 0 | 13 | no | yes | no | 7 |
@@ -96,6 +96,7 @@ second table.
 | The Brotli stream filter (extension), with the `brotli` feature | yes | yes | yes | 8 |
 | AES-GCM encryption (extension, ISO/TS 32003) | yes | n/a | yes | 8 |
 | Integrity code over an encrypted file (extension, ISO/TS 32004) | part | n/a | yes | 8 |
+| Viewer preferences that a reader must enforce | yes | yes | yes | 7 |
 
 ## Writing PDF 2.0
 
@@ -110,11 +111,73 @@ operation keeps a 2.0 file at 2.0.
   document, moves its Info dictionary to XMP, removes retired keys that carry
   no information and completes standard 14 fonts. Its report lists the
   retired features it left in place, such as movie annotations or XFA.
+  `pdfc_ops::pdf20::remove_xfa` takes the XFA data out of a form and keeps
+  its ordinary fields.
 - **What 2.0 output gets by itself:** a file identifier in the trailer, UTF-8
   text strings where ASCII is not enough, and standard fonts with widths and a
   descriptor. A file below 2.0 is written exactly as before.
 - **Extensions:** `pdfc_ops::pdf20::read_extensions` and `add_extension` read
   and declare developer extensions, such as an ISO technical specification.
+
+## Document-level objects
+
+These describe the document as a whole. Each has a typed reader and writer
+in `pdfc-ops` that works on a loaded document, so it also works on a file
+made with `pdfc-build`. Readers never fail on a file that lacks the feature
+and are bounded against hostile input. Writers that create something only
+PDF 2.0 has refuse an older document and point at `pdf20::upgrade`.
+
+| Feature | Module | Read | Write | Needs PDF 2.0 |
+| --- | --- | --- | --- | --- |
+| Associated files on the document, a page or any object | `associated` | `list_associated_files`, `associated_files_of` | `associate_file`, `associate_specification`, `remove_association` | no (PDF/A-3 uses them in 1.7) |
+| Document parts | `parts` | `read_document_parts` | `write_document_parts`, `remove_document_parts` | yes |
+| The action that goes to a part | `parts` | `part_action_target` | `go_to_part_action`, `set_open_action` | yes |
+| Collections: columns, sort order, initial file | `collection` | `read_collection`, `read_items` | `write_collection`, `write_items`, `remove_collection` | no |
+| Collection folders, colours and split view | `collection` | the same | the same | yes |
+| Requirements and their penalties | `requirements` | `read_requirements`, `unmet_penalty` | `add_requirement`, `remove_requirements` | yes, except a bare `EnableJavaScripts` |
+| Viewer preferences, with enforced print scaling | `viewer` | `read_viewer_preferences` | `write_viewer_preferences` | only for enforcement and the attachments page mode |
+| XFA forms, retired | `pdf20` | `has_xfa` | `remove_xfa` | no |
+
+```rust
+use pdfc_ops::associated::{associate_file, AssociateOptions, Relationship, Target};
+use pdfc_ops::parts::{write_document_parts, DocumentPart, DocumentParts};
+
+# fn demo(doc: &mut pdfc_core::Document<'_>) -> Result<(), pdfc_ops::OpsError> {
+// The spreadsheet behind the chart on page 3, tied to that page.
+let options = AssociateOptions {
+    relationship: Relationship::Data,
+    mime_type: Some("text/csv".into()),
+    ..AssociateOptions::default()
+};
+associate_file(doc, Target::Page(2), "chart.csv", b"q,sales\n1,40\n", &options)?;
+
+// Two records of a print run: pages 1 to 2 and pages 3 to 4.
+let parts = DocumentParts {
+    root: DocumentPart::node(vec![DocumentPart::leaf(0, 1), DocumentPart::leaf(2, 3)]),
+    level_names: vec!["Run".into(), "Record".into()],
+    record_level: Some(1),
+};
+write_document_parts(doc, &parts)?;
+# Ok(())
+# }
+```
+
+What is checked and what is not:
+
+- The files the tests write open in qpdf 12 and MuPDF 1.28, and a script that
+  walks them with qpdf finds every link in place: the part tree with each
+  page pointing back at its part, the folder chain of a collection, the
+  shared file specification of two associations.
+- No file from another producer with document parts, collection folders or
+  requirements was at hand, so reading those has only been tried on our own
+  output and on hand-built layouts (a flat part list, a single sort key, the
+  hidden collection of an encrypted wrapper).
+- Nothing here draws or plays anything. A custom collection navigator is read
+  as such and never written. A requirement whose version is given as an
+  extension dictionary is kept but not read. Collection thumbnails and the
+  free-number list of folders are not modelled.
+- Merge, split and extract do not carry these objects yet; that is the
+  "keep" column of the table above.
 
 ## Brotli streams
 

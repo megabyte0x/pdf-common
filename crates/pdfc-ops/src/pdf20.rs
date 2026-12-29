@@ -678,3 +678,89 @@ pub fn compress_streams_with_brotli(document: &mut Document<'_>) -> OpsResult<Br
     }
     Ok(report)
 }
+
+/// What [`remove_xfa`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct XfaRemoval {
+    /// The form carried XFA data, and it was removed.
+    pub removed: bool,
+    /// How many ordinary form fields the document still has. With none,
+    /// the form existed only as XFA: the pages then usually hold nothing
+    /// but a notice that the reader cannot show the form.
+    pub fields_left: usize,
+    /// The catalog's `/NeedsRendering` flag, which marks a document whose
+    /// pages a reader has to build from the XFA data, was removed.
+    pub needs_rendering_removed: bool,
+}
+
+fn form_dictionary<'s, 'a>(document: &'s Document<'a>) -> Option<&'s Dictionary<'a>> {
+    let catalog = document.catalog().ok()?;
+    document
+        .dereference(catalog.get(b"AcroForm").ok()?)
+        .as_dict()
+        .ok()
+}
+
+/// Whether the document's form carries XFA data, which PDF 2.0 retired.
+#[must_use]
+pub fn has_xfa(document: &Document<'_>) -> bool {
+    form_dictionary(document).is_some_and(|form| form.has(b"XFA"))
+}
+
+/// Removes the XFA data of the document's form, leaving its ordinary
+/// form fields in place, and the catalog's `/NeedsRendering` flag.
+///
+/// XFA is a second description of a form that PDF 2.0 retired. Where a
+/// form has both descriptions, readers that know XFA show that one, and
+/// removing it makes every reader show the ordinary fields. The XFA
+/// streams stay in the file until [`crate::doc::remove_unused_objects`]
+/// runs.
+///
+/// # Errors
+/// [`OpsError::Invalid`] for a document without a catalog.
+pub fn remove_xfa(document: &mut Document<'_>) -> OpsResult<XfaRemoval> {
+    let catalog_id = catalog_id(document)?;
+    let mut report = XfaRemoval::default();
+    if let Some(form) = form_dictionary(document) {
+        report.fields_left = form
+            .get(b"Fields")
+            .map(|fields| document.dereference(fields))
+            .and_then(Object::as_array)
+            .map_or(0, Vec::len);
+        report.removed = form.has(b"XFA");
+    }
+    let catalog = document
+        .get_dictionary_mut(catalog_id)
+        .map_err(|_| invalid("the catalog is not a dictionary"))?;
+    report.needs_rendering_removed = catalog.remove(b"NeedsRendering").is_some();
+    if !report.removed {
+        return Ok(report);
+    }
+    let holder = catalog.get(b"AcroForm").cloned();
+    match holder {
+        Ok(Object::Reference(id)) => {
+            if let Ok(form) = document.get_dictionary_mut(id) {
+                form.remove(b"XFA");
+            }
+        }
+        _ => {
+            if let Ok(Object::Dictionary(form)) = catalog.get_mut(b"AcroForm") {
+                form.remove(b"XFA");
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// Refuses a document that is not PDF 2.0, for a feature that only
+/// PDF 2.0 has.
+pub(crate) fn require_pdf20(document: &Document<'_>) -> OpsResult<()> {
+    if document.is_pdf20() {
+        Ok(())
+    } else {
+        Err(OpsError::Unsupported(
+            "this is a PDF 2.0 feature and the document is an earlier version; \
+             call pdf20::upgrade first",
+        ))
+    }
+}
