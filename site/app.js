@@ -70,6 +70,46 @@
   }
   wireCopy(document);
 
+  // ---------- install command ----------
+  // The groups are the features in crates/pdfc/Cargo.toml.
+  const installGroups = {
+    pdf: ["Open, repair, decrypt, merge, split, edit and save PDFs", "core crypto ops"],
+    read: ["Extract text and outlines, and turn pages into images", "core content text render raster"],
+    create: ["Build new PDFs with text, drawings, images and fonts", "build"],
+    compress: ["Shrink PDFs and convert them to PDF/A", "compress"],
+    images: ["JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles", "jpeg png webp jpx jbig2 ccitt color"],
+    fonts: ["Fonts, text shaping and character encodings", "font shape encoding"],
+    ocr: ["Read printed text from images", "ocr"],
+    office: ["Convert DOCX, XLSX and PPTX to PDF, and write PowerPoint files", "office pptx"],
+    archives: ["DEFLATE, zlib and ZIP", "flate zip"],
+    web: ["Small HTTP server and HTML, SVG and MathML sanitizer", "http sanitize"],
+  };
+  if ($("#install-groups")) {
+  const chosen = new Set(["pdf"]);
+  function syncInstall() {
+    const picked = Object.keys(installGroups).filter((g) => chosen.has(g));
+    const cmd = `cargo add pdfc --features ${picked.join(",")}`;
+    $("#install-code").textContent = cmd;
+    $("#install-copy").dataset.copy = cmd;
+    document.querySelectorAll("#install-groups button").forEach((c) =>
+      c.setAttribute("aria-pressed", String(chosen.has(c.dataset.f)))
+    );
+  }
+  $("#install-groups").innerHTML = Object.entries(installGroups)
+    .map(([g, [does, crates]]) => `<button type="button" data-f="${g}"><strong>${g}</strong><span>${esc(does)}</span><small>${crates}</small></button>`)
+    .join("");
+  $("#install-groups").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    const g = b.dataset.f;
+    // At least one part stays picked, since pdfc is empty without any.
+    if (!chosen.has(g)) chosen.add(g);
+    else if (chosen.size > 1) chosen.delete(g);
+    syncInstall();
+  });
+  syncInstall();
+  }
+
   // ---------- tooltip ----------
   const tip = $("#tooltip");
   function showTip(ev, html) {
@@ -91,7 +131,7 @@
   const worked = rows.filter((r) => r.before != null && r.before < GOAL && r.ratio >= GOAL).length;
   const medAll = median(rows.map((r) => r.ratio));
 
-  $("#tiles").innerHTML = `
+  if ($("#tiles")) $("#tiles").innerHTML = `
     <div class="kpi">
       <div class="val">${met}<span class="sub-val">/${rows.length}</span></div>
       <div class="lbl">&ge;1.5&times; GOAL (${pct}%)</div>
@@ -115,7 +155,7 @@
     </div>
   `;
 
-  $("#platform").textContent = `${D.meta.short} / ${D.meta.commit} / RUST ${D.meta.rust}`;
+  if ($("#platform")) $("#platform").textContent = D.meta.short;
 
   // ---------- hero beeswarm ----------
   function drawHeroSwarm() {
@@ -179,70 +219,23 @@
     });
   }
 
-  // ---------- animated head-to-head race bars ----------
-  const sprints = [
-    { id: "ocr-page-14px-sans/pdfc-ocr", title: "OCR page" },
-    { id: "encrypt-aes256/text-400p/pdfc-ops", title: "Encrypt 400p" },
-    { id: "merge-2x/text-400p/pdfc-ops", title: "Merge 2\u00d7400p" },
-    { id: "zlib-decompress/text-4MB/pdfc-flate", title: "Inflate 4 MB" },
-    { id: "sanitize-article-1m/pdfc-sanitize", title: "Sanitize 1 MB" },
-  ]
-    .map((h) => ({ ...h, row: rows.find((r) => r.id === h.id) }))
-    .filter((h) => h.row);
-
-  function drawSprint() {
-    $("#sprint-grid").innerHTML = sprints
-      .map(({ title, row }) => {
-        const i = rows.indexOf(row);
-        return `<div class="sprint-card" data-i="${i}" role="button" tabindex="0">
-          <div class="sprint-top">
-            <span class="sprint-name">${esc(title)}</span>
-            <span class="sprint-x">${x2(row.ratio)}</span>
-          </div>
-          <div class="sprint-lane">
-            <div class="lane-row">
-              <div class="lane-meta"><strong>pdf-common</strong><span>${time(row.ours_us)}</span></div>
-              <div class="lane-track"><div class="lane-fill ours" data-ratio="${row.ratio}"></div></div>
-            </div>
-            <div class="lane-row">
-              <div class="lane-meta"><span>${esc(row.ref_lib)}</span><span>${time(row.ref_us)}</span></div>
-              <div class="lane-track"><div class="lane-fill ref" data-ratio="1"></div></div>
-            </div>
-          </div>
-        </div>`;
-      })
-      .join("");
-
-    $("#sprint-grid").querySelectorAll(".sprint-card").forEach((el) => {
-      const open = () => openDetail(rows[+el.dataset.i]);
-      el.addEventListener("click", open);
-      el.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }
-      });
+  // ---------- the three races beside the reel ----------
+  const reel = [
+    { el: "#race-merge", id: "merge-2x/text-400p/pdfc-ops", title: "Merge two 400-page PDFs" },
+    { el: "#race-encrypt", id: "encrypt-aes256/text-400p/pdfc-ops", title: "Encrypt 400 pages" },
+    { el: "#race-text", id: "extract/45-lines/pdfc-text", title: "Read the text on a page" },
+  ];
+  function drawReel() {
+    reel.forEach(({ el, id, title }) => {
+      const r = rows.find((x) => x.id === id);
+      const slow = Math.max(r.ours_us, r.ref_us);
+      const lane = (name, us, cls) =>
+        `<span class="race-lane ${cls}"><span class="race-meta"><span>${esc(name)}</span><span>${time(us)}</span></span><i style="width:${Math.max(1, (100 * us) / slow).toFixed(1)}%"></i></span>`;
+      $(el).innerHTML =
+        `<span class="race-top"><strong>${esc(title)}</strong><b>${x2(r.ratio)}</b></span>` +
+        lane(r.crate, r.ours_us, "ours") + lane(r.ref_lib, r.ref_us, "ref");
     });
   }
-
-  let sprintAnimId = 0;
-  function runSprint() {
-    cancelAnimationFrame(sprintAnimId);
-    const fills = [...document.querySelectorAll(".sprint-card .lane-fill")];
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      fills.forEach((el) => { el.style.width = "100%"; });
-      return;
-    }
-    const DURATION = 1350;
-    const start = performance.now();
-    function tick(now) {
-      const t = Math.min(1, (now - start) / DURATION);
-      fills.forEach((el) => {
-        const speed = parseFloat(el.dataset.ratio) || 1;
-        el.style.width = (Math.min(1, t * speed) * 100).toFixed(1) + "%";
-      });
-      if (t < 1) sprintAnimId = requestAnimationFrame(tick);
-    }
-    sprintAnimId = requestAnimationFrame(tick);
-  }
-  $("#replay-btn").addEventListener("click", runSprint);
 
   // ---------- architectural crate grid with inline dot strips ----------
   function drawCards() {
@@ -304,6 +297,7 @@
   const groupCounts = Object.fromEntries(
     groups.map((g) => [g, g === "All" ? rows.length : rows.filter((r) => crateGroup(r.crate) === g).length])
   );
+  if ($("#group-chips")) {
   $("#group-chips").innerHTML = groups
     .map(
       (g) =>
@@ -333,6 +327,8 @@
       $("#race-table").hidden = viewMode !== "table";
     });
   });
+
+  }
 
   function visibleRows() {
     const filtered = rows.filter((r) => {
@@ -515,6 +511,8 @@
         others.map((o) => `<a href="#${encodeURIComponent(o.id)}" class="sib-link${o.id === r.id ? " active" : ""}" data-i="${rows.indexOf(o)}"><span>${esc(o.label)}</span><span>${x2(o.ratio)}</span></a>`).join("") +
         `</div>`;
     }
+    const addCmd = `cargo add ${r.crate}`;
+    html += `<div class="cmd-bar"><code>${esc(addCmd)}</code><button type="button" class="bracket-btn" data-copy="${esc(addCmd)}">[COPY]</button></div>`;
     html += `<div class="cmd-bar"><code>${esc(benchCmd)}</code><button type="button" class="bracket-btn" data-copy="${esc(benchCmd)}">[COPY]</button></div>`;
     html += `</div>`;
 
@@ -529,54 +527,99 @@
   dlg.addEventListener("close", () => history.replaceState(null, "", location.pathname + location.search));
   dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
 
-  // ---------- film clips ----------
+  // ---------- video players ----------
+  // The film and the race reel always start by themselves, silently, and can be paused.
   // Workers static assets answer Range requests with the whole file, which Safari
-  // refuses to play as video, so each clip is fetched once and played from a blob.
-  function wireClips() {
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches ||
-      !!(navigator.connection && navigator.connection.saveData);
-    document.querySelectorAll(".clip").forEach((fig) => {
-      const video = fig.querySelector("video");
-      const btn = fig.querySelector("[data-clip-toggle]");
-      const url = video.getAttribute("src");
-      let wanted = !still;
-      let visible = false;
+  // refuses to play as video, so each file is fetched once and played from a blob.
+  function wirePlayers() {
+    const players = [...document.querySelectorAll("[data-player]")].map((root) => {
+      const video = root.querySelector("video");
+      const scenes = [...root.querySelectorAll("[data-t]")];
+      const starts = scenes.map((s) => parseFloat(s.dataset.t));
+      const toggle = root.querySelector("[data-toggle]");
+      const sound = root.querySelector("[data-sound]");
+      const small = video.dataset.small && matchMedia("(max-width: 600px)").matches;
+      const url = small ? video.dataset.small : video.getAttribute("src");
+      const me = { wanted: true, near: false };
       let loading = null;
+      let frame = 0;
 
       video.removeAttribute("src");
       video.controls = false;
-      btn.hidden = false;
+      video.muted = true;
+      toggle.hidden = false;
 
       const load = () => (loading = loading || fetch(url)
         .then((r) => { if (!r.ok) throw new Error(r.status); return r.blob(); })
         .then((b) => { video.src = URL.createObjectURL(b); })
         .catch(() => { video.src = url; }));
-      const label = () => {
-        btn.textContent = wanted ? "[PAUSE]" : "[PLAY]";
-        btn.setAttribute("aria-label", btn.getAttribute("aria-label").replace(/^\w+/, wanted ? "Pause" : "Play"));
-      };
-      const sync = () => {
-        if (!wanted || !visible) { video.pause(); return; }
-        load().then(() => {
-          if (!wanted || !visible) return;
-          const p = video.play();
-          if (p) p.catch((e) => { if (e.name === "NotAllowedError") { wanted = false; label(); } });
+
+      // Marks the scene that's playing and fills its bar.
+      const mark = () => {
+        const t = video.currentTime;
+        scenes.forEach((s, i) => {
+          const end = i + 1 < starts.length ? starts[i + 1] : video.duration || starts[i] + 1;
+          const on = t >= starts[i] && t < end;
+          s.style.setProperty("--done", on ? ((t - starts[i]) / (end - starts[i])).toFixed(3) : t >= end ? 1 : 0);
+          if (on !== (s.getAttribute("aria-current") === "true")) s.setAttribute("aria-current", String(on));
         });
       };
+      const tick = () => { mark(); frame = video.paused ? 0 : requestAnimationFrame(tick); };
+      video.addEventListener("play", () => { if (!frame) tick(); });
+      video.addEventListener("seeked", mark);
 
-      btn.addEventListener("click", () => { wanted = !wanted; label(); sync(); });
-      new IntersectionObserver(([e]) => { visible = e.isIntersecting; sync(); }, { threshold: 0.25 }).observe(video);
-      label();
+      const label = () => {
+        toggle.textContent = me.wanted ? "[PAUSE]" : "[PLAY]";
+        toggle.setAttribute("aria-label", toggle.getAttribute("aria-label").replace(/^\w+/, me.wanted ? "Pause" : "Play"));
+      };
+      me.sync = () => {
+        if (!me.wanted || !me.near) { video.pause(); return; }
+        load().then(() => {
+          if (!me.wanted || !me.near) return;
+          const p = video.play();
+          if (p) p.catch(() => {});
+        });
+      };
+      const start = (t) => {
+        me.wanted = me.near = true;
+        label();
+        load().then(() => {
+          const go = () => { video.currentTime = t; me.sync(); };
+          if (video.readyState >= 1) go();
+          else video.addEventListener("loadedmetadata", go, { once: true });
+        });
+      };
+      toggle.addEventListener("click", () => { me.wanted = !me.wanted; label(); me.sync(); });
+      video.addEventListener("click", () => toggle.click());
+      scenes.forEach((s, i) => s.addEventListener("click", () => start(starts[i])));
+      if (sound) {
+        sound.hidden = false;
+        sound.addEventListener("click", () => {
+          video.muted = !video.muted;
+          sound.textContent = video.muted ? "[SOUND ON]" : "[SOUND OFF]";
+          if (!video.muted) start(0);
+        });
+      }
+      new IntersectionObserver(([e]) => { me.near = e.isIntersecting; me.sync(); }, { rootMargin: "100px 0px" }).observe(video);
+      mark();
+      return me;
     });
+    // Some browsers hold even silent video until the visitor does something
+    // (iPhones in Low Power Mode, for one), so the first touch, key or click starts it.
+    ["pointerup", "touchend", "keydown"].forEach((ev) =>
+      addEventListener(ev, (e) => {
+        if (!(e.target.closest && e.target.closest("[data-player]"))) players.forEach((p) => p.sync());
+      }, { once: true, passive: true })
+    );
   }
 
   // Init
-  drawHeroSwarm();
-  drawSprint();
-  runSprint();
-  drawCards();
-  renderBenchmarks();
-  wireClips();
+  // The home page and races.html share this file, so draw only what the page holds.
+  if ($("#hero-swarm")) drawHeroSwarm();
+  if ($("#race-merge")) drawReel();
+  if ($("#cards")) drawCards();
+  if ($("#race-chart")) renderBenchmarks();
+  wirePlayers();
 
   const hash = decodeURIComponent(location.hash.slice(1));
   const fromHash = rows.find((r) => r.id === hash);

@@ -37,11 +37,11 @@ A group also brings in the crates it's built on. For example, `read` needs the i
 | `pdfc-ops` | lopdf, pdf-lib, coherentpdf, PyMuPDF | Size analysis, merge, rotation, page selection and splitting, crop and scale, imposition, stamps, redaction, bookmarks, labels, metadata and attachments. Encryption on save lives in `pdfc-core` |
 | `pdfc-wasm` | wasm-bindgen | Selected PDF operations over a small C ABI without wasm-bindgen glue |
 | `pdfc-zip` | jszip, `zip` | ZIP reader and writer, stored/deflate, ZIP64, zip-slip path checks, EPUB-safe `mimetype` layout |
-| `pdfc-jpeg` | MozJPEG, jpeg-encoder, jpeg-decoder, zune-jpeg | Baseline encoding, sequential and progressive Huffman decoding, scaling, metadata and JFIF density patching |
+| `pdfc-jpeg` | MozJPEG, jpeg-encoder, jpeg-decoder, zune-jpeg | Baseline and progressive encoding, sequential and progressive Huffman decoding, scaling, metadata and JFIF density patching |
 | `pdfc-encoding` | encoding_rs | WHATWG codecs, streaming conversion, PDF encodings, glyph names and text strings |
-| `pdfc-font` | fontkit, ttf-parser, rustybuzz, subsetter | OpenType, TrueType, collections and WOFF/WOFF2, outlines, basic layout and TrueType/CFF subsetting |
-| `pdfc-png` | png, upng | PNG read/write and APNG frame decoding without compositing |
-| `pdfc-webp` | libwebp, image-webp | Lossy and lossless still images, animation decoding |
+| `pdfc-font` | fontkit, ttf-parser, rustybuzz, subsetter | OpenType, TrueType, collections and WOFF/WOFF2, outlines, layout with Arabic, Hebrew and selected Indic shaping, and TrueType/CFF/CFF2 subsetting |
+| `pdfc-png` | png, upng | PNG read/write, APNG decoding with compositing and RGBA8 APNG encoding |
+| `pdfc-webp` | libwebp, image-webp | Lossy and lossless still images and animations, streaming decoding |
 | `pdfc-raster` | tiny-skia | Paths, strokes, clips, images, gradients, masks and PDF transparency groups |
 | `pdfc-sanitize` | DOMPurify, ammonia | HTML, SVG and MathML parsing, filtering and serialisation |
 | `pdfc-http` | FlyingFox, tiny_http | Embedded HTTP/1.1 server, routing, static files, WebSockets and a C ABI |
@@ -51,13 +51,13 @@ A group also brings in the crates it's built on. For example, `read` needs the i
 | `pdfc-text` | pdf.js, PyMuPDF | Text, glyph positions, outlines and destinations |
 | `pdfc-render` | PDFium, pdf.js | Rasterize page content with embedded or caller-supplied fonts |
 | `pdfc-build` | pdf-lib, jsPDF | Drawing, fonts, images, embedded pages and basic HTML text |
-| `pdfc-compress` | Ghostscript | Stream recompression and optional JPEG downsampling |
+| `pdfc-compress` | Ghostscript | Stream recompression, optional JPEG downsampling and font subsetting, and a [closed PDF/A subset](docs/MEG-117.md) |
 | `pdfc-office` | LibreOffice | [DOCX, XLSX and PPTX conversion and limits](docs/MEG-117.md) |
 | `pdfc-ccitt` | T.4 / T.6 | Group 3 and Group 4 monochrome fax decoding |
-| `pdfc-jbig2` | T.88 | Embedded single-page JBIG2 with independent MMR regions |
-| `pdfc-jpx` | JPEG 2000 Part 1 | Lossless grayscale JP2 and J2K with one tile and up to one decomposition |
-| `pdfc-color` | PDF color spaces | Indexed RGB, CalGray and matrix-based RGB ICC profiles |
-| `pdfc-shape` | OpenType | Positioned Latin runs and a restricted Arabic joining API for TrueType PDF creation |
+| `pdfc-jbig2` | T.88 | Embedded single-page JBIG2 with generic and text regions using MMR, arithmetic and limited Huffman coding |
+| `pdfc-jpx` | JPEG 2000 Part 1 | 8-bit grayscale and RGB JP2 and J2K, lossless or lossy, with one tile and up to seven decompositions |
+| `pdfc-color` | PDF color spaces | Indexed RGB, CalGray, Lab, Separation, DeviceN and gray, RGB and CMYK ICC profiles |
+| `pdfc-shape` | OpenType | Positioned Latin, Arabic, Hebrew and selected Indic runs, and mixed-direction lines |
 | `pdfc-bench` | — | Head-to-heads against each replaced library on a std-only timing harness. The only crate allowed external dependencies (the compared libraries themselves); never shipped |
 
 The full library map, with licences and what is still to be built, is in [docs/LIBRARY_MAP.md](docs/LIBRARY_MAP.md). The staged plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -87,6 +87,8 @@ RUSTFLAGS="" cargo test -p pdfc-bench
 RUSTFLAGS="" cargo bench -p pdfc-bench --no-run
 ```
 
+The pages at [pdfc.megabyte.sh/docs](https://pdfc.megabyte.sh/docs/) are made from `docs/`. After changing a page there, run `python3 scripts/build-docs.py` and commit `site/docs/`.
+
 Font parity depends on installed fonts. Optional presentation comparisons require LibreOffice or Node with pptxgenjs. OCR parity needs system fonts and `PDFC_OCR_MODEL` or an installed `eng.traineddata`. The Tesseract comparison also needs the `tesseract` executable. Missing fixtures can skip comparisons. Use `cargo test -p pdfc-bench --test ocr_parity -- --nocapture` to see what ran.
 
 ## Benchmarks
@@ -97,7 +99,7 @@ cargo bench -p pdfc-bench --bench engines # CCITT, JBIG2, JPEG 2000, ICC and sha
 cargo bench -p pdfc-bench --bench pdf     # PDF load, size analysis, merge, rotate
 ```
 
-[Benchmarks in plain words](docs/BENCHMARKS.md) · [Intel x86-64 results](docs/benchmarks/RESULTS-x86.md) · [Apple M2 results](docs/benchmarks/RESULTS.md) · [References' own benchmarks](docs/benchmarks/UPSTREAM.md) · [What the speed is worth](docs/WHY-PDF-COMMON.md) · [Showcase site](site/index.html)
+[Benchmarks in plain words](docs/BENCHMARKS.md) · [Intel x86-64 results](docs/benchmarks/RESULTS-x86.md) · [Apple M2 results](docs/benchmarks/RESULTS.md) · [References' own benchmarks](docs/benchmarks/UPSTREAM.md) · [What the speed is worth](docs/WHY-PDF-COMMON.md) · [Showcase site](https://pdfc.megabyte.sh)
 
 The other groups are `flate`, `crypto`, `zip`, `jpeg`, `jpeg_decode`, `png`, `webp`, `encoding`, `font`, `raster`, `sanitize`, `http`, `pptx`, `ocr`, `editing`, `creation` and `reading`. Compiling a benchmark does not establish a speedup.
 

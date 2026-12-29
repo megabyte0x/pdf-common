@@ -23,8 +23,8 @@ The libraries pdf-common rebuilds, what each crate covers, and where each one st
 | Standard | Crate | PDF consumer |
 | --- | --- | --- |
 | ITU T.4 / T.6 | `pdfc-ccitt` | CCITTFaxDecode and raw MMR for JBIG2 |
-| ITU T.88 | `pdfc-jbig2` | JBIG2Decode, independent MMR regions only |
-| ITU T.800 | `pdfc-jpx` | JPXDecode, reversible grayscale subset |
+| ITU T.88 | `pdfc-jbig2` | JBIG2Decode, generic and text regions with MMR, arithmetic and limited Huffman coding |
+| ITU T.800 | `pdfc-jpx` | JPXDecode, single-tile 8-bit grayscale and RGB subset |
 | PDF color spaces and ICC | `pdfc-color` | Image samples, strokes and fills in `pdfc-render` |
 | OpenType layout | `pdfc-shape` | Positioned runs for `pdfc-build` using `pdfc-font` |
 
@@ -37,17 +37,17 @@ The libraries pdf-common rebuilds, what each crate covers, and where each one st
 | Library | Licence | Covers | pdf-common crate | Status |
 | --- | --- | --- | --- | --- |
 | pdf-lib | MIT | Create/load docs, copyPages, embedJpg/Png/Font, drawText/Line/Rectangle/Image, embedPage, setRotation, save | `pdfc-ops` (copy/split), `pdfc-build` | [Creation and drawing subset](MEG-117.md) |
-| @pdf-lib/fontkit | MIT | SFNT, collections, WOFF/WOFF2, outlines, layout and subsets | `pdfc-font` | TrueType and CFF subsets. No CFF2 subsetting or complex script shaping |
-| @pdf-lib/upng | MIT | PNG read/write, APNG frames | `pdfc-png` | No APNG encoding, frame compositing or colour management |
+| @pdf-lib/fontkit | MIT | SFNT, collections, WOFF/WOFF2, outlines, layout and subsets | `pdfc-font` | TrueType, CFF and CFF2 subsets. Complex shaping covers Arabic, Hebrew and selected Indic scripts. No vertical layout |
+| @pdf-lib/upng | MIT | PNG read/write, APNG frames | `pdfc-png` | APNG encoding is RGBA8 only. No gamma or colour management |
 | jszip | MIT or GPL-3.0 | Archives of split PDFs, EPUB, PPTX | `pdfc-zip` | Done |
-| MozJPEG (@jsquash/jpeg) | IJG/BSD, Apache-2.0 | Baseline encode, sequential and progressive decode | `pdfc-jpeg` | No progressive encoding, arithmetic coding or 12-bit decoding |
-| libwebp (@jsquash/webp) | BSD-3-Clause, Apache-2.0 | VP8 and VP8L read/write, animated decode | `pdfc-webp` | Lossy sides up to 16,383 pixels, lossless up to 16,384. No animated encoding, streaming decode or metadata writing |
+| MozJPEG (@jsquash/jpeg) | IJG/BSD, Apache-2.0 | Baseline and progressive encode, sequential and progressive decode | `pdfc-jpeg` | No arithmetic coding, 12-bit encoding or CMYK encoding |
+| libwebp (@jsquash/webp) | BSD-3-Clause, Apache-2.0 | VP8 and VP8L read/write, animated encode and decode | `pdfc-webp` | Lossy sides up to 16,383 pixels, lossless up to 16,384. No metadata writing, or cropping and scaling during decode |
 | spark-md5 | WTFPL | File fingerprints | `pdfc-crypto` | Done |
 | pako | MIT, Zlib | DEFLATE in JS | `pdfc-flate` | Done |
 | DOMPurify | MPL-2.0 or Apache-2.0 | HTML, SVG and MathML sanitisation | `pdfc-sanitize` | String output. No hooks or live DOM output |
 | jspdf + html2canvas | MIT | HTML→PDF | `pdfc-build` | Basic HTML text layout only, no CSS or canvas |
 | pptxgenjs | MIT | Generate presentations, including tables and charts | `pdfc-pptx` | Write only. No animations, media playback or automatic PDF conversion |
-| transformers.js + Whisper | Apache-2.0 / MIT | Speech recognition | — | Outside MEG-117 |
+| transformers.js + Whisper | Apache-2.0 / MIT | Speech recognition | — | Outside this library's scope |
 
 ## Larger engines
 
@@ -57,6 +57,6 @@ The libraries pdf-common rebuilds, what each crate covers, and where each one st
 | PDFium | BSD-3-Clause | Viewing and editing | `pdfc-render` | Page rendering candidate, editing outside scope |
 | coherentpdf | AGPL-3.0-or-later | Page editing, splitting, merging, imposition and stamps | `pdfc-ops` | Also supports bookmarks, labels, attachments and metadata. Encryption on save in `pdfc-core` |
 | PyMuPDF | AGPL-3.0-only | Page boxes, redaction, image and font inventory | `pdfc-ops` | Redaction covers vector paths and shadings visually without removing them. Full text extraction and conversion pending |
-| Ghostscript | AGPL-3.0-only | Compression, PDF/A, rasterising | `pdfc-compress` | Stream recompression and JPEG downsampling only |
-| Tesseract | Apache-2.0 | Printed text recognition with fast and best LSTM models | `pdfc-ocr` | Requires external traineddata. No legacy engine, dictionary decoding or orientation detection |
+| Ghostscript | AGPL-3.0-only | Compression, PDF/A, rasterising | `pdfc-compress` | Stream recompression, JPEG downsampling, font subsetting and a [closed PDF/A subset](MEG-117.md). Rasterising is in `pdfc-render` |
+| Tesseract | Apache-2.0 | Printed text recognition with fast and best LSTM models | `pdfc-ocr` | Requires external traineddata. Word lists are supplied by the caller, not read from traineddata. No legacy engine or script detection |
 | LibreOffice | MPL-2.0 | Office formats→PDF | `pdfc-office` | [DOCX, XLSX and PPTX subset](MEG-117.md) |

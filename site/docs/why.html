@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What the speed is worth — pdf-common docs</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem("pdfc-theme");
+    const theme = saved === "dark" || saved === "light"
+      ? saved
+      : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  } catch (_) {}
+})();
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body class="docs">
+<!-- Made by scripts/build-docs.py from docs/WHY-PDF-COMMON.md. Edit that file, not this one. -->
+<nav class="topbar" aria-label="Primary">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="../index.html"><span class="brand-sq" aria-hidden="true"></span><span>PDF-COMMON</span></a>
+    <div class="nav-links">
+      <a href="../index.html#install">INSTALL</a>
+      <a href="../index.html#races">RACES</a>
+      <a class="keep" href="index.html" aria-current="page">DOCS</a>
+      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
+      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
+    </div>
+  </div>
+</nav>
+<div class="wrap doc-layout">
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="reading.html">Read PDF pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html" aria-current="page">What the speed is worth</a></li></ul></nav></details>
+  <main class="doc-body">
+<h1 id="what-the-speed-is-worth">What the speed is worth</h1>
+<p>This page turns benchmark ratios into things people pay for: waiting time, server bills, battery and risk. Every number is either measured in this repo (with the file it comes from) or quoted from a public source (linked). Where we haven't measured something, we say so instead of estimating.</p>
+<p>All pdf-common measurements are from the Intel Xeon run on 2026-12-23 in <a href="results-intel.html">Intel results</a>, unless a line says otherwise.</p>
+<h2 id="1-less-waiting">1. Less waiting</h2>
+<p>A speedup of 2× means the same job finishes in half the time. Some examples from the measured rows:</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Job</th>
+<th style="text-align:right">pdf-common</th>
+<th style="text-align:right">Industry library</th>
+<th>Source row</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Read text from a scanned page (OCR)</td>
+<td style="text-align:right">0.66 s</td>
+<td style="text-align:right">Tesseract 1.74 s</td>
+<td><code>ocr-page-14px-sans</code></td>
+</tr>
+<tr>
+<td>Encrypt a 400-page PDF with AES-256</td>
+<td style="text-align:right">3.0 ms</td>
+<td style="text-align:right">qpdf 26.2 ms</td>
+<td><code>encrypt-aes256/text-400p</code></td>
+</tr>
+<tr>
+<td>Merge two 400-page PDFs</td>
+<td style="text-align:right">3.4 ms</td>
+<td style="text-align:right">qpdf 11.9 ms</td>
+<td><code>merge-2x/text-400p</code></td>
+</tr>
+<tr>
+<td>Decompress 4 MB of text</td>
+<td style="text-align:right">2.7 ms</td>
+<td style="text-align:right">zlib 11.0 ms</td>
+<td><code>zlib-decompress/text-4MB</code></td>
+</tr>
+<tr>
+<td>Clean 1 MB of untrusted HTML</td>
+<td style="text-align:right">11.4 ms</td>
+<td style="text-align:right">ammonia 27.3 ms</td>
+<td><code>sanitize-article-1m</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Measured times are for one call on one machine. Your times will differ with the processor and the input, but the ratio is what carries over best.</p>
+<h2 id="2-lower-server-bills-when-the-work-is-cpu-bound">2. Lower server bills, when the work is CPU-bound</h2>
+<p>Cloud compute is billed by time:</p>
+<ul>
+<li>AWS Lambda bills compute as memory × duration, at <strong>$0.0000166667 per GB-second</strong> for x86 in its first pricing tier, plus <strong>$0.20 per million requests</strong> (<a href="https://aws.amazon.com/lambda/pricing/">AWS Lambda pricing</a>).</li>
+<li>Amazon EC2 bills Linux instances <strong>per second, with a 60-second minimum</strong> (<a href="https://aws.amazon.com/about-aws/whats-new/2017/10/announcing-amazon-ec2-per-second-billing">AWS announcement</a>).</li>
+</ul>
+<p>So for work that keeps a CPU busy, a call that takes half as long costs half as much compute. The per-request fee doesn't change.</p>
+<p><strong>Worked example (OCR).</strong> From the row above, one core reads one page in 0.66 s with pdf-common and 1.74 s with Tesseract. That is about <strong>5,400 pages per core-hour against about 2,070</strong>: the same pages need roughly 38% of the CPU time. The saving on a bill depends on how much of a request is OCR versus other work, which we haven't measured.</p>
+<p><strong>Where the saving doesn't apply.</strong> Some wins use more than one core at once: JPEG decoding and WebP decoding of large frames (see the notes in <a href="results-intel.html">Intel results</a>). Those cut waiting time, but the total CPU time is about the same or higher, so they don't lower a bill that charges for CPU time. On one core, JPEG decoding of large images measured 0.81–1.11× against libjpeg-turbo (<a href="upstream.html">On the references' own tests</a>).</p>
+<h2 id="3-battery-on-phones-and-laptops">3. Battery on phones and laptops</h2>
+<p>Apple's energy guide for iOS says: &quot;CPU usage is expensive. As more CPU is used, more power draw occurs, more energy is used, and the device's battery drains faster.&quot; Its table puts a fully busy CPU at about <strong>10× the power draw of idle</strong>, and it recommends finishing work so the processor can return to idle sooner (<a href="https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/FundamentalConcepts.html">Apple Energy Efficiency Guide for iOS Apps</a>).</p>
+<p>That means less CPU time per job generally means less battery used. <strong>We have not measured battery use</strong>, and the Apple guide gives no per-app figure, so we don't put a percentage on it. Note also that these results are from an Intel chip; the Apple Silicon results (<a href="results-apple.html">Apple M2 Pro results</a>) are from older code and still need a re-run.</p>
+<h2 id="4-space">4. Space</h2>
+<ul>
+<li><strong>No C libraries to ship.</strong> All 27 library crates depend only on each other and the Rust standard library (checked by <code>scripts/check-no-external-deps.py</code>). An app doesn't need to bundle zlib, libjpeg-turbo, libwebp, FreeType, HarfBuzz, OpenSSL or qpdf builds for each platform.</li>
+<li><strong>Runs in the browser.</strong> The WebAssembly build of the PDF open/merge/rotate/analyse crates (<code>pdfc-wasm</code>, which includes <code>pdfc-core</code> and <code>pdfc-ops</code>) is <strong>566,614 bytes</strong> (<code>--profile wasm</code>, measured 2026-12-23). Files processed this way never leave the user's device.</li>
+<li><strong>Memory.</strong> Peak memory against the references was <strong>not</strong> measured in this round, so we make no memory claim. Our own peak heap per input size is charted in <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/README.md#memory">benchmarks/README.md</a>.</li>
+</ul>
+<h2 id="5-fewer-ways-to-get-hacked">5. Fewer ways to get hacked</h2>
+<p>Most serious security bugs in C and C++ code are memory-safety bugs:</p>
+<ul>
+<li>Microsoft: about <strong>70%</strong> of the vulnerabilities it fixes and assigns a CVE are memory-safety issues (<a href="https://www.microsoft.com/en-us/msrc/blog/2019/07/we-need-a-safer-systems-programming-language">MSRC, July 2019</a>).</li>
+<li>Google: as Android moved new code to Rust, memory-safety bugs fell <strong>below 20%</strong> of its vulnerabilities in 2025, and it estimates about <strong>0.2 per million lines</strong> of Rust against about <strong>1,000 per million lines</strong> of its C and C++ (<a href="https://blog.google/security/rust-in-android-move-fast-fix-things/">Google, November 2025</a>).</li>
+</ul>
+<p>Two of the libraries pdf-common replaces had such bugs used in real attacks:</p>
+<ul>
+<li><strong>libwebp</strong>, CVE-2023-4863: a heap buffer overflow, reported as actively exploited (<a href="https://www.csa.gov.sg/alerts-and-advisories/alerts/al-2023-118/">CSA Singapore</a>, <a href="https://osv.dev/vulnerability/CVE-2023-4863">OSV</a>).</li>
+<li><strong>FreeType</strong>, CVE-2025-27363: an out-of-bounds write when parsing font files, in FreeType 2.13.0 and earlier, which Meta said &quot;may have been exploited in the wild&quot; (<a href="https://www.securityweek.com/freetype-zero-day-being-exploited-in-the-wild/">SecurityWeek</a>, <a href="https://access.redhat.com/security/cve/CVE-2025-27363">Red Hat</a>).</li>
+</ul>
+<p><strong>What pdf-common does and doesn't promise.</strong> 17 of the 27 library crates contain no <code>unsafe</code> code. Eight use it for processor-specific speed-ups, each with a written safety argument and a plain fallback that tests check gives identical output; <code>pdfc-wasm</code> and <code>pdfc-http</code> use it for their C interfaces. That is 198 <code>unsafe</code> blocks in total, counted on 2026-12-23. Every crate caps memory, loop counts and nesting on untrusted input (<a href="limits.html">Safety and limits</a>). That lowers the risk; it doesn't make bugs impossible, and pdf-common hasn't had an outside security audit.</p>
+<h2 id="6-crate-by-crate">6. Crate by crate</h2>
+<p>Speedups are from <a href="results-intel.html">Intel results</a>; &quot;own benchmark&quot; is the reference's own suite from <a href="upstream.html">On the references' own tests</a>. Read the last column before quoting a number.</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Crate</th>
+<th>Replaces</th>
+<th>Who it helps</th>
+<th>Read before quoting</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pdfc-ocr</td>
+<td>Tesseract</td>
+<td>Anyone OCR-ing scans on servers</td>
+<td>Needs AVX-512 VNNI for the full gain; Apple Silicon still needs NEON work</td>
+</tr>
+<tr>
+<td>pdfc-ops, pdfc-core</td>
+<td>qpdf</td>
+<td>Merge, split, rotate, encrypt on servers and in the browser</td>
+<td>Opening a PDF is still slower than qpdf (qpdf parses lazily)</td>
+</tr>
+<tr>
+<td>pdfc-flate</td>
+<td>zlib</td>
+<td>Everything that reads or writes PDF streams</td>
+<td></td>
+</tr>
+<tr>
+<td>pdfc-jpeg</td>
+<td>libjpeg-turbo</td>
+<td>Image-heavy PDFs, thumbnails</td>
+<td>On libjpeg-turbo's own tiny test images we're slower; decode wins use several cores</td>
+</tr>
+<tr>
+<td>pdfc-webp</td>
+<td>libwebp</td>
+<td>Image import</td>
+<td>Large-frame decode wins use two threads</td>
+</tr>
+<tr>
+<td>pdfc-png</td>
+<td>png</td>
+<td>Image import</td>
+<td>About level with png on png's own corpus</td>
+</tr>
+<tr>
+<td>pdfc-encoding</td>
+<td>encoding_rs</td>
+<td>Text extraction and conversion</td>
+<td>UTF-8 rows depend on AVX-512 and on buffer alignment</td>
+</tr>
+<tr>
+<td>pdfc-raster</td>
+<td>Skia</td>
+<td>Page rendering</td>
+<td>Glyph and clip fills are still slower</td>
+</tr>
+<tr>
+<td>pdfc-render, pdfc-content</td>
+<td>PDFium</td>
+<td>Page rendering</td>
+<td>Still slower on text-heavy pages</td>
+</tr>
+<tr>
+<td>pdfc-font, pdfc-shape</td>
+<td>FreeType, HarfBuzz</td>
+<td>Text layout in generated PDFs</td>
+<td>Latin shaping is about level with HarfBuzz</td>
+</tr>
+<tr>
+<td>pdfc-crypto</td>
+<td>OpenSSL</td>
+<td>Encrypted PDFs</td>
+<td>Large-file hashing is level with OpenSSL</td>
+</tr>
+</tbody>
+</table></div>
+
+<p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/WHY-PDF-COMMON.md">Edit this page on GitHub</a></p>
+  </main>
+  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#1-less-waiting">1. Less waiting</a></li><li><a href="#2-lower-server-bills-when-the-work-is-cpu-bound">2. Lower server bills, when the work is CPU-bound</a></li><li><a href="#3-battery-on-phones-and-laptops">3. Battery on phones and laptops</a></li><li><a href="#4-space">4. Space</a></li><li><a href="#5-fewer-ways-to-get-hacked">5. Fewer ways to get hacked</a></li><li><a href="#6-crate-by-crate">6. Crate by crate</a></li></ul></nav>
+</div>
+<script src="docs.js"></script>
+</body>
+</html>

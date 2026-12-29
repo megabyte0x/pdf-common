@@ -1,0 +1,2559 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Apple M2 Pro results (before the December 23 round) — pdf-common docs</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem("pdfc-theme");
+    const theme = saved === "dark" || saved === "light"
+      ? saved
+      : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  } catch (_) {}
+})();
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body class="docs">
+<!-- Made by scripts/build-docs.py from docs/benchmarks/RESULTS.md. Edit that file, not this one. -->
+<nav class="topbar" aria-label="Primary">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="../index.html"><span class="brand-sq" aria-hidden="true"></span><span>PDF-COMMON</span></a>
+    <div class="nav-links">
+      <a href="../index.html#install">INSTALL</a>
+      <a href="../index.html#races">RACES</a>
+      <a class="keep" href="index.html" aria-current="page">DOCS</a>
+      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
+      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
+    </div>
+  </div>
+</nav>
+<div class="wrap doc-layout">
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="reading.html">Read PDF pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html" aria-current="page">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <main class="doc-body">
+<h1 id="apple-m2-pro-results-before-the-december-23-round">Apple M2 Pro results (before the December 23 round)</h1>
+<p>These are from 2026-12-15, before the x86 speed-up round. For the current code on Intel x86-64, see <a href="results-intel.html">Intel results</a>; the Apple numbers need a new run on a Mac to include that work.</p>
+<p>Apple M2 Pro, macOS 27.2.1 arm64, Rust 1.100.1, <code>main</code> at <code>8e442f6</code> (<code>png</code>, <code>encoding</code>, and <code>http</code> refreshed after PRs #27, #28, and #29; all other groups from <code>27111d0</code>), built with <code>--features industry-refs</code>. Measured on 2026-12-15.</p>
+<p>Every comparison is against the reference that <a href="references.html">What we race against</a> names for the job: the library most of the industry uses for it, on its latest release. <strong>109 of 163 target comparisons reach 1.5×</strong> and 54 fall short. The previous Rust references stay as 107 context rows; they are listed separately and don't count toward the target.</p>
+<p><img src="img/overview.svg" alt="109 of 163 target comparisons meet 1.5×" loading="lazy" /></p>
+<h2 id="method">Method</h2>
+<ul>
+<li>Speedup is the reference's median time divided by pdf-common's median time for the same work. Above 1× means pdf-common is faster. Classification uses unrounded times.</li>
+<li>The harness warms up for one second and then takes 30 batches over about four seconds per implementation. Times are medians in microseconds per call.</li>
+<li>Groups with results near 1.5× were measured again on a quiet machine, and the table shows that re-run (<strong>Runs</strong> = 2). Where the full run and the re-run disagreed about 1.5×, a third run decided it and the table shows the median of the three (<strong>Runs</strong> = 3).</li>
+<li><strong>†</strong> marks a reference timed in a separate process: Ghostscript, LibreOffice, Tesseract, pdf-lib, pptxgenjs, pdf.js, PyMuPDF and PDFium through Python. Ghostscript and LibreOffice times include process start-up and file I/O, so their large ratios mostly measure start-up. pdf-lib, pptxgenjs, pdf.js and the Python engines time themselves inside their process. Tesseract recognizes many pages per process so start-up is amortized.</li>
+<li>Each pair is checked for equal output before it is timed, by the parity tests in <code>crates/pdfc-bench/tests</code> and by assertions in the benches.</li>
+<li>At start-up the benches check that each C library's runtime version matches REFERENCES.md.</li>
+</ul>
+<h2 id="not-measured-in-this-run">Not measured in this run</h2>
+<ul>
+<li><code>ocr-page-20px-serif-noisy-rotated</code> and <code>ocr-page-32px-mono</code> need Liberation Serif and Liberation Mono, which this Mac doesn't have. On ARM64 Linux in Stage 2 they measured 1.88× and 2.12× against Tesseract.</li>
+<li>JPEG 2000 against OpenJPEG waits for a fix to CVE-2026-107080; see REFERENCES.md.</li>
+</ul>
+<h2 id="below-15">Below 1.5×</h2>
+<p>Target comparisons where pdf-common is less than 1.5× faster than the reference.</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Group</th>
+<th>pdf-common</th>
+<th>Reference</th>
+<th style="text-align:right">pdf-common µs</th>
+<th style="text-align:right">Reference µs</th>
+<th style="text-align:right">Runs</th>
+<th style="text-align:right">Speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>crypto</td>
+<td><code>aes256-cbc-decrypt-1MB/pdfc-crypto</code></td>
+<td><code>aes256-cbc-decrypt-1MB/openssl</code></td>
+<td style="text-align:right">101.04</td>
+<td style="text-align:right">150.41</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.489×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>hash-4MB/md5/pdfc-crypto</code></td>
+<td><code>hash-4MB/md5/openssl</code></td>
+<td style="text-align:right">6212.1</td>
+<td style="text-align:right">5771.1</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.929×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>hash-4MB/sha256/pdfc-crypto</code></td>
+<td><code>hash-4MB/sha256/openssl</code></td>
+<td style="text-align:right">1813.7</td>
+<td style="text-align:right">1627.7</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.8974×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>hash-4MB/sha512/pdfc-crypto</code></td>
+<td><code>hash-4MB/sha512/openssl</code></td>
+<td style="text-align:right">2756.7</td>
+<td style="text-align:right">2779.7</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.008×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>ccitt/g4-2701x210/pdfc-ccitt</code></td>
+<td><code>ccitt/g4-2701x210/fax</code></td>
+<td style="text-align:right">5.787</td>
+<td style="text-align:right">8.6071</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.487×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jbig2/arith-generic/pdfc-jbig2</code></td>
+<td><code>jbig2/arith-generic/hayro-jbig2</code></td>
+<td style="text-align:right">758.77</td>
+<td style="text-align:right">151.09</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.1991×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jbig2/symbol-text/pdfc-jbig2</code></td>
+<td><code>jbig2/symbol-text/hayro-jbig2</code></td>
+<td style="text-align:right">145.29</td>
+<td style="text-align:right">56.265</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.3873×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jpx/rgb-97-128x128/pdfc-jpx</code></td>
+<td><code>jpx/rgb-97-128x128/hayro-jpeg2000</code></td>
+<td style="text-align:right">3057.9</td>
+<td style="text-align:right">4126</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.349×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/arabic/pdfc-shape</code></td>
+<td><code>shape/arabic/harfbuzz</code></td>
+<td style="text-align:right">1.4026</td>
+<td style="text-align:right">0.55628</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.3966×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/bengali/pdfc-shape</code></td>
+<td><code>shape/bengali/harfbuzz</code></td>
+<td style="text-align:right">6.5785</td>
+<td style="text-align:right">7.0676</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.074×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/bidi/pdfc-shape</code></td>
+<td><code>shape/bidi/harfbuzz</code></td>
+<td style="text-align:right">3.0074</td>
+<td style="text-align:right">1.7198</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.5719×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/devanagari/pdfc-shape</code></td>
+<td><code>shape/devanagari/harfbuzz</code></td>
+<td style="text-align:right">6.2268</td>
+<td style="text-align:right">6.047</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.9711×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/gujarati/pdfc-shape</code></td>
+<td><code>shape/gujarati/harfbuzz</code></td>
+<td style="text-align:right">2.6284</td>
+<td style="text-align:right">2.5512</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.9706×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/gurmukhi/pdfc-shape</code></td>
+<td><code>shape/gurmukhi/harfbuzz</code></td>
+<td style="text-align:right">1.1585</td>
+<td style="text-align:right">0.8473</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.7314×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/latin/pdfc-shape</code></td>
+<td><code>shape/latin/harfbuzz</code></td>
+<td style="text-align:right">2.127</td>
+<td style="text-align:right">1.1901</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.5595×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/marks-arabic/pdfc-shape</code></td>
+<td><code>shape/marks-arabic/harfbuzz</code></td>
+<td style="text-align:right">3.5359</td>
+<td style="text-align:right">2.9896</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.8455×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/marks-latin/pdfc-shape</code></td>
+<td><code>shape/marks-latin/harfbuzz</code></td>
+<td style="text-align:right">2.4704</td>
+<td style="text-align:right">2.0175</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.8167×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-layout/cff-inter/pdfc-font</code></td>
+<td><code>font-layout/cff-inter/harfbuzz</code></td>
+<td style="text-align:right">21673</td>
+<td style="text-align:right">21111</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.9741×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-layout/truetype-dejavu/pdfc-font</code></td>
+<td><code>font-layout/truetype-dejavu/harfbuzz</code></td>
+<td style="text-align:right">4979.7</td>
+<td style="text-align:right">5188.2</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.042×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-parse-cmap/cff-inter/pdfc-font</code></td>
+<td><code>font-parse-cmap/cff-inter/freetype</code></td>
+<td style="text-align:right">1175.3</td>
+<td style="text-align:right">1478.1</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.258×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-parse-cmap/truetype-dejavu/pdfc-font</code></td>
+<td><code>font-parse-cmap/truetype-dejavu/freetype</code></td>
+<td style="text-align:right">954.17</td>
+<td style="text-align:right">963.99</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.01×</td>
+</tr>
+<tr>
+<td>jpeg</td>
+<td><code>jpeg-encode-letter-200dpi/pdfc-jpeg/65</code></td>
+<td><code>jpeg-encode-letter-200dpi/libjpeg-turbo/65</code></td>
+<td style="text-align:right">14250</td>
+<td style="text-align:right">19435</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.364×</td>
+</tr>
+<tr>
+<td>jpeg</td>
+<td><code>jpeg-encode-progressive-letter-200dpi/pdfc-jpeg/65</code></td>
+<td><code>jpeg-encode-progressive-letter-200dpi/libjpeg-turbo/65</code></td>
+<td style="text-align:right">59213</td>
+<td style="text-align:right">33352</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.5633×</td>
+</tr>
+<tr>
+<td>jpeg</td>
+<td><code>jpeg-encode-progressive-letter-200dpi/pdfc-jpeg/85</code></td>
+<td><code>jpeg-encode-progressive-letter-200dpi/libjpeg-turbo/85</code></td>
+<td style="text-align:right">69857</td>
+<td style="text-align:right">45373</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.6495×</td>
+</tr>
+<tr>
+<td>jpeg_decode</td>
+<td><code>jpeg-decode-gray/pdfc-jpeg</code></td>
+<td><code>jpeg-decode-gray/libjpeg-turbo</code></td>
+<td style="text-align:right">6806.1</td>
+<td style="text-align:right">9931.7</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.459×</td>
+</tr>
+<tr>
+<td>jpeg_decode</td>
+<td><code>jpeg-decode-progressive-420/pdfc-jpeg</code></td>
+<td><code>jpeg-decode-progressive-420/libjpeg-turbo</code></td>
+<td style="text-align:right">14741</td>
+<td style="text-align:right">19910</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.351×</td>
+</tr>
+<tr>
+<td>jpeg_decode</td>
+<td><code>jpeg-decode-thumbnail-1-8/pdfc-jpeg</code></td>
+<td><code>jpeg-decode-thumbnail-1-8/libjpeg-turbo</code></td>
+<td style="text-align:right">7531.6</td>
+<td style="text-align:right">8424</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.118×</td>
+</tr>
+<tr>
+<td>ocr</td>
+<td><code>ocr-page-14px-sans-lexicon/pdfc-ocr</code></td>
+<td><code>ocr-page-14px-sans-lexicon/tesseract</code></td>
+<td style="text-align:right">3.0142e+06</td>
+<td style="text-align:right">1.4707e+06</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.4879×</td>
+</tr>
+<tr>
+<td>ocr</td>
+<td><code>ocr-page-14px-sans-orientation-cw90/pdfc-ocr</code></td>
+<td><code>ocr-page-14px-sans-orientation-cw90/tesseract</code></td>
+<td style="text-align:right">6.4318e+06</td>
+<td style="text-align:right">1.8969e+06</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.2949×</td>
+</tr>
+<tr>
+<td>ocr</td>
+<td><code>ocr-page-14px-sans/pdfc-ocr</code></td>
+<td><code>ocr-page-14px-sans/tesseract</code></td>
+<td style="text-align:right">2.9978e+06</td>
+<td style="text-align:right">1.4617e+06</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.4876×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>load/text-400p/pdfc-core</code></td>
+<td><code>load/text-400p/qpdf</code></td>
+<td style="text-align:right">323.68</td>
+<td style="text-align:right">144.32</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.4459×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>load/text-40p/pdfc-core</code></td>
+<td><code>load/text-40p/qpdf</code></td>
+<td style="text-align:right">26.453</td>
+<td style="text-align:right">19.048</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.7201×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>blend-luminosity-2000/pdfc-raster</code></td>
+<td><code>blend-luminosity-2000/skia</code></td>
+<td style="text-align:right">14394</td>
+<td style="text-align:right">14500</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.007×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>blend-multiply-2000/pdfc-raster</code></td>
+<td><code>blend-multiply-2000/skia</code></td>
+<td style="text-align:right">5649.4</td>
+<td style="text-align:right">2715.8</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.4807×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>blend-normal-2000/pdfc-raster</code></td>
+<td><code>blend-normal-2000/skia</code></td>
+<td style="text-align:right">9546.5</td>
+<td style="text-align:right">1408.4</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.1475×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>blend-overlay-2000/pdfc-raster</code></td>
+<td><code>blend-overlay-2000/skia</code></td>
+<td style="text-align:right">6627.9</td>
+<td style="text-align:right">3845.6</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.5802×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>blend-softlight-2000/pdfc-raster</code></td>
+<td><code>blend-softlight-2000/skia</code></td>
+<td style="text-align:right">16088</td>
+<td style="text-align:right">13926</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.8656×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>clip-then-fill/pdfc-raster</code></td>
+<td><code>clip-then-fill/skia</code></td>
+<td style="text-align:right">2353.2</td>
+<td style="text-align:right">1373</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.5835×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>fill-glyphs-evenodd/pdfc-raster</code></td>
+<td><code>fill-glyphs-evenodd/skia</code></td>
+<td style="text-align:right">8359.8</td>
+<td style="text-align:right">6545.9</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.783×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>fill-glyphs-nonzero/pdfc-raster</code></td>
+<td><code>fill-glyphs-nonzero/skia</code></td>
+<td style="text-align:right">18170</td>
+<td style="text-align:right">5765.8</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.3173×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>image-rotated-bilinear-1000/pdfc-raster</code></td>
+<td><code>image-rotated-bilinear-1000/skia</code></td>
+<td style="text-align:right">3501.6</td>
+<td style="text-align:right">2746.9</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.7845×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>many-small-rects/pdfc-raster</code></td>
+<td><code>many-small-rects/skia</code></td>
+<td style="text-align:right">2211.8</td>
+<td style="text-align:right">2048.3</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.9261×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>render/Courier/PDFium/pdfc-render</code></td>
+<td><code>render/Courier/PDFium/PDFium</code> †</td>
+<td style="text-align:right">2935.8</td>
+<td style="text-align:right">829.16</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.2824×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>render/Helvetica/PDFium/pdfc-render</code></td>
+<td><code>render/Helvetica/PDFium/PDFium</code> †</td>
+<td style="text-align:right">2215.4</td>
+<td style="text-align:right">907.52</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.4096×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>render/Times-Roman/PDFium/pdfc-render</code></td>
+<td><code>render/Times-Roman/PDFium/PDFium</code> †</td>
+<td style="text-align:right">3045.3</td>
+<td style="text-align:right">846.97</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.2781×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>render/grid-900/pdfc-render</code></td>
+<td><code>render/grid-900/pdfium</code></td>
+<td style="text-align:right">417.4</td>
+<td style="text-align:right">229.67</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.5502×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>walk/grid-900/pdfc-content</code></td>
+<td><code>walk/grid-900/pdfium</code></td>
+<td style="text-align:right">159.57</td>
+<td style="text-align:right">86.95</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.5449×</td>
+</tr>
+<tr>
+<td>webp</td>
+<td><code>webp-anim-stream-decode-lossless/8x512/pdfc-webp</code></td>
+<td><code>webp-anim-stream-decode-lossless/8x512/webp</code></td>
+<td style="text-align:right">31610</td>
+<td style="text-align:right">39036</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.235×</td>
+</tr>
+<tr>
+<td>webp</td>
+<td><code>webp-anim-stream-decode-lossy/8x512/pdfc-webp</code></td>
+<td><code>webp-anim-stream-decode-lossy/8x512/webp</code></td>
+<td style="text-align:right">18952</td>
+<td style="text-align:right">12598</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.6647×</td>
+</tr>
+<tr>
+<td>webp</td>
+<td><code>webp-decode-lossless/photo/pdfc-webp</code></td>
+<td><code>webp-decode-lossless/photo/webp</code></td>
+<td style="text-align:right">33585</td>
+<td style="text-align:right">42049</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.252×</td>
+</tr>
+<tr>
+<td>webp</td>
+<td><code>webp-decode-lossless/screen/pdfc-webp</code></td>
+<td><code>webp-decode-lossless/screen/webp</code></td>
+<td style="text-align:right">23431</td>
+<td style="text-align:right">16327</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.6968×</td>
+</tr>
+<tr>
+<td>webp</td>
+<td><code>webp-decode-lossy/photo/pdfc-webp</code></td>
+<td><code>webp-decode-lossy/photo/webp</code></td>
+<td style="text-align:right">19032</td>
+<td style="text-align:right">8446.5</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.4438×</td>
+</tr>
+<tr>
+<td>webp</td>
+<td><code>webp-decode-lossy/screen/pdfc-webp</code></td>
+<td><code>webp-decode-lossy/screen/webp</code></td>
+<td style="text-align:right">43263</td>
+<td style="text-align:right">33645</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.7777×</td>
+</tr>
+<tr>
+<td>webp</td>
+<td><code>webp-encode-lossy-q75/screen/pdfc-webp</code></td>
+<td><code>webp-encode-lossy-q75/screen/webp</code></td>
+<td style="text-align:right">83113</td>
+<td style="text-align:right">117700</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.416×</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="at-least-15">At least 1.5×</h2>
+<p>Target comparisons that meet the goal.</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Group</th>
+<th>pdf-common</th>
+<th>Reference</th>
+<th style="text-align:right">pdf-common µs</th>
+<th style="text-align:right">Reference µs</th>
+<th style="text-align:right">Runs</th>
+<th style="text-align:right">Speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>creation</td>
+<td><code>build/text-20p/pdfc-build</code></td>
+<td><code>build/text-20p/pdf-lib</code> †</td>
+<td style="text-align:right">345.94</td>
+<td style="text-align:right">15790</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">45.64×</td>
+</tr>
+<tr>
+<td>creation</td>
+<td><code>compress/at-dpi/pdfc-compress</code></td>
+<td><code>compress/at-dpi/gs</code> †</td>
+<td style="text-align:right">3442.2</td>
+<td style="text-align:right">48928</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">14.21×</td>
+</tr>
+<tr>
+<td>creation</td>
+<td><code>compress/downsample/pdfc-compress</code></td>
+<td><code>compress/downsample/gs</code> †</td>
+<td style="text-align:right">4168.5</td>
+<td style="text-align:right">175620</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">42.13×</td>
+</tr>
+<tr>
+<td>creation</td>
+<td><code>compress/lossless/pdfc-compress</code></td>
+<td><code>compress/lossless/lopdf</code></td>
+<td style="text-align:right">32938</td>
+<td style="text-align:right">62775</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.906×</td>
+</tr>
+<tr>
+<td>creation</td>
+<td><code>office/docx/pdfc-office</code></td>
+<td><code>office/docx/LibreOffice</code> †</td>
+<td style="text-align:right">34.632</td>
+<td style="text-align:right">1.4402e+06</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">41590×</td>
+</tr>
+<tr>
+<td>creation</td>
+<td><code>office/pptx/pdfc-office</code></td>
+<td><code>office/pptx/LibreOffice</code> †</td>
+<td style="text-align:right">5057.2</td>
+<td style="text-align:right">1.0628e+06</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">210.2×</td>
+</tr>
+<tr>
+<td>creation</td>
+<td><code>office/xlsx/pdfc-office</code></td>
+<td><code>office/xlsx/LibreOffice</code> †</td>
+<td style="text-align:right">82.594</td>
+<td style="text-align:right">650810</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">7880×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>delete-every-other/text-400p/pdfc-ops</code></td>
+<td><code>delete-every-other/text-400p/qpdf</code></td>
+<td style="text-align:right">725.12</td>
+<td style="text-align:right">2225.1</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.069×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>encrypt-aes256/text-400p/pdfc-ops</code></td>
+<td><code>encrypt-aes256/text-400p/qpdf</code></td>
+<td style="text-align:right">1529.2</td>
+<td style="text-align:right">16384</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">10.71×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>extract-100/text-400p/pdfc-ops</code></td>
+<td><code>extract-100/text-400p/qpdf</code></td>
+<td style="text-align:right">626.04</td>
+<td style="text-align:right">2003.2</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.2×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>n-up-4/text-400p/pdfc-ops</code></td>
+<td><code>n-up-4/text-400p/pdf-lib</code> †</td>
+<td style="text-align:right">1410.8</td>
+<td style="text-align:right">115510</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">81.88×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>split-singles/text-400p/pdfc-ops</code></td>
+<td><code>split-singles/text-400p/qpdf</code></td>
+<td style="text-align:right">5096.4</td>
+<td style="text-align:right">7737.1</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.518×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>stamp-text/text-400p/pdfc-ops</code></td>
+<td><code>stamp-text/text-400p/pdf-lib</code> †</td>
+<td style="text-align:right">1181.1</td>
+<td style="text-align:right">153280</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">129.8×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>gbk-decode/chinese/pdfc-encoding</code></td>
+<td><code>gbk-decode/chinese/encoding_rs</code></td>
+<td style="text-align:right">713.32</td>
+<td style="text-align:right">1260.5</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.767×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>shift_jis-decode/japanese/pdfc-encoding</code></td>
+<td><code>shift_jis-decode/japanese/encoding_rs</code></td>
+<td style="text-align:right">725.33</td>
+<td style="text-align:right">3442.8</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">4.747×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>utf16be-decode/ascii/pdfc-encoding</code></td>
+<td><code>utf16be-decode/ascii/encoding_rs</code></td>
+<td style="text-align:right">92.978</td>
+<td style="text-align:right">526.64</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">5.664×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>utf16be-decode/mixed/pdfc-encoding</code></td>
+<td><code>utf16be-decode/mixed/encoding_rs</code></td>
+<td style="text-align:right">153.66</td>
+<td style="text-align:right">501.47</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.264×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>utf8-decode/ascii/pdfc-encoding</code></td>
+<td><code>utf8-decode/ascii/encoding_rs</code></td>
+<td style="text-align:right">4.186</td>
+<td style="text-align:right">11.699</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.795×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>utf8-decode/mixed-malformed/pdfc-encoding</code></td>
+<td><code>utf8-decode/mixed-malformed/encoding_rs</code></td>
+<td style="text-align:right">452.12</td>
+<td style="text-align:right">1150</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.544×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>utf8-decode/mixed/pdfc-encoding</code></td>
+<td><code>utf8-decode/mixed/encoding_rs</code></td>
+<td style="text-align:right">21.604</td>
+<td style="text-align:right">88.702</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">4.106×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>utf8-validate/ascii/pdfc-encoding</code></td>
+<td><code>utf8-validate/ascii/encoding_rs</code></td>
+<td style="text-align:right">4.145</td>
+<td style="text-align:right">11.461</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.765×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>utf8-validate/mixed/pdfc-encoding</code></td>
+<td><code>utf8-validate/mixed/encoding_rs</code></td>
+<td style="text-align:right">22.851</td>
+<td style="text-align:right">88.78</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.885×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>windows-1252-decode/latin/pdfc-encoding</code></td>
+<td><code>windows-1252-decode/latin/encoding_rs</code></td>
+<td style="text-align:right">288.23</td>
+<td style="text-align:right">886.29</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.075×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>windows-1252-encode/latin/pdfc-encoding</code></td>
+<td><code>windows-1252-encode/latin/encoding_rs</code></td>
+<td style="text-align:right">461.29</td>
+<td style="text-align:right">903.68</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.959×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>ccitt/g3-2701x210/pdfc-ccitt</code></td>
+<td><code>ccitt/g3-2701x210/fax</code></td>
+<td style="text-align:right">8.3069</td>
+<td style="text-align:right">14.261</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.717×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-cmyk/lut16/pdfc-color</code></td>
+<td><code>icc-cmyk/lut16/lcms2</code></td>
+<td style="text-align:right">20.101</td>
+<td style="text-align:right">107.36</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">5.341×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-cmyk/lut8/pdfc-color</code></td>
+<td><code>icc-cmyk/lut8/lcms2</code></td>
+<td style="text-align:right">20.053</td>
+<td style="text-align:right">104.39</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">5.206×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-cmyk/mab/pdfc-color</code></td>
+<td><code>icc-cmyk/mab/lcms2</code></td>
+<td style="text-align:right">16.255</td>
+<td style="text-align:right">106.52</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">6.553×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-lut/rgb-lut16/pdfc-color</code></td>
+<td><code>icc-lut/rgb-lut16/lcms2</code></td>
+<td style="text-align:right">19.48</td>
+<td style="text-align:right">65.041</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.339×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-lut/rgb-mab/pdfc-color</code></td>
+<td><code>icc-lut/rgb-mab/lcms2</code></td>
+<td style="text-align:right">19.452</td>
+<td style="text-align:right">62.747</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.226×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-rgb/v2/pdfc-color</code></td>
+<td><code>icc-rgb/v2/lcms2</code></td>
+<td style="text-align:right">15.555</td>
+<td style="text-align:right">28.341</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.822×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-rgb/v4/pdfc-color</code></td>
+<td><code>icc-rgb/v4/lcms2</code></td>
+<td style="text-align:right">8.2975</td>
+<td style="text-align:right">26.234</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.162×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jbig2/mmr-overlap/pdfc-jbig2</code></td>
+<td><code>jbig2/mmr-overlap/hayro-jbig2</code></td>
+<td style="text-align:right">31.223</td>
+<td style="text-align:right">360.84</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">11.56×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jbig2/mmr-single/pdfc-jbig2</code></td>
+<td><code>jbig2/mmr-single/hayro-jbig2</code></td>
+<td style="text-align:right">10.652</td>
+<td style="text-align:right">77.759</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">7.3×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jpx/j2k-119x101/pdfc-jpx</code></td>
+<td><code>jpx/j2k-119x101/hayro-jpeg2000</code></td>
+<td style="text-align:right">780.59</td>
+<td style="text-align:right">1484.2</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.901×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jpx/jp2-64x64/pdfc-jpx</code></td>
+<td><code>jpx/jp2-64x64/hayro-jpeg2000</code></td>
+<td style="text-align:right">222.85</td>
+<td style="text-align:right">373.97</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.678×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jpx/rgb-53-128x128/pdfc-jpx</code></td>
+<td><code>jpx/rgb-53-128x128/hayro-jpeg2000</code></td>
+<td style="text-align:right">3186</td>
+<td style="text-align:right">9261.3</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.907×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>lab/d50/pdfc-color</code></td>
+<td><code>lab/d50/lcms2</code></td>
+<td style="text-align:right">9.2954</td>
+<td style="text-align:right">55.153</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">5.933×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>adler32/4MB/pdfc-flate</code></td>
+<td><code>adler32/4MB/zlib</code></td>
+<td style="text-align:right">80.786</td>
+<td style="text-align:right">1364</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">16.88×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>crc32/4MB/pdfc-flate</code></td>
+<td><code>crc32/4MB/zlib</code></td>
+<td style="text-align:right">53.891</td>
+<td style="text-align:right">170.07</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">3.156×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/content-stream-2MB/pdfc-flate/1</code></td>
+<td><code>zlib-compress/content-stream-2MB/zlib/1</code></td>
+<td style="text-align:right">1790.1</td>
+<td style="text-align:right">6682.8</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">3.733×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/content-stream-2MB/pdfc-flate/6</code></td>
+<td><code>zlib-compress/content-stream-2MB/zlib/6</code></td>
+<td style="text-align:right">12862</td>
+<td style="text-align:right">19956</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.552×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/content-stream-2MB/pdfc-flate/9</code></td>
+<td><code>zlib-compress/content-stream-2MB/zlib/9</code></td>
+<td style="text-align:right">21652</td>
+<td style="text-align:right">82586</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">3.814×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/random-4MB/pdfc-flate/1</code></td>
+<td><code>zlib-compress/random-4MB/zlib/1</code></td>
+<td style="text-align:right">4147.4</td>
+<td style="text-align:right">67324</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">16.23×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/random-4MB/pdfc-flate/6</code></td>
+<td><code>zlib-compress/random-4MB/zlib/6</code></td>
+<td style="text-align:right">4644.6</td>
+<td style="text-align:right">70399</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">15.16×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/random-4MB/pdfc-flate/9</code></td>
+<td><code>zlib-compress/random-4MB/zlib/9</code></td>
+<td style="text-align:right">4754.6</td>
+<td style="text-align:right">72717</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">15.29×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/text-4MB/pdfc-flate/1</code></td>
+<td><code>zlib-compress/text-4MB/zlib/1</code></td>
+<td style="text-align:right">6653</td>
+<td style="text-align:right">23528</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">3.536×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/text-4MB/pdfc-flate/6</code></td>
+<td><code>zlib-compress/text-4MB/zlib/6</code></td>
+<td style="text-align:right">59322</td>
+<td style="text-align:right">134290</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">2.264×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/text-4MB/pdfc-flate/9</code></td>
+<td><code>zlib-compress/text-4MB/zlib/9</code></td>
+<td style="text-align:right">120560</td>
+<td style="text-align:right">282020</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">2.339×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-decompress/content-stream-2MB/pdfc-flate</code></td>
+<td><code>zlib-decompress/content-stream-2MB/zlib</code></td>
+<td style="text-align:right">650.86</td>
+<td style="text-align:right">2294</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.525×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-decompress/random-4MB/pdfc-flate</code></td>
+<td><code>zlib-decompress/random-4MB/zlib</code></td>
+<td style="text-align:right">200.39</td>
+<td style="text-align:right">1436.2</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">7.167×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-decompress/text-4MB/pdfc-flate</code></td>
+<td><code>zlib-decompress/text-4MB/zlib</code></td>
+<td style="text-align:right">1730.1</td>
+<td style="text-align:right">6686.4</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.865×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-outlines/cff-inter/pdfc-font</code></td>
+<td><code>font-outlines/cff-inter/freetype</code></td>
+<td style="text-align:right">678.52</td>
+<td style="text-align:right">3705.9</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">5.462×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-outlines/truetype-dejavu/pdfc-font</code></td>
+<td><code>font-outlines/truetype-dejavu/freetype</code></td>
+<td style="text-align:right">1300.4</td>
+<td style="text-align:right">2615.4</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.011×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-subset/cff-inter/pdfc-font</code></td>
+<td><code>font-subset/cff-inter/hb-subset</code></td>
+<td style="text-align:right">111.03</td>
+<td style="text-align:right">1264.3</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">11.39×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-subset/truetype-dejavu/pdfc-font</code></td>
+<td><code>font-subset/truetype-dejavu/hb-subset</code></td>
+<td style="text-align:right">27.736</td>
+<td style="text-align:right">426.65</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">15.38×</td>
+</tr>
+<tr>
+<td>http</td>
+<td><code>http-concurrent/pdfc-http/64-connections</code></td>
+<td><code>http-concurrent/hyper/64-connections</code></td>
+<td style="text-align:right">3117</td>
+<td style="text-align:right">5303</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.701×</td>
+</tr>
+<tr>
+<td>http</td>
+<td><code>http-keepalive/pdfc-http/small-response</code></td>
+<td><code>http-keepalive/hyper/small-response</code></td>
+<td style="text-align:right">26.1</td>
+<td style="text-align:right">51.48</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.972×</td>
+</tr>
+<tr>
+<td>http</td>
+<td><code>http-parse/pdfc-http/browser-get-13-headers</code></td>
+<td><code>http-parse/hyper/browser-get-13-headers</code></td>
+<td style="text-align:right">0.2713</td>
+<td style="text-align:right">0.8017</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">2.955×</td>
+</tr>
+<tr>
+<td>http</td>
+<td><code>http-static/pdfc-http/1mb-file</code></td>
+<td><code>http-static/hyper/1mb-file</code></td>
+<td style="text-align:right">164</td>
+<td style="text-align:right">255.4</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.557×</td>
+</tr>
+<tr>
+<td>jpeg</td>
+<td><code>jpeg-encode-letter-200dpi/pdfc-jpeg/85</code></td>
+<td><code>jpeg-encode-letter-200dpi/libjpeg-turbo/85</code></td>
+<td style="text-align:right">17043</td>
+<td style="text-align:right">26276</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.542×</td>
+</tr>
+<tr>
+<td>jpeg</td>
+<td><code>jpeg-encode-letter-200dpi/pdfc-jpeg/97</code></td>
+<td><code>jpeg-encode-letter-200dpi/libjpeg-turbo/97</code></td>
+<td style="text-align:right">33954</td>
+<td style="text-align:right">63090</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.858×</td>
+</tr>
+<tr>
+<td>jpeg_decode</td>
+<td><code>jpeg-decode-baseline-420/pdfc-jpeg</code></td>
+<td><code>jpeg-decode-baseline-420/libjpeg-turbo</code></td>
+<td style="text-align:right">9061.2</td>
+<td style="text-align:right">15136</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.67×</td>
+</tr>
+<tr>
+<td>jpeg_decode</td>
+<td><code>jpeg-decode-baseline-444/pdfc-jpeg</code></td>
+<td><code>jpeg-decode-baseline-444/libjpeg-turbo</code></td>
+<td style="text-align:right">12430</td>
+<td style="text-align:right">19722</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.587×</td>
+</tr>
+<tr>
+<td>jpeg_decode</td>
+<td><code>jpeg-decode-cmyk/pdfc-jpeg</code></td>
+<td><code>jpeg-decode-cmyk/libjpeg-turbo</code></td>
+<td style="text-align:right">17783</td>
+<td style="text-align:right">28840</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.622×</td>
+</tr>
+<tr>
+<td>jpeg_decode</td>
+<td><code>jpeg-decode-restart-420/pdfc-jpeg</code></td>
+<td><code>jpeg-decode-restart-420/libjpeg-turbo</code></td>
+<td style="text-align:right">9242.4</td>
+<td style="text-align:right">15386</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.665×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>load/image-6MiB/pdfc-core</code></td>
+<td><code>load/image-6MiB/qpdf</code></td>
+<td style="text-align:right">3.3229</td>
+<td style="text-align:right">113.7</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">34.22×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>load/text-40p-objstm/pdfc-core</code></td>
+<td><code>load/text-40p-objstm/qpdf</code></td>
+<td style="text-align:right">33.318</td>
+<td style="text-align:right">66.047</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.982×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>merge-2x/image-6MiB/pdfc-ops</code></td>
+<td><code>merge-2x/image-6MiB/qpdf</code></td>
+<td style="text-align:right">231.69</td>
+<td style="text-align:right">328890</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1420×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>merge-2x/text-400p/pdfc-ops</code></td>
+<td><code>merge-2x/text-400p/qpdf</code></td>
+<td style="text-align:right">2352.7</td>
+<td style="text-align:right">6494</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.76×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>merge-2x/text-40p-objstm/pdfc-ops</code></td>
+<td><code>merge-2x/text-40p-objstm/qpdf</code></td>
+<td style="text-align:right">214.22</td>
+<td style="text-align:right">597.05</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.787×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>merge-2x/text-40p/pdfc-ops</code></td>
+<td><code>merge-2x/text-40p/qpdf</code></td>
+<td style="text-align:right">198.74</td>
+<td style="text-align:right">617.3</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.106×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>rotate-90/image-6MiB/pdfc-ops</code></td>
+<td><code>rotate-90/image-6MiB/qpdf</code></td>
+<td style="text-align:right">119.49</td>
+<td style="text-align:right">162510</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1360×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>rotate-90/text-400p/pdfc-ops</code></td>
+<td><code>rotate-90/text-400p/qpdf</code></td>
+<td style="text-align:right">712.52</td>
+<td style="text-align:right">2376.4</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.335×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>rotate-90/text-40p-objstm/pdfc-ops</code></td>
+<td><code>rotate-90/text-40p-objstm/qpdf</code></td>
+<td style="text-align:right">73.073</td>
+<td style="text-align:right">273.35</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.741×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>rotate-90/text-40p/pdfc-ops</code></td>
+<td><code>rotate-90/text-40p/qpdf</code></td>
+<td style="text-align:right">64.574</td>
+<td style="text-align:right">236.63</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.664×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>size-analysis/image-6MiB/pdfc-ops</code></td>
+<td><code>size-analysis/image-6MiB/qpdf</code></td>
+<td style="text-align:right">3.5377</td>
+<td style="text-align:right">122.56</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">34.64×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>size-analysis/text-400p/pdfc-ops</code></td>
+<td><code>size-analysis/text-400p/qpdf</code></td>
+<td style="text-align:right">383</td>
+<td style="text-align:right">1990.5</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">5.197×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>size-analysis/text-40p-objstm/pdfc-ops</code></td>
+<td><code>size-analysis/text-40p-objstm/qpdf</code></td>
+<td style="text-align:right">37.107</td>
+<td style="text-align:right">184.95</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">4.984×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>size-analysis/text-40p/pdfc-ops</code></td>
+<td><code>size-analysis/text-40p/qpdf</code></td>
+<td style="text-align:right">30.023</td>
+<td style="text-align:right">197.38</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">6.574×</td>
+</tr>
+<tr>
+<td>png</td>
+<td><code>apng-encode/rgba8-8x512/default/pdfc-png</code></td>
+<td><code>apng-encode/rgba8-8x512/default/png</code></td>
+<td style="text-align:right">10550</td>
+<td style="text-align:right">117730</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">11.16×</td>
+</tr>
+<tr>
+<td>png</td>
+<td><code>apng-encode/rgba8-8x512/fast/pdfc-png</code></td>
+<td><code>apng-encode/rgba8-8x512/fast/png</code></td>
+<td style="text-align:right">6410</td>
+<td style="text-align:right">12310</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.92×</td>
+</tr>
+<tr>
+<td>png</td>
+<td><code>png-decode/gray16-photo/pdfc-png</code></td>
+<td><code>png-decode/gray16-photo/png</code></td>
+<td style="text-align:right">11330</td>
+<td style="text-align:right">22170</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.957×</td>
+</tr>
+<tr>
+<td>png</td>
+<td><code>png-decode/palette8-screenshot/pdfc-png</code></td>
+<td><code>png-decode/palette8-screenshot/png</code></td>
+<td style="text-align:right">1820</td>
+<td style="text-align:right">4160</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.286×</td>
+</tr>
+<tr>
+<td>png</td>
+<td><code>png-decode/rgb8-photo-interlaced/pdfc-png</code></td>
+<td><code>png-decode/rgb8-photo-interlaced/png</code></td>
+<td style="text-align:right">17750</td>
+<td style="text-align:right">39810</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.243×</td>
+</tr>
+<tr>
+<td>png</td>
+<td><code>png-decode/rgb8-photo/pdfc-png</code></td>
+<td><code>png-decode/rgb8-photo/png</code></td>
+<td style="text-align:right">16210</td>
+<td style="text-align:right">26950</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.663×</td>
+</tr>
+<tr>
+<td>png</td>
+<td><code>png-decode/rgb8-screenshot/pdfc-png</code></td>
+<td><code>png-decode/rgb8-screenshot/png</code></td>
+<td style="text-align:right">2020</td>
+<td style="text-align:right">3810</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.886×</td>
+</tr>
+<tr>
+<td>png</td>
+<td><code>png-decode/rgba8-photo/pdfc-png</code></td>
+<td><code>png-decode/rgba8-photo/png</code></td>
+<td style="text-align:right">20310</td>
+<td style="text-align:right">37990</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.871×</td>
+</tr>
+<tr>
+<td>png</td>
+<td><code>png-decode/rgba8-screenshot/pdfc-png</code></td>
+<td><code>png-decode/rgba8-screenshot/png</code></td>
+<td style="text-align:right">2370</td>
+<td style="text-align:right">4750</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.004×</td>
+</tr>
+<tr>
+<td>png</td>
+<td><code>png-encode/rgb8-photo/default/pdfc-png</code></td>
+<td><code>png-encode/rgb8-photo/default/png</code></td>
+<td style="text-align:right">14730</td>
+<td style="text-align:right">178890</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">12.14×</td>
+</tr>
+<tr>
+<td>png</td>
+<td><code>png-encode/rgb8-photo/fast/pdfc-png</code></td>
+<td><code>png-encode/rgb8-photo/fast/png</code></td>
+<td style="text-align:right">9160</td>
+<td style="text-align:right">22360</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.441×</td>
+</tr>
+<tr>
+<td>png</td>
+<td><code>png-encode/rgb8-screenshot/default/pdfc-png</code></td>
+<td><code>png-encode/rgb8-screenshot/default/png</code></td>
+<td style="text-align:right">23070</td>
+<td style="text-align:right">41590</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.803×</td>
+</tr>
+<tr>
+<td>png</td>
+<td><code>png-encode/rgb8-screenshot/fast/pdfc-png</code></td>
+<td><code>png-encode/rgb8-screenshot/fast/png</code></td>
+<td style="text-align:right">5510</td>
+<td style="text-align:right">10700</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.942×</td>
+</tr>
+<tr>
+<td>pptx</td>
+<td><code>pptx-media/pdfc-pptx</code></td>
+<td><code>pptx-media/pptxgenjs</code> †</td>
+<td style="text-align:right">1091.2</td>
+<td style="text-align:right">276280</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">253.2×</td>
+</tr>
+<tr>
+<td>pptx</td>
+<td><code>pptx-table/pdfc-pptx</code></td>
+<td><code>pptx-table/pptxgenjs</code> †</td>
+<td style="text-align:right">10666</td>
+<td style="text-align:right">361280</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">33.87×</td>
+</tr>
+<tr>
+<td>pptx</td>
+<td><code>pptx-text/pdfc-pptx</code></td>
+<td><code>pptx-text/pptxgenjs</code> †</td>
+<td style="text-align:right">2590.8</td>
+<td style="text-align:right">41318</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">15.95×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>linear-gradient-1000/pdfc-raster</code></td>
+<td><code>linear-gradient-1000/skia</code></td>
+<td style="text-align:right">1260.1</td>
+<td style="text-align:right">2900</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.301×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>stroke-round-dashed/pdfc-raster</code></td>
+<td><code>stroke-round-dashed/skia</code></td>
+<td style="text-align:right">167.55</td>
+<td style="text-align:right">2178.6</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">13×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>extract/45-lines/pdfc-text</code></td>
+<td><code>extract/45-lines/pdfium</code></td>
+<td style="text-align:right">14.793</td>
+<td style="text-align:right">477.01</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">32.25×</td>
+</tr>
+<tr>
+<td>sanitize</td>
+<td><code>sanitize-article-100k/pdfc-sanitize</code></td>
+<td><code>sanitize-article-100k/ammonia</code></td>
+<td style="text-align:right">687.9</td>
+<td style="text-align:right">1666.1</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.422×</td>
+</tr>
+<tr>
+<td>sanitize</td>
+<td><code>sanitize-article-1m/pdfc-sanitize</code></td>
+<td><code>sanitize-article-1m/ammonia</code></td>
+<td style="text-align:right">7262.5</td>
+<td style="text-align:right">17118</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.357×</td>
+</tr>
+<tr>
+<td>sanitize</td>
+<td><code>sanitize-hostile-200k/pdfc-sanitize</code></td>
+<td><code>sanitize-hostile-200k/ammonia</code></td>
+<td style="text-align:right">2085.7</td>
+<td style="text-align:right">5217.6</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.502×</td>
+</tr>
+<tr>
+<td>webp</td>
+<td><code>webp-anim-encode-lossless/8x512/pdfc-webp</code></td>
+<td><code>webp-anim-encode-lossless/8x512/webp</code></td>
+<td style="text-align:right">294360</td>
+<td style="text-align:right">823130</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.796×</td>
+</tr>
+<tr>
+<td>webp</td>
+<td><code>webp-anim-encode-lossy-q75/8x512/pdfc-webp</code></td>
+<td><code>webp-anim-encode-lossy-q75/8x512/webp</code></td>
+<td style="text-align:right">83812</td>
+<td style="text-align:right">139060</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.659×</td>
+</tr>
+<tr>
+<td>webp</td>
+<td><code>webp-encode-lossless/photo/pdfc-webp</code></td>
+<td><code>webp-encode-lossless/photo/webp</code></td>
+<td style="text-align:right">394560</td>
+<td style="text-align:right">594390</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.506×</td>
+</tr>
+<tr>
+<td>webp</td>
+<td><code>webp-encode-lossless/screen/pdfc-webp</code></td>
+<td><code>webp-encode-lossless/screen/webp</code></td>
+<td style="text-align:right">284170</td>
+<td style="text-align:right">604310</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">2.127×</td>
+</tr>
+<tr>
+<td>webp</td>
+<td><code>webp-encode-lossy-q75/photo/pdfc-webp</code></td>
+<td><code>webp-encode-lossy-q75/photo/webp</code></td>
+<td style="text-align:right">71233</td>
+<td style="text-align:right">120620</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.693×</td>
+</tr>
+<tr>
+<td>zip</td>
+<td><code>zip-read-all/pdfc-zip</code></td>
+<td><code>zip-read-all/zip</code></td>
+<td style="text-align:right">2075.7</td>
+<td style="text-align:right">4045.8</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.949×</td>
+</tr>
+<tr>
+<td>zip</td>
+<td><code>zip-write-level6/pdfc-zip</code></td>
+<td><code>zip-write-level6/zip</code></td>
+<td style="text-align:right">58464</td>
+<td style="text-align:right">93804</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.604×</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="rust-context">Rust context</h2>
+<p>The previous Rust references and the other PDF engines, measured on the same run. These don't count toward the target.</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Group</th>
+<th>pdf-common</th>
+<th>Reference</th>
+<th style="text-align:right">pdf-common µs</th>
+<th style="text-align:right">Reference µs</th>
+<th style="text-align:right">Runs</th>
+<th style="text-align:right">Speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>creation</td>
+<td><code>build/text-20p/pdfc-build</code></td>
+<td><code>build/text-20p/lopdf</code></td>
+<td style="text-align:right">345.94</td>
+<td style="text-align:right">549.04</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.587×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>aes256-cbc-decrypt-1MB/pdfc-crypto</code></td>
+<td><code>aes256-cbc-decrypt-1MB/aes+cbc</code></td>
+<td style="text-align:right">101.04</td>
+<td style="text-align:right">177.15</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.753×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>hash-4MB/md5/pdfc-crypto</code></td>
+<td><code>hash-4MB/md5/md-5</code></td>
+<td style="text-align:right">6212.1</td>
+<td style="text-align:right">6168.6</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.993×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>hash-4MB/sha256/pdfc-crypto</code></td>
+<td><code>hash-4MB/sha256/sha2</code></td>
+<td style="text-align:right">1813.7</td>
+<td style="text-align:right">1780.5</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.9817×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>hash-4MB/sha512/pdfc-crypto</code></td>
+<td><code>hash-4MB/sha512/sha2</code></td>
+<td style="text-align:right">2756.7</td>
+<td style="text-align:right">2760.8</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.001×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>delete-every-other/text-400p/pdfc-ops</code></td>
+<td><code>delete-every-other/text-400p/lopdf</code></td>
+<td style="text-align:right">725.12</td>
+<td style="text-align:right">916.62</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.264×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>encrypt-aes256/text-400p/pdfc-ops</code></td>
+<td><code>encrypt-aes256/text-400p/lopdf</code></td>
+<td style="text-align:right">1529.2</td>
+<td style="text-align:right">2990.7</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.956×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>extract-100/text-400p/pdfc-ops</code></td>
+<td><code>extract-100/text-400p/lopdf</code></td>
+<td style="text-align:right">626.04</td>
+<td style="text-align:right">1005.8</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.607×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>n-up-4/text-400p/pdfc-ops</code></td>
+<td><code>n-up-4/text-400p/lopdf</code></td>
+<td style="text-align:right">1410.8</td>
+<td style="text-align:right">2404.4</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.704×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>split-singles/text-400p/pdfc-ops</code></td>
+<td><code>split-singles/text-400p/lopdf</code></td>
+<td style="text-align:right">5096.4</td>
+<td style="text-align:right">140300</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">27.53×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>stamp-text/text-400p/pdfc-ops</code></td>
+<td><code>stamp-text/text-400p/lopdf</code></td>
+<td style="text-align:right">1181.1</td>
+<td style="text-align:right">1680.3</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.423×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>ccitt/g3-2701x210/pdfc-ccitt</code></td>
+<td><code>ccitt/g3-2701x210/hayro-ccitt</code></td>
+<td style="text-align:right">8.3069</td>
+<td style="text-align:right">8.2832</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">0.9971×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>ccitt/g4-2701x210/pdfc-ccitt</code></td>
+<td><code>ccitt/g4-2701x210/hayro-ccitt</code></td>
+<td style="text-align:right">5.787</td>
+<td style="text-align:right">5.1662</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">0.8927×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-cmyk/lut16/pdfc-color</code></td>
+<td><code>icc-cmyk/lut16/moxcms</code></td>
+<td style="text-align:right">20.101</td>
+<td style="text-align:right">15.346</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.7634×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-cmyk/lut8/pdfc-color</code></td>
+<td><code>icc-cmyk/lut8/moxcms</code></td>
+<td style="text-align:right">20.053</td>
+<td style="text-align:right">15.401</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.768×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-cmyk/mab/pdfc-color</code></td>
+<td><code>icc-cmyk/mab/moxcms</code></td>
+<td style="text-align:right">16.255</td>
+<td style="text-align:right">15.302</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.9414×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-lut/rgb-lut16/pdfc-color</code></td>
+<td><code>icc-lut/rgb-lut16/moxcms</code></td>
+<td style="text-align:right">19.48</td>
+<td style="text-align:right">12.029</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.6175×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-lut/rgb-mab/pdfc-color</code></td>
+<td><code>icc-lut/rgb-mab/moxcms</code></td>
+<td style="text-align:right">19.452</td>
+<td style="text-align:right">12.052</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.6196×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-rgb/v2/pdfc-color</code></td>
+<td><code>icc-rgb/v2/moxcms</code></td>
+<td style="text-align:right">15.555</td>
+<td style="text-align:right">5.4485</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.3503×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-rgb/v4/pdfc-color</code></td>
+<td><code>icc-rgb/v4/moxcms</code></td>
+<td style="text-align:right">8.2975</td>
+<td style="text-align:right">8.3828</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.01×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>lab/d50/pdfc-color</code></td>
+<td><code>lab/d50/moxcms</code></td>
+<td style="text-align:right">9.2954</td>
+<td style="text-align:right">12.699</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.366×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/arabic/pdfc-shape</code></td>
+<td><code>shape/arabic/harfrust</code></td>
+<td style="text-align:right">1.4026</td>
+<td style="text-align:right">3.5493</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.531×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/bengali/pdfc-shape</code></td>
+<td><code>shape/bengali/harfrust</code></td>
+<td style="text-align:right">6.5785</td>
+<td style="text-align:right">8.3109</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.263×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/bidi/pdfc-shape</code></td>
+<td><code>shape/bidi/harfrust</code></td>
+<td style="text-align:right">3.0074</td>
+<td style="text-align:right">8.1566</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.712×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/devanagari/pdfc-shape</code></td>
+<td><code>shape/devanagari/harfrust</code></td>
+<td style="text-align:right">6.2268</td>
+<td style="text-align:right">7.8243</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.257×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/gujarati/pdfc-shape</code></td>
+<td><code>shape/gujarati/harfrust</code></td>
+<td style="text-align:right">2.6284</td>
+<td style="text-align:right">5.4943</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.09×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/gurmukhi/pdfc-shape</code></td>
+<td><code>shape/gurmukhi/harfrust</code></td>
+<td style="text-align:right">1.1585</td>
+<td style="text-align:right">2.0541</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.773×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/latin/pdfc-shape</code></td>
+<td><code>shape/latin/harfrust</code></td>
+<td style="text-align:right">2.127</td>
+<td style="text-align:right">2.2929</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.078×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/marks-arabic/pdfc-shape</code></td>
+<td><code>shape/marks-arabic/harfrust</code></td>
+<td style="text-align:right">3.5359</td>
+<td style="text-align:right">5.1381</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.453×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/marks-latin/pdfc-shape</code></td>
+<td><code>shape/marks-latin/harfrust</code></td>
+<td style="text-align:right">2.4704</td>
+<td style="text-align:right">3.334</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.35×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>adler32/4MB/pdfc-flate</code></td>
+<td><code>adler32/4MB/adler2</code></td>
+<td style="text-align:right">80.786</td>
+<td style="text-align:right">649.96</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">8.045×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>crc32/4MB/pdfc-flate</code></td>
+<td><code>crc32/4MB/crc32fast</code></td>
+<td style="text-align:right">53.891</td>
+<td style="text-align:right">53.159</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">0.9864×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/content-stream-2MB/pdfc-flate/1</code></td>
+<td><code>zlib-compress/content-stream-2MB/flate2/1</code></td>
+<td style="text-align:right">1790.1</td>
+<td style="text-align:right">3281.7</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.833×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/content-stream-2MB/pdfc-flate/6</code></td>
+<td><code>zlib-compress/content-stream-2MB/flate2/6</code></td>
+<td style="text-align:right">12561</td>
+<td style="text-align:right">12122</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">0.9651×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/content-stream-2MB/pdfc-flate/9</code></td>
+<td><code>zlib-compress/content-stream-2MB/flate2/9</code></td>
+<td style="text-align:right">21950</td>
+<td style="text-align:right">24893</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.134×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/random-4MB/pdfc-flate/1</code></td>
+<td><code>zlib-compress/random-4MB/flate2/1</code></td>
+<td style="text-align:right">4147.4</td>
+<td style="text-align:right">33404</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">8.054×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/random-4MB/pdfc-flate/6</code></td>
+<td><code>zlib-compress/random-4MB/flate2/6</code></td>
+<td style="text-align:right">4644.6</td>
+<td style="text-align:right">57315</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">12.34×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/random-4MB/pdfc-flate/9</code></td>
+<td><code>zlib-compress/random-4MB/flate2/9</code></td>
+<td style="text-align:right">4754.6</td>
+<td style="text-align:right">64648</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">13.6×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/text-4MB/pdfc-flate/1</code></td>
+<td><code>zlib-compress/text-4MB/flate2/1</code></td>
+<td style="text-align:right">6653</td>
+<td style="text-align:right">9165.2</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.378×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/text-4MB/pdfc-flate/6</code></td>
+<td><code>zlib-compress/text-4MB/flate2/6</code></td>
+<td style="text-align:right">59322</td>
+<td style="text-align:right">81068</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.367×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-compress/text-4MB/pdfc-flate/9</code></td>
+<td><code>zlib-compress/text-4MB/flate2/9</code></td>
+<td style="text-align:right">120560</td>
+<td style="text-align:right">124590</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.033×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-decompress/content-stream-2MB/pdfc-flate</code></td>
+<td><code>zlib-decompress/content-stream-2MB/flate2</code></td>
+<td style="text-align:right">650.86</td>
+<td style="text-align:right">965.71</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.484×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-decompress/random-4MB/pdfc-flate</code></td>
+<td><code>zlib-decompress/random-4MB/flate2</code></td>
+<td style="text-align:right">200.39</td>
+<td style="text-align:right">388.86</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.941×</td>
+</tr>
+<tr>
+<td>flate</td>
+<td><code>zlib-decompress/text-4MB/pdfc-flate</code></td>
+<td><code>zlib-decompress/text-4MB/flate2</code></td>
+<td style="text-align:right">1730.1</td>
+<td style="text-align:right">2800.6</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.619×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-layout/cff-inter/pdfc-font</code></td>
+<td><code>font-layout/cff-inter/harfrust</code></td>
+<td style="text-align:right">21673</td>
+<td style="text-align:right">8776.3</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.4049×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-layout/truetype-dejavu/pdfc-font</code></td>
+<td><code>font-layout/truetype-dejavu/harfrust</code></td>
+<td style="text-align:right">4979.7</td>
+<td style="text-align:right">3510.4</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.7049×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-outlines/cff-inter/pdfc-font</code></td>
+<td><code>font-outlines/cff-inter/skrifa</code></td>
+<td style="text-align:right">678.52</td>
+<td style="text-align:right">1310.1</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.931×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-outlines/truetype-dejavu/pdfc-font</code></td>
+<td><code>font-outlines/truetype-dejavu/skrifa</code></td>
+<td style="text-align:right">1300.4</td>
+<td style="text-align:right">2633</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.025×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-parse-cmap/cff-inter/pdfc-font</code></td>
+<td><code>font-parse-cmap/cff-inter/skrifa</code></td>
+<td style="text-align:right">1175.3</td>
+<td style="text-align:right">1413.3</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.203×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-parse-cmap/truetype-dejavu/pdfc-font</code></td>
+<td><code>font-parse-cmap/truetype-dejavu/skrifa</code></td>
+<td style="text-align:right">954.17</td>
+<td style="text-align:right">933.99</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.9789×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-subset/cff-inter/pdfc-font</code></td>
+<td><code>font-subset/cff-inter/subsetter</code></td>
+<td style="text-align:right">111.03</td>
+<td style="text-align:right">282.59</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.545×</td>
+</tr>
+<tr>
+<td>font</td>
+<td><code>font-subset/truetype-dejavu/pdfc-font</code></td>
+<td><code>font-subset/truetype-dejavu/subsetter</code></td>
+<td style="text-align:right">27.736</td>
+<td style="text-align:right">113.06</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">4.076×</td>
+</tr>
+<tr>
+<td>jpeg</td>
+<td><code>jpeg-encode-letter-200dpi/pdfc-jpeg/65</code></td>
+<td><code>jpeg-encode-letter-200dpi/jpeg-encoder/65</code></td>
+<td style="text-align:right">14250</td>
+<td style="text-align:right">29301</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">2.056×</td>
+</tr>
+<tr>
+<td>jpeg</td>
+<td><code>jpeg-encode-letter-200dpi/pdfc-jpeg/85</code></td>
+<td><code>jpeg-encode-letter-200dpi/jpeg-encoder/85</code></td>
+<td style="text-align:right">17043</td>
+<td style="text-align:right">38943</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">2.285×</td>
+</tr>
+<tr>
+<td>jpeg</td>
+<td><code>jpeg-encode-letter-200dpi/pdfc-jpeg/97</code></td>
+<td><code>jpeg-encode-letter-200dpi/jpeg-encoder/97</code></td>
+<td style="text-align:right">33954</td>
+<td style="text-align:right">91533</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">2.696×</td>
+</tr>
+<tr>
+<td>jpeg</td>
+<td><code>jpeg-encode-progressive-letter-200dpi/pdfc-jpeg/65</code></td>
+<td><code>jpeg-encode-progressive-letter-200dpi/jpeg-encoder/65</code></td>
+<td style="text-align:right">59213</td>
+<td style="text-align:right">33145</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.5598×</td>
+</tr>
+<tr>
+<td>jpeg</td>
+<td><code>jpeg-encode-progressive-letter-200dpi/pdfc-jpeg/85</code></td>
+<td><code>jpeg-encode-progressive-letter-200dpi/jpeg-encoder/85</code></td>
+<td style="text-align:right">69857</td>
+<td style="text-align:right">42335</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.606×</td>
+</tr>
+<tr>
+<td>jpeg_decode</td>
+<td><code>jpeg-decode-baseline-420/pdfc-jpeg</code></td>
+<td><code>jpeg-decode-baseline-420/zune-jpeg</code></td>
+<td style="text-align:right">9061.2</td>
+<td style="text-align:right">20602</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">2.274×</td>
+</tr>
+<tr>
+<td>jpeg_decode</td>
+<td><code>jpeg-decode-baseline-444/pdfc-jpeg</code></td>
+<td><code>jpeg-decode-baseline-444/zune-jpeg</code></td>
+<td style="text-align:right">12430</td>
+<td style="text-align:right">27797</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">2.236×</td>
+</tr>
+<tr>
+<td>jpeg_decode</td>
+<td><code>jpeg-decode-cmyk/pdfc-jpeg</code></td>
+<td><code>jpeg-decode-cmyk/zune-jpeg</code></td>
+<td style="text-align:right">17783</td>
+<td style="text-align:right">36680</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">2.063×</td>
+</tr>
+<tr>
+<td>jpeg_decode</td>
+<td><code>jpeg-decode-gray/pdfc-jpeg</code></td>
+<td><code>jpeg-decode-gray/zune-jpeg</code></td>
+<td style="text-align:right">6791.2</td>
+<td style="text-align:right">12980</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.911×</td>
+</tr>
+<tr>
+<td>jpeg_decode</td>
+<td><code>jpeg-decode-progressive-420/pdfc-jpeg</code></td>
+<td><code>jpeg-decode-progressive-420/zune-jpeg</code></td>
+<td style="text-align:right">14741</td>
+<td style="text-align:right">24862</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.687×</td>
+</tr>
+<tr>
+<td>jpeg_decode</td>
+<td><code>jpeg-decode-restart-420/pdfc-jpeg</code></td>
+<td><code>jpeg-decode-restart-420/zune-jpeg</code></td>
+<td style="text-align:right">9242.4</td>
+<td style="text-align:right">20205</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">2.186×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>load/image-6MiB/pdfc-core</code></td>
+<td><code>load/image-6MiB/lopdf</code></td>
+<td style="text-align:right">3.3229</td>
+<td style="text-align:right">119.82</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">36.06×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>load/text-400p/pdfc-core</code></td>
+<td><code>load/text-400p/lopdf</code></td>
+<td style="text-align:right">323.68</td>
+<td style="text-align:right">485.02</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.498×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>load/text-40p-objstm/pdfc-core</code></td>
+<td><code>load/text-40p-objstm/lopdf</code></td>
+<td style="text-align:right">33.318</td>
+<td style="text-align:right">56.786</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.704×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>load/text-40p/pdfc-core</code></td>
+<td><code>load/text-40p/lopdf</code></td>
+<td style="text-align:right">26.453</td>
+<td style="text-align:right">53.19</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.011×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>merge-2x/image-6MiB/pdfc-ops</code></td>
+<td><code>merge-2x/image-6MiB/lopdf</code></td>
+<td style="text-align:right">231.69</td>
+<td style="text-align:right">1564.6</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">6.753×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>merge-2x/text-400p/pdfc-ops</code></td>
+<td><code>merge-2x/text-400p/lopdf</code></td>
+<td style="text-align:right">2352.7</td>
+<td style="text-align:right">4077</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.733×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>merge-2x/text-40p-objstm/pdfc-ops</code></td>
+<td><code>merge-2x/text-40p-objstm/lopdf</code></td>
+<td style="text-align:right">214.22</td>
+<td style="text-align:right">372.51</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.739×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>merge-2x/text-40p/pdfc-ops</code></td>
+<td><code>merge-2x/text-40p/lopdf</code></td>
+<td style="text-align:right">198.74</td>
+<td style="text-align:right">369.57</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.86×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>rotate-90/image-6MiB/pdfc-ops</code></td>
+<td><code>rotate-90/image-6MiB/lopdf</code></td>
+<td style="text-align:right">119.49</td>
+<td style="text-align:right">650.29</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">5.442×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>rotate-90/text-400p/pdfc-ops</code></td>
+<td><code>rotate-90/text-400p/lopdf</code></td>
+<td style="text-align:right">712.52</td>
+<td style="text-align:right">1200.5</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.685×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>rotate-90/text-40p-objstm/pdfc-ops</code></td>
+<td><code>rotate-90/text-40p-objstm/lopdf</code></td>
+<td style="text-align:right">73.073</td>
+<td style="text-align:right">127.3</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.742×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>rotate-90/text-40p/pdfc-ops</code></td>
+<td><code>rotate-90/text-40p/lopdf</code></td>
+<td style="text-align:right">64.574</td>
+<td style="text-align:right">124.64</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.93×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>size-analysis/image-6MiB/pdfc-ops</code></td>
+<td><code>size-analysis/image-6MiB/lopdf</code></td>
+<td style="text-align:right">3.5377</td>
+<td style="text-align:right">117.52</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">33.22×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>size-analysis/text-400p/pdfc-ops</code></td>
+<td><code>size-analysis/text-400p/lopdf</code></td>
+<td style="text-align:right">383</td>
+<td style="text-align:right">678.39</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.771×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>size-analysis/text-40p-objstm/pdfc-ops</code></td>
+<td><code>size-analysis/text-40p-objstm/lopdf</code></td>
+<td style="text-align:right">37.107</td>
+<td style="text-align:right">71.371</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.923×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>size-analysis/text-40p/pdfc-ops</code></td>
+<td><code>size-analysis/text-40p/lopdf</code></td>
+<td style="text-align:right">30.023</td>
+<td style="text-align:right">67.871</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.261×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>blend-luminosity-2000/pdfc-raster</code></td>
+<td><code>blend-luminosity-2000/tiny-skia</code></td>
+<td style="text-align:right">14394</td>
+<td style="text-align:right">43378</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.014×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>blend-multiply-2000/pdfc-raster</code></td>
+<td><code>blend-multiply-2000/tiny-skia</code></td>
+<td style="text-align:right">5649.4</td>
+<td style="text-align:right">29333</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">5.192×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>blend-normal-2000/pdfc-raster</code></td>
+<td><code>blend-normal-2000/tiny-skia</code></td>
+<td style="text-align:right">9546.5</td>
+<td style="text-align:right">24193</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.534×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>blend-overlay-2000/pdfc-raster</code></td>
+<td><code>blend-overlay-2000/tiny-skia</code></td>
+<td style="text-align:right">6627.9</td>
+<td style="text-align:right">34427</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">5.194×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>blend-softlight-2000/pdfc-raster</code></td>
+<td><code>blend-softlight-2000/tiny-skia</code></td>
+<td style="text-align:right">16088</td>
+<td style="text-align:right">37624</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.339×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>clip-then-fill/pdfc-raster</code></td>
+<td><code>clip-then-fill/tiny-skia</code></td>
+<td style="text-align:right">2353.2</td>
+<td style="text-align:right">2512.5</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.068×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>fill-glyphs-evenodd/pdfc-raster</code></td>
+<td><code>fill-glyphs-evenodd/tiny-skia</code></td>
+<td style="text-align:right">8359.8</td>
+<td style="text-align:right">9817.4</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.174×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>fill-glyphs-nonzero/pdfc-raster</code></td>
+<td><code>fill-glyphs-nonzero/tiny-skia</code></td>
+<td style="text-align:right">18170</td>
+<td style="text-align:right">7637.9</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.4204×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>image-rotated-bilinear-1000/pdfc-raster</code></td>
+<td><code>image-rotated-bilinear-1000/tiny-skia</code></td>
+<td style="text-align:right">3501.6</td>
+<td style="text-align:right">13614</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.888×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>linear-gradient-1000/pdfc-raster</code></td>
+<td><code>linear-gradient-1000/tiny-skia</code></td>
+<td style="text-align:right">1260.1</td>
+<td style="text-align:right">5213</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">4.137×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>many-small-rects/pdfc-raster</code></td>
+<td><code>many-small-rects/tiny-skia</code></td>
+<td style="text-align:right">2211.8</td>
+<td style="text-align:right">15305</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">6.92×</td>
+</tr>
+<tr>
+<td>raster</td>
+<td><code>stroke-round-dashed/pdfc-raster</code></td>
+<td><code>stroke-round-dashed/tiny-skia</code></td>
+<td style="text-align:right">167.55</td>
+<td style="text-align:right">3225.2</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">19.25×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>extract/45-lines/PDFium/pdfc-text</code></td>
+<td><code>extract/45-lines/PDFium/PDFium</code> †</td>
+<td style="text-align:right">14.783</td>
+<td style="text-align:right">490.37</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">33.17×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>extract/45-lines/PyMuPDF/pdfc-text</code></td>
+<td><code>extract/45-lines/PyMuPDF/PyMuPDF</code> †</td>
+<td style="text-align:right">14.775</td>
+<td style="text-align:right">2431</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">164.5×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>extract/45-lines/pdf.js/pdfc-text</code></td>
+<td><code>extract/45-lines/pdf.js/pdf.js</code> †</td>
+<td style="text-align:right">14.897</td>
+<td style="text-align:right">704.15</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">47.27×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>extract/45-lines/pdfc-text</code></td>
+<td><code>extract/45-lines/lopdf</code></td>
+<td style="text-align:right">14.793</td>
+<td style="text-align:right">20.211</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.366×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>render/Courier/PyMuPDF/pdfc-render</code></td>
+<td><code>render/Courier/PyMuPDF/PyMuPDF</code> †</td>
+<td style="text-align:right">2939</td>
+<td style="text-align:right">595.39</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.2026×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>render/Courier/pdf.js/pdfc-render</code></td>
+<td><code>render/Courier/pdf.js/pdf.js</code> †</td>
+<td style="text-align:right">2937.5</td>
+<td style="text-align:right">9337.4</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.179×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>render/Helvetica/PyMuPDF/pdfc-render</code></td>
+<td><code>render/Helvetica/PyMuPDF/PyMuPDF</code> †</td>
+<td style="text-align:right">2193.8</td>
+<td style="text-align:right">601.31</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.2741×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>render/Helvetica/pdf.js/pdfc-render</code></td>
+<td><code>render/Helvetica/pdf.js/pdf.js</code> †</td>
+<td style="text-align:right">2197.4</td>
+<td style="text-align:right">8063.6</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.67×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>render/Times-Roman/PyMuPDF/pdfc-render</code></td>
+<td><code>render/Times-Roman/PyMuPDF/PyMuPDF</code> †</td>
+<td style="text-align:right">3050.9</td>
+<td style="text-align:right">600.9</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.197×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>render/Times-Roman/pdf.js/pdfc-render</code></td>
+<td><code>render/Times-Roman/pdf.js/pdf.js</code> †</td>
+<td style="text-align:right">3045.3</td>
+<td style="text-align:right">9138.8</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.001×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>render/grid-900/PDFium/pdfc-render</code></td>
+<td><code>render/grid-900/PDFium/PDFium</code> †</td>
+<td style="text-align:right">395.78</td>
+<td style="text-align:right">220.2</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.5564×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>render/grid-900/PyMuPDF/pdfc-render</code></td>
+<td><code>render/grid-900/PyMuPDF/PyMuPDF</code> †</td>
+<td style="text-align:right">396.07</td>
+<td style="text-align:right">926.98</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.34×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>render/grid-900/pdf.js/pdfc-render</code></td>
+<td><code>render/grid-900/pdf.js/pdf.js</code> †</td>
+<td style="text-align:right">395.94</td>
+<td style="text-align:right">5067.3</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">12.8×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>walk/grid-900/pdfc-content</code></td>
+<td><code>walk/grid-900/lopdf</code></td>
+<td style="text-align:right">159.57</td>
+<td style="text-align:right">634.24</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.975×</td>
+</tr>
+<tr>
+<td>webp</td>
+<td><code>webp-anim-stream-decode-lossless/8x512/pdfc-webp</code></td>
+<td><code>webp-anim-stream-decode-lossless/8x512/image-webp</code></td>
+<td style="text-align:right">31610</td>
+<td style="text-align:right">43776</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.385×</td>
+</tr>
+<tr>
+<td>webp</td>
+<td><code>webp-anim-stream-decode-lossy/8x512/pdfc-webp</code></td>
+<td><code>webp-anim-stream-decode-lossy/8x512/image-webp</code></td>
+<td style="text-align:right">18952</td>
+<td style="text-align:right">23800</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.256×</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="reproduce">Reproduce</h2>
+<pre><code class="language-sh">brew install openssl@3 zlib freetype harfbuzz jpeg-turbo little-cms2 qpdf ghostscript tesseract pkgconf
+brew install --cask libreoffice
+export PKG_CONFIG_PATH=&quot;$(brew --prefix zlib)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig&quot;
+export OPENSSL_DIR=&quot;$(brew --prefix openssl@3)&quot;
+scripts/fetch-pdfium.sh &amp;&amp; export PDFC_PDFIUM_LIB=&quot;$PWD/target/pdfium/lib/libpdfium.dylib&quot;
+(cd crates/pdfc-bench &amp;&amp; npm ci)
+uv venv --python 3.12 crates/pdfc-bench/.venv
+uv pip install --python crates/pdfc-bench/.venv/bin/python -r crates/pdfc-bench/requirements.txt
+export PDFC_BENCH_FONT_DIR=/path/to/fonts   # truetype/dejavu/DejaVuSans.ttf, opentype/inter/Inter-Regular.otf
+export PDFC_OCR_MODEL=&quot;$(brew --prefix)/share/tessdata/eng.traineddata&quot;
+cargo bench --locked -p pdfc-bench --features industry-refs
+</code></pre>
+
+<p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/RESULTS.md">Edit this page on GitHub</a></p>
+  </main>
+  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#method">Method</a></li><li><a href="#not-measured-in-this-run">Not measured in this run</a></li><li><a href="#below-15">Below 1.5×</a></li><li><a href="#at-least-15">At least 1.5×</a></li><li><a href="#rust-context">Rust context</a></li><li><a href="#reproduce">Reproduce</a></li></ul></nav>
+</div>
+<script src="docs.js"></script>
+</body>
+</html>

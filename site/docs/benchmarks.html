@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Benchmarks, in plain words — pdf-common docs</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem("pdfc-theme");
+    const theme = saved === "dark" || saved === "light"
+      ? saved
+      : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  } catch (_) {}
+})();
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body class="docs">
+<!-- Made by scripts/build-docs.py from docs/BENCHMARKS.md. Edit that file, not this one. -->
+<nav class="topbar" aria-label="Primary">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="../index.html"><span class="brand-sq" aria-hidden="true"></span><span>PDF-COMMON</span></a>
+    <div class="nav-links">
+      <a href="../index.html#install">INSTALL</a>
+      <a href="../index.html#races">RACES</a>
+      <a class="keep" href="index.html" aria-current="page">DOCS</a>
+      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
+      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
+    </div>
+  </div>
+</nav>
+<div class="wrap doc-layout">
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="reading.html">Read PDF pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html" aria-current="page">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <main class="doc-body">
+<h1 id="benchmarks-in-plain-words">Benchmarks, in plain words</h1>
+<p>pdf-common rebuilds the libraries that PDF software depends on, in Rust, with no outside code. This page explains how we check whether that was worth it: <strong>is each crate faster than the library people already use for the same job?</strong></p>
+<p>The goal for every crate is <strong>1.5× faster</strong> than that library, which means doing the same work in two-thirds of the time or less.</p>
+<p><img src="img/x86-overview.svg" alt="On Intel x86-64, 91 of 122 races now reach 1.5x, up from 55" loading="lazy" /></p>
+<h2 id="where-things-stand">Where things stand</h2>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Machine</th>
+<th>Code</th>
+<th>Races at 1.5× or better</th>
+<th>Details</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Intel Xeon, 4 vCPUs, Linux (x86-64)</td>
+<td>this round, 2026-12-23</td>
+<td><strong>118 of 149</strong></td>
+<td><a href="results-intel.html">Intel results</a></td>
+</tr>
+<tr>
+<td>Apple M2 Pro, macOS (arm64)</td>
+<td>before this round, 2026-12-15</td>
+<td>109 of 163</td>
+<td><a href="results-apple.html">Apple M2 Pro results</a></td>
+</tr>
+</tbody>
+</table></div>
+<p>The two machines run different processors and partly different references, so their numbers aren't directly comparable. Most of this round's speed-ups use Intel vector instructions; the Apple numbers need a fresh run on a Mac before they show this work.</p>
+<p>Every race that is still under 1.5× is listed with the measured reason in <a href="results-intel.html">Intel results</a> and on the <a href="../index.html">showcase site</a>.</p>
+<h2 id="how-to-read-a-number">How to read a number</h2>
+<blockquote>
+<p><strong>Speedup = the reference library's time ÷ pdf-common's time.</strong></p>
+</blockquote>
+<ul>
+<li><strong>2×</strong> means pdf-common did the job in half the time.</li>
+<li><strong>1×</strong> means a tie.</li>
+<li><strong>0.5×</strong> means pdf-common took twice as long.</li>
+</ul>
+<p>Each race is one job (for example &quot;decode this 4 MB PNG&quot;) run by both libraries on the same input. The chart below shows every race that was under 1.5× before this round or still is: the orange dot is before, the blue dot is now.</p>
+<p><img src="img/x86-rows.svg" alt="Speedup per race before and after this round of work" loading="lazy" /></p>
+<h2 id="what-we-race-against">What we race against</h2>
+<p>For each job we pick the library most of the industry uses, at an exact pinned version: zlib, OpenSSL, qpdf, PDFium, Skia, FreeType, HarfBuzz, libjpeg-turbo, libwebp, Tesseract, LittleCMS and others. The full list, and why each one was chosen, is in <a href="references.html">What we race against</a>.</p>
+<h2 id="how-a-race-is-run">How a race is run</h2>
+<ol>
+<li><strong>Same answer first.</strong> Before timing, both libraries process the same input and the outputs are compared (parity tests in <code>crates/pdfc-bench/tests</code>, and checks inside the benches).</li>
+<li><strong>Warm up, then time.</strong> Each side runs for one second to warm up, then 30 timed batches over about four seconds. We report the <strong>median</strong> time per call.</li>
+<li><strong>Same process.</strong> Both sides run in the same program, one after the other, except where a reference only exists as a separate tool (marked † in the tables). Those times include the tool's start-up.</li>
+<li><strong>Close calls are run again.</strong> Races near 1.5× are run three times and the middle result is used (the <strong>Runs</strong> column).</li>
+<li><strong>Pinned versions are checked.</strong> At start-up the benches confirm that each C library's version matches REFERENCES.md.</li>
+</ol>
+<p>On the Linux machine, glibc's memory allocator was set to a fixed large-allocation threshold for both sides (<code>GLIBC_TUNABLES=glibc.malloc.mmap_threshold=268435456:glibc.malloc.trim_threshold=268435456</code>). Without it, PDFium's time in the same process changed by about 1.6× depending on what our code had allocated before it.</p>
+<h2 id="checked-against-the-references-own-benchmarks">Checked against the references' own benchmarks</h2>
+<p>Our races are written by us, so we also ran each reworked crate through <strong>the reference library's own benchmark</strong>, on its own inputs. Most crates are still faster there, but often by less, and a few are slower (JPEG on tiny images, PNG on png's own corpus, JBIG2). Full results and what not to claim: <a href="upstream.html">On the references' own tests</a>.</p>
+<h2 id="what-the-speed-is-worth">What the speed is worth</h2>
+<p>Server cost, waiting time, battery and security, with sources: <a href="why.html">What the speed is worth</a>.</p>
+<h2 id="run-it-yourself">Run it yourself</h2>
+<p>The pdf-common side needs nothing but Rust. The references are system libraries built at the pinned versions; point the build at them:</p>
+<pre><code class="language-sh">export PKG_CONFIG_PATH=/path/to/refs/lib/pkgconfig      # zlib 1.4, OpenSSL 3.5.10, FreeType 2.15.0,
+export OPENSSL_DIR=/path/to/refs                         # HarfBuzz 15.2.0, LittleCMS 2.20,
+export LD_LIBRARY_PATH=/path/to/refs/lib                 # libjpeg-turbo 3.2.1, qpdf 12.4.3
+export PDFC_PDFIUM_LIB=$PWD/target/pdfium/lib/libpdfium.so   # from scripts/fetch-pdfium.sh
+cargo bench --locked -p pdfc-bench --features industry-refs --bench png   # one group
+</code></pre>
+<p>Optional extras: <code>tesseract</code> on <code>PATH</code> and <code>PDFC_OCR_MODEL</code> for OCR; <code>PDFC_FONT_DIR</code> with Arial, Times New Roman and Courier New (or metric-compatible stand-ins) for the font pages; Python with pypdfium2 for the PDFium font-page reference; Node with pdf-lib and pptxgenjs, Ghostscript and LibreOffice for the creation and Office rows. Missing references are skipped and reported.</p>
+<p>To rebuild the tables, charts and site from your own runs:</p>
+<pre><code class="language-sh">mkdir -p run1 &amp;&amp; cargo bench ... --bench &lt;group&gt; &gt; run1/&lt;group&gt;.log   # one log per group
+python3 scripts/parse-bench-logs.py run1 [run2 run3] &gt; docs/benchmarks/data/x86-after.json
+python3 scripts/benchmark-report.py x86
+</code></pre>
+<p><strong>Tip:</strong> use a separate <code>CARGO_TARGET_DIR</code> for each checkout you benchmark. Cargo can reuse a build from another checkout of the same workspace and silently time the wrong code.</p>
+
+<p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/BENCHMARKS.md">Edit this page on GitHub</a></p>
+  </main>
+  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#where-things-stand">Where things stand</a></li><li><a href="#how-to-read-a-number">How to read a number</a></li><li><a href="#what-we-race-against">What we race against</a></li><li><a href="#how-a-race-is-run">How a race is run</a></li><li><a href="#checked-against-the-references-own-benchmarks">Checked against the references&#x27; own benchmarks</a></li><li><a href="#what-the-speed-is-worth">What the speed is worth</a></li><li><a href="#run-it-yourself">Run it yourself</a></li></ul></nav>
+</div>
+<script src="docs.js"></script>
+</body>
+</html>
