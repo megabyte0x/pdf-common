@@ -46,6 +46,9 @@ const OPERANDS_MAX: usize = 1 << 16;
 const BATCH_POINTS_MAX: usize = 6_000_000;
 /// Letters less than this many pixels high are painted as points.
 const TINY_TEXT: f64 = 0.3;
+/// Bytes read before they are drawn, at first and later.
+const FIRST_STEP_BYTES: usize = 1 << 13;
+const STEP_BYTES: usize = 1 << 16;
 /// Work worth handing over when nobody has any: points, with more for each
 /// glyph and item.
 const BATCH_WORK_MIN: usize = 1500;
@@ -469,6 +472,8 @@ impl<'a, 'b> Interp<'a, 'b> {
     ) {
         // Pieces added to what does not end: more each time.
         let mut more = 1;
+        // Little at first: painting starts sooner.
+        let mut step = FIRST_STEP_BYTES;
         while !self.stopped {
             if image {
                 let mut lex = Lexer::new(&data, at);
@@ -499,7 +504,8 @@ impl<'a, 'b> Interp<'a, 'b> {
                 continue;
             }
             tape.clear();
-            let end = tape.read(&data, at, false, feed.is_none());
+            let end = tape.read(&data, at, step, feed.is_none());
+            step = (step * 2).min(STEP_BYTES);
             self.play(tape, res, floor);
             match end {
                 End::Done => return,

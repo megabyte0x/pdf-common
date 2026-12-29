@@ -155,6 +155,23 @@ fn clamp(row: &mut [f32]) -> bool {
 }
 
 impl Raster {
+    /// Lets go of buffers with more entries than `most`.
+    pub(crate) fn rest(&mut self, most: usize) {
+        self.live.clear();
+        self.pending.clear();
+        self.ended.clear();
+        for v in [&mut self.acc, &mut self.cov, &mut self.cuts, &mut self.flat, &mut self.specks] {
+            if v.capacity() > most {
+                *v = Vec::new();
+            }
+        }
+        for v in [&mut self.order, &mut self.starts] {
+            if v.capacity() > most {
+                *v = Vec::new();
+            }
+        }
+    }
+
     /// Gives the coverage of every row of `y0..y1` the edges touch, within
     /// the columns `x0..x1`.
     pub(crate) fn fill(

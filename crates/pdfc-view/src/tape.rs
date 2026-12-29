@@ -7,8 +7,6 @@ use std::sync::Arc;
 
 /// Operands of one operator.
 const OPERANDS_MAX: usize = 1 << 16;
-/// Bytes read in one go when nobody reads ahead.
-const STEP_BYTES: usize = 1 << 16;
 
 /// Puts a path together from the operators that build it.
 #[derive(Debug)]
@@ -340,12 +338,12 @@ impl Tape {
         self.objs.push(o);
     }
 
-    /// Reads operators from `at`. With `whole`, all of them. With `last`,
+    /// Reads the operators of `step` bytes from `at`. With `last`,
     /// nothing follows these bytes. The operands of the first operator may
     /// have come before.
-    pub(crate) fn read(&mut self, data: &[u8], at: usize, whole: bool, last: bool) -> End {
+    pub(crate) fn read(&mut self, data: &[u8], at: usize, step: usize, last: bool) -> End {
         let mut lex = Lexer { buf: data, pos: at };
-        let stop = if whole { usize::MAX } else { at.saturating_add(STEP_BYTES) };
+        let stop = at.saturating_add(step);
         let mut held = Held::Nothing;
         // Whether a path is being put together here.
         let mut open = false;

@@ -2,12 +2,15 @@
 //! with its longest side at `SIDE` pixels, writes `PREFIX_pN.ppm` and tells
 //! what it did in JSON lines.
 #![allow(clippy::print_stdout)]
-use pdfc_view::{Document, RenderOptions};
+use pdfc_view::{Bitmap, Document, RenderOptions};
 use std::fmt::Display;
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// How much longer a page may take to be drawn better.
+const REFINE_FOR: Duration = Duration::from_secs(25);
 
 fn quoted(e: impl Display) -> String {
     format!("\"{}\"", e.to_string().replace(['"', '\\'], "'"))
@@ -74,11 +77,12 @@ fn main() -> ExitCode {
     );
     let limit = std::env::var("PDFC_TIME_LIMIT").ok().and_then(|v| v.parse().ok());
     let options = RenderOptions {
-        time_limit: Some(Duration::from_secs(limit.unwrap_or(40))),
-        refine: Some(Duration::from_secs(std::env::var("REFINE").ok().and_then(|v| v.parse().ok()).unwrap_or(25))),
+        time_limit: Some(Duration::from_secs(limit.unwrap_or(36))),
+        refine: Some(REFINE_FOR),
         ..RenderOptions::default()
     };
     let mut code = ExitCode::SUCCESS;
+    let mut image = Bitmap::default();
     for n in pages {
         let start = Instant::now();
         let n: usize = n.parse().unwrap_or(0);
@@ -86,11 +90,12 @@ fn main() -> ExitCode {
             let (w, h) = page.size();
             let scale = side / w.max(h);
             let px = |v: f64| (v * scale).round().max(1.0) as u32;
-            let image = doc.render(&page, px(w), px(h), &options)?;
-            Ok((image, w, h))
+            (image.width, image.height) = (px(w), px(h));
+            doc.render_into(&page, &mut image, &options)?;
+            Ok((w, h))
         });
         match drawn {
-            Ok((image, w, h)) => {
+            Ok((w, h)) => {
                 println!(
                     "{{\"paso\":\"pagina\",\"n\":{n},\"s\":{},\"pt\":[{w},{h}],\"px\":[{},{}]}}",
                     start.elapsed().as_secs_f64(),

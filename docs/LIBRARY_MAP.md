@@ -53,8 +53,8 @@ The libraries pdf-common rebuilds, what each crate covers, and where each one st
 
 | Engine | Licence | Covers | pdf-common crate | Status |
 | --- | --- | --- | --- | --- |
-| pdf.js | Apache-2.0 | Rendering pages, text extraction, outlines | `pdfc-content`, `pdfc-text`, `pdfc-render` | [Reading candidates and gaps](READING.md) |
-| PDFium | BSD-3-Clause | Viewing and editing | `pdfc-render` | Page rendering candidate, editing outside scope |
+| pdf.js | Apache-2.0 | Rendering pages, text extraction, outlines | `pdfc-view`, `pdfc-content`, `pdfc-text`, `pdfc-render` | [Reading candidates and gaps](READING.md) |
+| PDFium | BSD-3-Clause | Viewing and editing | `pdfc-view`, `pdfc-render` | `pdfc-view` draws pages; editing outside scope |
 | coherentpdf | AGPL-3.0-or-later | Page editing, splitting, merging, imposition and stamps | `pdfc-ops` | Also supports bookmarks, labels, attachments and metadata. Encryption on save in `pdfc-core` |
 | PyMuPDF | AGPL-3.0-only | Page boxes, redaction, image and font inventory | `pdfc-ops` | Redaction covers vector paths and shadings visually without removing them. Full text extraction and conversion pending |
 | Ghostscript | AGPL-3.0-only | Compression, PDF/A, rasterising | `pdfc-compress` | Stream recompression, JPEG downsampling, font subsetting and a [closed PDF/A subset](MEG-117.md). Rasterising is in `pdfc-render` |

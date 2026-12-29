@@ -1,9 +1,8 @@
 //! From a page to pixels.
 use crate::doc::{Document, Error, Page};
-use crate::glyphs::Book;
 use crate::interp::{Interp, Output, Shared};
 use crate::layers::Layers;
-use crate::list::{BAND_ROWS, Batch, Blend, Box4, Shape};
+use crate::list::{BAND_ROWS, Batch, Box4, Shape};
 use crate::obj::Obj;
 use crate::paint::{Layer, Painter};
 use crate::path::{Back, Matrix};
@@ -28,7 +27,7 @@ const THREADS_MAX: usize = 64;
 /// Batches read before the first of them is painted.
 const BATCHES_AHEAD: usize = 2;
 /// Stack of the threads: contents nest inside one another.
-const STACK_BYTES: usize = 256 << 20;
+const STACK_BYTES: usize = 8 << 20;
 
 /// How to draw a page.
 #[derive(Clone, Copy, Debug, Default)]
@@ -46,7 +45,7 @@ pub struct RenderOptions {
 }
 
 /// A drawn page.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bitmap {
     /// Columns.
     pub width: u32,
@@ -211,6 +210,9 @@ impl<'b> Stage<'b> {
             if let Some(job) = queue.jobs.get(number - queue.done).cloned() {
                 drop(queue);
                 self.work(&job, painter);
+                if job.last {
+                    return;
+                }
                 drop(job);
                 number += 1;
                 queue = lock(&self.queue);
@@ -290,10 +292,31 @@ impl<'b> Stage<'b> {
     }
 }
 
+/// A painter that goes back to the document after the page.
+struct Hired<'a> {
+    painter: Box<Painter>,
+    home: &'a Mutex<Vec<Box<Painter>>>,
+}
+
+impl Drop for Hired<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            // Its buffers may be half done.
+            return;
+        }
+        let mut painter = std::mem::take(&mut self.painter);
+        painter.rest();
+        let mut home = lock(self.home);
+        if home.len() < THREADS_MAX {
+            home.push(painter);
+        }
+    }
+}
+
 /// Hands the batches of a page to the stage, in order.
 pub(crate) struct Press<'a, 'b> {
     stage: &'a Stage<'b>,
-    painter: Painter,
+    hired: Hired<'a>,
     // The bands of the groups that are open.
     open: Vec<[usize; 2]>,
     sent: usize,
@@ -364,7 +387,7 @@ impl Press<'_, '_> {
             let open = |j: &&Arc<Job>| j.next_band.load(Ordering::Relaxed) < n;
             if let Some(job) = queue.jobs.iter().find(open).cloned() {
                 drop(queue);
-                stage.work(&job, &mut self.painter);
+                stage.work(&job, &mut self.hired.painter);
                 queue = lock(&stage.queue);
             } else {
                 queue = wait(&stage.changed, queue);
@@ -395,9 +418,31 @@ impl Document {
         height: u32,
         options: &RenderOptions,
     ) -> Result<Bitmap, Error> {
+        let mut image = Bitmap {
+            width,
+            height,
+            rgb: Vec::new(),
+        };
+        self.render_into(page, &mut image, options)?;
+        Ok(image)
+    }
+
+    /// Draws a page over an image, which keeps its size and its memory: this
+    /// is quicker than a new image for every page.
+    ///
+    /// # Errors
+    /// [`Error::PageSize`] when a side is zero or too large.
+    pub fn render_into(
+        self: &Arc<Self>,
+        page: &Page,
+        image: &mut Bitmap,
+        options: &RenderOptions,
+    ) -> Result<(), Error> {
+        let (width, height) = (image.width, image.height);
         if width == 0 || height == 0 || width > SIDE_MAX || height > SIDE_MAX {
             return Err(Error::PageSize);
         }
+        let to = std::mem::take(&mut image.rgb);
         let begun = Instant::now();
         let limit = options.time_limit.map(|t| begun + t);
         let mut first = {
@@ -406,7 +451,7 @@ impl Document {
             let enough = options.refine.map_or(u64::MAX, |_| {
                 u64::from(width) * u64::from(height) * MEETINGS_ENOUGH
             });
-            self.pass(page, [width, height], 1, limit, enough, options)
+            self.pass(page, [width, height], 1, limit, enough, options, to)
         };
         let mut rgb = std::mem::take(&mut first.rgb);
         let mut finer = false;
@@ -420,13 +465,10 @@ impl Document {
             let most = SIDE_MAX / width.max(height);
             let mut fine = if spent < FINE_AFTER { 8 } else { 4 }.min(most);
             let end = begun + spent + more;
-            let end = limit.map_or(end, |l| l.min(end));
-            // Most of the time for the first try, the rest for a cheaper one.
+            let mut end = limit.map_or(end, |l| l.min(end));
             while fine >= 2 && !finer {
-                let left = end.saturating_duration_since(Instant::now());
-                let limit = Some(if fine > 4 { end - left / 4 } else { end });
                 let start = Instant::now();
-                let mut samples = self.pass(page, [width, height], fine, limit, u64::MAX, options);
+                let mut samples = self.pass(page, [width, height], fine, Some(end), u64::MAX, options, Vec::new());
                 if samples.complete {
                     let threads = threads_of(options);
                     average(&samples.rgb, fine as usize, width as usize, &mut rgb, threads);
@@ -436,7 +478,7 @@ impl Document {
                         // It was easy: as fine again.
                         drop(samples);
                         fine *= 2;
-                        samples = self.pass(page, [width, height], fine, Some(end), u64::MAX, options);
+                        samples = self.pass(page, [width, height], fine, Some(end), u64::MAX, options, Vec::new());
                         if samples.complete {
                             average(&samples.rgb, fine as usize, width as usize, &mut rgb, threads);
                         }
@@ -445,12 +487,15 @@ impl Document {
                     break;
                 }
                 fine /= 2;
+                // A cheaper try may take all of the time there is.
+                end = limit.unwrap_or(end + more / 2);
             }
         }
         if !first.useful && !finer {
-            rgb = self.pass(page, [width, height], 1, limit, u64::MAX, options).rgb;
+            rgb = self.pass(page, [width, height], 1, limit, u64::MAX, options, rgb).rgb;
         }
-        Ok(Bitmap { width, height, rgb })
+        image.rgb = rgb;
+        Ok(())
     }
 
     // Draws a page once. With `fine` above 1 it is that many times larger,
@@ -463,13 +508,29 @@ impl Document {
         limit: Option<Instant>,
         enough: u64,
         options: &RenderOptions,
+        mut rgb: Vec<u8>,
     ) -> Pass {
+        let dbg = Instant::now();
         let [width, height] = size.map(|v| v * fine);
         let threads = threads_of(options);
         // White comes later, from the threads that touch the memory first.
-        let mut rgb = vec![0; width as usize * height as usize * 3];
+        let bytes = width as usize * height as usize * 3;
+        if rgb.capacity() < bytes {
+            rgb = vec![0; bytes];
+        } else {
+            rgb.resize(bytes, 0);
+        }
         let stage = Stage::new(width, height, &mut rgb, enough);
-        let painter = || Painter::with(self.glyphs.clone(), enough / 4).sampling(fine > 1).until(limit.filter(|_| fine > 1));
+        let hire = || {
+            let mut painter = lock(&self.painters)
+                .pop()
+                .unwrap_or_else(|| Box::new(Painter::with(self.glyphs.clone())));
+            painter.begin(enough / 4, limit.filter(|_| fine > 1), fine > 1);
+            Hired {
+                painter,
+                home: &self.painters,
+            }
+        };
         let start = |name: &str| {
             std::thread::Builder::new()
                 .name(name.into())
@@ -481,29 +542,25 @@ impl Document {
         shared.fine = if fine > 1 { fine } else { 0 };
         let complete = std::thread::scope(|s| {
             let _closer = Closer(&stage);
-            let mut painters = 0;
-            for _ in 1..threads {
-                painters += usize::from(
-                    start("paint")
-                        .spawn_scoped(s, || stage.serve(&mut painter()))
-                        .is_ok(),
-                );
-            }
             let press = Press {
                 stage: &stage,
-                painter: painter(),
+                hired: hire(),
                 open: Vec::new(),
                 sent: 0,
-                ahead: if painters > 0 { BATCHES_AHEAD } else { 0 },
+                ahead: if threads > 1 { BATCHES_AHEAD } else { 0 },
             };
             let shared = &mut shared;
+            // The reader paints as well when nobody else does.
             let read = || self.draw(page, width, height, options, press, shared);
-            start("read")
-                .spawn_scoped(s, read)
-                .is_ok_and(|reader| reader.join().unwrap_or(false))
+            let reader = start("read").spawn_scoped(s, read);
+            for _ in 1..threads {
+                let _ = start("paint").spawn_scoped(s, || stage.serve(&mut hire().painter));
+            }
+            reader.is_ok_and(|reader| reader.join().unwrap_or(false))
         });
         let complete = complete && !stage.late.load(Ordering::Relaxed);
         let meetings = shared.meetings + stage.partly.load(Ordering::Relaxed);
+        if std::env::var_os("DBG").is_some() { eprintln!("fine {fine} {complete} meet {meetings} pat {} enough {enough} {:?}", shared.patterns, dbg.elapsed()); }
         drop(stage);
         Pass {
             rgb,

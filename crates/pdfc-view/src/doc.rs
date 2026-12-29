@@ -153,6 +153,8 @@ pub struct Document {
     opening: Mutex<Vec<(ThreadId, u32)>>,
     // Glyphs as they were drawn on earlier pages.
     pub(crate) glyphs: Arc<crate::glyphs::Book>,
+    /// Painters that have nothing to do, with their buffers.
+    pub(crate) painters: Mutex<Vec<Box<crate::paint::Painter>>>,
     // The thread that is repairing the table, which reads objects as it goes.
     repairing: Mutex<Option<ThreadId>>,
     // From here on there is no `endstream` in the file.
@@ -256,6 +258,7 @@ impl Document {
             objstm_bytes: AtomicU64::new(0),
             opening: Mutex::default(),
             glyphs: Arc::default(),
+            painters: Mutex::default(),
             repairing: Mutex::default(),
             no_endstream: AtomicUsize::new(usize::MAX),
             root: Obj::Null,

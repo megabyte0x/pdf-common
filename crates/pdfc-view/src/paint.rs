@@ -21,6 +21,8 @@ const PLANES_MAX: usize = 32;
 const MEETING_SIDE_MIN: i32 = 8;
 /// Boxes of a band remembered as painted.
 const COVERED_MAX: usize = 1 << 12;
+/// Entries of buffers kept from page to page.
+const KEPT_PIXELS_MAX: usize = 1 << 17;
 /// Glyph masks a thread remembers.
 const MASKS_MAX: usize = 1 << 14;
 
@@ -466,12 +468,29 @@ impl Default for Painter {
 
 impl Painter {
     /// A painter that shares a document's glyphs.
-    pub(crate) fn with(book: Arc<glyphs::Book>, enough: u64) -> Self {
+    pub(crate) fn with(book: Arc<glyphs::Book>) -> Self {
         Self {
             book,
-            enough,
             ..Self::default()
         }
+    }
+
+    /// One that asks only whether the middle of a pixel is inside a shape.
+    pub(crate) fn sampling(mut self, on: bool) -> Self {
+        self.raster.sampled = on;
+        self
+    }
+
+    /// Gets it ready for another page: it gives up after `enough` pixels at
+    /// edges or when the time is up. `sampled` asks only whether the middle
+    /// of a pixel is inside a shape.
+    pub(crate) fn begin(&mut self, enough: u64, limit: Option<Instant>, sampled: bool) {
+        self.enough = enough;
+        self.limit = limit;
+        self.raster.sampled = sampled;
+        self.work = 0;
+        self.met.count = 0;
+        self.shift = [0.0; 2];
     }
 
     /// Whether it stopped because its time was up.
@@ -479,16 +498,16 @@ impl Painter {
         self.limit.is_some() && self.enough == 0
     }
 
-    /// One that stops at some time.
-    pub(crate) fn until(mut self, limit: Option<Instant>) -> Self {
-        self.limit = limit;
-        self
-    }
-
-    /// One that asks only whether the middle of a pixel is inside a shape.
-    pub(crate) fn sampling(mut self, on: bool) -> Self {
-        self.raster.sampled = on;
-        self
+    /// Lets go of what belongs to a page, and of large buffers.
+    pub(crate) fn rest(&mut self) {
+        self.planes.clear();
+        self.plane_order.clear();
+        self.pool.retain(|b| b.capacity() <= KEPT_PIXELS_MAX);
+        self.edges.clear();
+        self.edges.shrink_to(KEPT_PIXELS_MAX);
+        self.specks.clear();
+        self.specks.shrink_to(KEPT_PIXELS_MAX);
+        self.raster.rest(KEPT_PIXELS_MAX);
     }
 
     pub(crate) const fn sample(&mut self, on: bool) {
