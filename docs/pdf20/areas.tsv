@@ -1,0 +1,31 @@
+area	covers	read	keep	write	stage
+extensions	The Extensions dictionary: developer prefixes, arrays of them, URL and revision	no	part	no	1
+metadata	XMP metadata on more objects	yes	part	part	1, 3
+info-dictionary	Info dictionary keys other than the two dates, retired in favour of XMP	yes	part	part	1
+procset-and-names	ProcSet and the Name key of fonts and XObjects, retired	n/a	yes	yes	1
+font-sets-retired	CharSet and CIDSet in font descriptors, retired	n/a	yes	yes	1
+file-names-retired	System-specific file names and Launch parameters, retired	n/a	yes	yes	1
+external-streams	External stream data for cross-reference streams, retired	n/a	n/a	yes	1
+encryption-retired	The Length key of crypt filters and encryption dictionaries, retired with RC4 and AES-128	yes	n/a	part	2
+encryption-wrapper	Unencrypted wrapper documents around an encrypted payload	no	yes	no	2
+signatures	Seed values for signature policies; retired digest keys, usage rights and legal attestation counts	no	part	no	6
+output-intents	Output intents per page and by reference, spectral data, mixing hints	no	part	part	3, 5
+graphics-state	Black point compensation and halftone origin	part	yes	no	5
+graphics-retired	Transfer functions and arrays of blend modes, retired	part	yes	yes	5
+annotations	Blend mode, opacity, language and associated files on every annotation; real paths; stamp intent	no	yes	no	5, 7
+tagged-pdf	Namespaces, pronunciation hints, references between tags, new attributes; Suspects and revision numbers retired	yes	part	part	4
+structure-destinations	Links and destinations that point at a tag	yes	yes	part	4
+associated-files	Associated files and their file specifications	no	part	part	3, 7
+document-parts	Document parts and the action that goes to one	no	part	no	3, 7
+collections	Portfolio colours, split view, folders; the Flash navigator, retired	no	part	no	3, 7
+requirements	The 24 new requirement types	no	part	no	3, 7
+geospatial	Geospatial measurement and point data	no	yes	no	7
+3d	3D views, nodes, cross sections and measurements, as data	no	yes	no	7
+rich-media	Projection and RichMedia annotations and the action that drives them	no	yes	no	7
+forms	XFA, NeedAppearances, paper metadata and submit character sets, retired	part	yes	yes	7
+movie-sound	Movie and Sound annotations and actions, retired	n/a	yes	yes	7
+alternate-presentations	Alternate presentations and NeedsRendering, retired	n/a	part	yes	3
+opi	Open Prepress Interface dictionaries, retired	n/a	yes	yes	9
+trapping	Trap network annotations and their appearance streams, retired	n/a	yes	yes	9
+prepress-retired	Separation dictionaries and the prepress viewer preferences, retired	n/a	part	yes	3
+web-capture	Web Capture data, retired	n/a	part	yes	3

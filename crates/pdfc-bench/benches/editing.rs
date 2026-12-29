@@ -56,6 +56,33 @@ fn extract(h: &mut Harness, pdf: &[u8]) {
     });
 }
 
+/// The strict copier behind `merge_pdfs`: four ranges of 100 pages each.
+fn split_ranges(h: &mut Harness, pdf: &[u8]) {
+    let ranges: Vec<std::ops::Range<u32>> = (0..4).map(|i| i * 100..(i + 1) * 100).collect();
+    let parts = pdfc_ops::split::split_ranges(pdf, &ranges).expect("split ranges");
+    assert_eq!(parts.len(), 4);
+    for part in &parts {
+        let pages = pdfc_core::Document::load(part).expect("load").page_ids();
+        assert_eq!(pages.len(), 100, "split-ranges page count");
+    }
+    let mut group = h.group("split-ranges-4x100/text-400p");
+    group
+        .throughput(Throughput::Bytes(pdf.len() as u64))
+        .sample_size(20)
+        .ours("pdfc-ops", || {
+            pdfc_ops::split::split_ranges(black_box(pdf), &ranges).expect("split ranges")
+        });
+    #[cfg(feature = "industry-refs")]
+    group.reference("qpdf", || {
+        (0..4_usize)
+            .map(|i| {
+                let pages: Vec<usize> = (i * 100..(i + 1) * 100).collect();
+                qpdf_ref::extract_pages(black_box(pdf), &pages).expect("qpdf extract")
+            })
+            .collect::<Vec<_>>()
+    });
+}
+
 fn delete(h: &mut Harness, pdf: &[u8]) {
     let ours: Vec<usize> = (1..PAGES).step_by(2).collect();
     let theirs: Vec<u32> = ours.iter().map(|&i| i as u32 + 1).collect();
@@ -194,6 +221,7 @@ fn main() {
     let mut h = Harness::from_args();
     split(&mut h, &pdf);
     extract(&mut h, &pdf);
+    split_ranges(&mut h, &pdf);
     delete(&mut h, &pdf);
     encrypt(&mut h, &pdf);
     stamp(&mut h, &pdf);

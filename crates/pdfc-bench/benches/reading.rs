@@ -5,7 +5,7 @@
 use lopdf::{Document as Reference, content::Content};
 use pdfc_bench::{harness::Harness, text_pdf};
 use pdfc_content::{Event, Page};
-use pdfc_core::{Dictionary, Document, Stream};
+use pdfc_core::{Dictionary, Document, Object, Stream};
 #[cfg(feature = "industry-refs")]
 use pdfium_render::prelude::*;
 use std::fmt::Write;
@@ -66,6 +66,135 @@ fn grid() -> Vec<u8> {
         .set("Contents", id);
     doc.save()
 }
+const ICC_RGB: &[u8] = include_bytes!("../../pdfc-color/tests/data/v2.icc");
+const ICC_RGB_TABLE: &[u8] = include_bytes!("../../pdfc-color/tests/data/rgb_lut16_lab.icc");
+const ICC_CMYK: &[u8] = include_bytes!("../../pdfc-color/tests/data/cmyk_lut8_lab.icc");
+
+/// A page of the kind that had no race: photos in `DeviceRGB` and in three ICC
+/// colour spaces (a matrix profile, an RGB table profile and a CMYK table
+/// profile), one photo behind a soft mask, and translucent shapes with a
+/// blend mode on top, some of them inside a transparency group.
+fn rich_page() -> Vec<u8> {
+    const SIDE: usize = 256;
+    let original = text_pdf(1, false);
+    let mut doc = Document::load(&original).expect("fixture");
+    let rgb = pdfc_bench::photo_rgb(SIDE, SIDE);
+    let cmyk: Vec<u8> = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|px| {
+            let k = 255 - px[0].max(px[1]).max(px[2]);
+            [255 - px[0] - k, 255 - px[1] - k, 255 - px[2] - k, k]
+        })
+        .collect();
+    let mask: Vec<u8> = (0..SIDE * SIDE)
+        .map(|i| ((i % SIDE) * 255 / (SIDE - 1)) as u8)
+        .collect();
+    let mut add_stream = |entries: Vec<(&str, Object<'static>)>, data: Vec<u8>| {
+        let mut stream = Stream::new(Dictionary::from_iter(entries), data);
+        stream.compress(6);
+        doc.add_object(stream)
+    };
+    let mut profile = |bytes: &[u8], n: i64| {
+        let id = add_stream(vec![("N", Object::Integer(n))], bytes.to_vec());
+        Object::Array(vec![Object::name("ICCBased"), Object::Reference(id)])
+    };
+    let spaces = [
+        Object::name("DeviceRGB"),
+        profile(ICC_RGB, 3),
+        profile(ICC_RGB_TABLE, 3),
+        profile(ICC_CMYK, 4),
+    ];
+    let image = |space: Object<'static>| {
+        vec![
+            ("Type", Object::name("XObject")),
+            ("Subtype", Object::name("Image")),
+            ("Width", Object::Integer(SIDE as i64)),
+            ("Height", Object::Integer(SIDE as i64)),
+            ("BitsPerComponent", Object::Integer(8)),
+            ("ColorSpace", space),
+        ]
+    };
+    let mask_id = add_stream(image(Object::name("DeviceGray")), mask);
+    let mut xobjects = Dictionary::new();
+    for (index, space) in spaces.into_iter().enumerate() {
+        let data = if index == 3 {
+            cmyk.clone()
+        } else {
+            rgb.clone()
+        };
+        let id = add_stream(image(space), data);
+        xobjects.set(format!("Im{index}"), Object::Reference(id));
+    }
+    let mut masked = image(Object::name("DeviceRGB"));
+    masked.push(("SMask", Object::Reference(mask_id)));
+    let masked_id = add_stream(masked, rgb);
+    xobjects.set("Im4", Object::Reference(masked_id));
+    let group_id = add_stream(
+        vec![
+            ("Type", Object::name("XObject")),
+            ("Subtype", Object::name("Form")),
+            (
+                "BBox",
+                Object::Array([0, 0, 200, 200].map(Object::Integer).to_vec()),
+            ),
+            (
+                "Group",
+                Object::Dictionary(Dictionary::from_iter([
+                    ("S", Object::name("Transparency")),
+                    ("CS", Object::name("DeviceRGB")),
+                ])),
+            ),
+        ],
+        b"1 0 0 rg 0 0 140 140 re f 0 0 1 rg 60 60 140 140 re f".to_vec(),
+    );
+    xobjects.set("Fm0", Object::Reference(group_id));
+    let state = |alpha: f64, mode: &str| {
+        Object::Dictionary(Dictionary::from_iter([
+            ("Type", Object::name("ExtGState")),
+            ("ca", Object::Real(alpha)),
+            ("CA", Object::Real(alpha)),
+            ("BM", Object::name(mode)),
+        ]))
+    };
+    let resources = Dictionary::from_iter([
+        ("XObject", Object::Dictionary(xobjects)),
+        (
+            "ExtGState",
+            Object::Dictionary(Dictionary::from_iter([
+                ("G0", state(0.5, "Normal")),
+                ("G1", state(0.6, "Multiply")),
+                ("G2", state(0.7, "Screen")),
+            ])),
+        ),
+    ]);
+    let mut program = String::with_capacity(8192);
+    for index in 0..5 {
+        let (x, y) = (20 + index % 2 * 285, 560 - index / 2 * 270);
+        writeln!(program, "q 270 0 0 255 {x} {y} cm /Im{index} Do Q").expect("write");
+    }
+    for i in 0..60 {
+        let (x, y) = (15 + i % 10 * 57, 30 + i / 10 * 135);
+        writeln!(
+            program,
+            "q /G{} gs {} {} {} rg {x} {y} 80 110 re f Q",
+            i % 3,
+            i % 2,
+            (i / 2) % 2,
+            (i / 4) % 2
+        )
+        .expect("write");
+    }
+    program.push_str("q /G0 gs 1 0 0 1 340 40 cm /Fm0 Do Q\n");
+    let content = add_stream(Vec::new(), program.into_bytes());
+    let page = doc.page_ids()[0];
+    let page = doc.get_dictionary_mut(page).expect("page");
+    page.set("Contents", content);
+    page.set("Resources", Object::Dictionary(resources));
+    doc.save()
+}
+
 fn ours(doc: &Document<'_>) -> u32 {
     let mut sum = 0;
     Page::new(doc, 1)
@@ -194,6 +323,31 @@ fn main() {
     {
         drop(pdfium_grid_page);
         drop(pdfium_grid_doc);
+    }
+
+    {
+        let bytes = rich_page();
+        let doc = Document::load(&bytes).expect("load");
+        let page = pdfc_render::render_page(&doc, 1, 1.).expect("render");
+        let inked = page.data().as_chunks::<4>().0.iter();
+        assert!(inked.filter(|px| px[..3] != [255; 3]).count() > 595 * 842 / 2);
+        #[cfg(feature = "industry-refs")]
+        let pdfium_doc = pdfium.as_ref().map(|p| {
+            p.load_pdf_from_byte_slice(&bytes, None)
+                .expect("pdfium load")
+        });
+        #[cfg(feature = "industry-refs")]
+        let pdfium_page = pdfium_doc
+            .as_ref()
+            .map(|d| d.pages().get(0).expect("pdfium page 0"));
+        let mut g = h.group("render/images-icc-transparency");
+        g.ours("pdfc-render", || {
+            pdfc_render::render_page(&doc, 1, 1.).expect("render")
+        });
+        #[cfg(feature = "industry-refs")]
+        if let Some(page) = pdfium_page.as_ref() {
+            g.reference("pdfium", || pdfium_render_grid(page));
+        }
     }
 
     let grid_rgb = draw(&other)
@@ -414,7 +568,7 @@ fn font_checks(h: &mut Harness, bytes: &[u8]) {
             .to_owned();
         doc.get_dictionary_mut(id)
             .expect("font")
-            .set("BaseFont", pdfc_core::Object::name(base));
+            .set("BaseFont", Object::name(base));
         let pdf = doc.save();
         let doc = Document::load(&pdf).expect("load");
         let draw = || {

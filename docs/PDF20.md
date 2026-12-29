@@ -1,0 +1,130 @@
+# PDF 2.0 in pdf-common
+
+PDF 2.0 is ISO 32000-2. This page tracks how much of it pdf-common covers, how
+that is measured, and the rule that keeps the work from costing speed.
+
+## What "support" means here
+
+The standard defines well-formed files, not a checklist for software, so the
+yardstick is ours. For every object and key that PDF 2.0 adds or retires:
+
+- **Read**: pdf-common understands the item, and acts on it where it changes
+  pixels, text or security.
+- **Keep**: the item survives save, merge, split and extract intact, or the
+  operation refuses with a reason. Nothing is dropped silently.
+- **Write**: an interface can create it. A file that declares 2.0 holds
+  nothing that 2.0 retires and everything that 2.0 requires.
+
+3D, rich media and geospatial data are treated as data to create, keep and
+validate; nothing draws 3D. Scripts are never run. Halftones are accepted and
+ignored, because output is RGB.
+
+## Coverage
+
+The list of items comes from the PDF Association's
+[Arlington PDF Model](https://github.com/pdf-association/arlington-pdf-model)
+(Apache-2.0), a machine-readable description of every PDF object and key with
+the version that introduced or retired it. `docs/pdf20/items.tsv` holds every
+object that is new in 2.0, every key added to an older object in 2.0 and every
+key retired in 2.0, each filed under an area. `docs/pdf20/areas.tsv` says what
+pdf-common does for each area. The table is generated:
+
+```sh
+python3 scripts/pdf20-coverage.py            # rewrite the table below
+python3 scripts/pdf20-coverage.py --check    # fail if it is out of date
+python3 scripts/pdf20-coverage.py --import <arlington>/tsv/latest   # refresh the item list
+```
+
+The model does not list everything PDF 2.0 changed. Rules that are not a new
+key (UTF-8 text strings, the header version, a required trailer ID, the
+transparency and font rules, AES-256 password preparation) are tracked in the
+second table.
+
+<!-- COVERAGE:BEGIN -->
+572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 20%, keep 83%, write 59%**.
+
+| Area | What it covers | New objects | Keys added | Keys retired | Read | Keep | Write | Stage |
+| --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
+| extensions | The Extensions dictionary: developer prefixes, arrays of them, URL and revision | 1 | 4 | 0 | no | part | no | 1 |
+| metadata | XMP metadata on more objects | 0 | 1 | 0 | yes | part | part | 1, 3 |
+| info-dictionary | Info dictionary keys other than the two dates, retired in favour of XMP | 0 | 0 | 8 | yes | part | part | 1 |
+| procset-and-names | ProcSet and the Name key of fonts and XObjects, retired | 0 | 0 | 10 | n/a | yes | yes | 1 |
+| font-sets-retired | CharSet and CIDSet in font descriptors, retired | 0 | 0 | 4 | n/a | yes | yes | 1 |
+| file-names-retired | System-specific file names and Launch parameters, retired | 0 | 0 | 14 | n/a | yes | yes | 1 |
+| external-streams | External stream data for cross-reference streams, retired | 0 | 0 | 3 | n/a | n/a | yes | 1 |
+| encryption-retired | The Length key of crypt filters and encryption dictionaries, retired with RC4 and AES-128 | 0 | 0 | 5 | yes | n/a | part | 2 |
+| encryption-wrapper | Unencrypted wrapper documents around an encrypted payload | 1 | 1 | 0 | no | yes | no | 2 |
+| signatures | Seed values for signature policies; retired digest keys, usage rights and legal attestation counts | 0 | 4 | 33 | no | part | no | 6 |
+| output-intents | Output intents per page and by reference, spectral data, mixing hints | 3 | 4 | 0 | no | part | part | 3, 5 |
+| graphics-state | Black point compensation and halftone origin | 0 | 2 | 0 | part | yes | no | 5 |
+| graphics-retired | Transfer functions and arrays of blend modes, retired | 0 | 0 | 3 | part | yes | yes | 5 |
+| annotations | Blend mode, opacity, language and associated files on every annotation; real paths; stamp intent | 2 | 83 | 0 | no | yes | no | 5, 7 |
+| tagged-pdf | Namespaces, pronunciation hints, references between tags, new attributes; Suspects and revision numbers retired | 4 | 13 | 7 | yes | part | part | 4 |
+| structure-destinations | Links and destinations that point at a tag | 4 | 3 | 0 | yes | yes | part | 4 |
+| associated-files | Associated files and their file specifications | 2 | 0 | 4 | no | part | part | 3, 7 |
+| document-parts | Document parts and the action that goes to one | 2 | 0 | 0 | no | part | no | 3, 7 |
+| collections | Portfolio colours, split view, folders; the Flash navigator, retired | 4 | 0 | 14 | no | part | no | 3, 7 |
+| requirements | The 24 new requirement types | 25 | 2 | 0 | no | part | no | 3, 7 |
+| geospatial | Geospatial measurement and point data | 1 | 2 | 0 | no | yes | no | 7 |
+| 3d | 3D views, nodes, cross sections and measurements, as data | 2 | 7 | 1 | no | yes | no | 7 |
+| rich-media | Projection and RichMedia annotations and the action that drives them | 2 | 0 | 13 | no | yes | no | 7 |
+| forms | XFA, NeedAppearances, paper metadata and submit character sets, retired | 0 | 1 | 16 | part | yes | yes | 7 |
+| movie-sound | Movie and Sound annotations and actions, retired | 0 | 9 | 88 | n/a | yes | yes | 7 |
+| alternate-presentations | Alternate presentations and NeedsRendering, retired | 0 | 0 | 6 | n/a | part | yes | 3 |
+| opi | Open Prepress Interface dictionaries, retired | 0 | 0 | 39 | n/a | yes | yes | 9 |
+| trapping | Trap network annotations and their appearance streams, retired | 0 | 4 | 63 | n/a | yes | yes | 9 |
+| prepress-retired | Separation dictionaries and the prepress viewer preferences, retired | 0 | 0 | 7 | n/a | part | yes | 3 |
+| web-capture | Web Capture data, retired | 0 | 0 | 41 | n/a | part | yes | 3 |
+<!-- COVERAGE:END -->
+
+### Changes that are not a new key
+
+| PDF 2.0 rule | Read | Keep | Write | Stage |
+| --- | --- | --- | --- | --- |
+| Version in the header or the catalog, whichever is later | yes | part | part | 1 |
+| UTF-8 text strings | yes | yes | no | 1 |
+| Trailer ID required | n/a | part | part | 1 |
+| A length key for inline images | yes | yes | no | 1 |
+| Standard 14 fonts with widths and a descriptor | yes | yes | no | 1 |
+| AES-256 passwords prepared with SASLprep, permissions check value | no | n/a | no | 2 |
+| Document-level data kept by merge, split and extract | n/a | part | n/a | 3 |
+| The PDF 2.0 tag set, headings beyond H6, MathML | yes | yes | part | 4 |
+| Transparency rules of 2.0, blending colour space | part | yes | n/a | 5 |
+| ICC version 2 and 4 profiles | part | yes | n/a | 5 |
+| CAdES signatures, timestamps, long-term validation data | no | part | no | 6 |
+| AES-GCM, the integrity check, the Brotli filter (extensions) | no | part | no | 8 |
+
+## The speed rule
+
+No PDF 2.0 work may make an existing job slower. Every change is timed before
+and after with the repository's own benchmarks:
+
+```sh
+python3 scripts/bench-compare.py --base origin/main --groups pdf,editing
+```
+
+The script builds both checkouts into separate target folders and runs each
+bench target in alternating rounds on one machine, pdf-common's side only. It
+reports, per race, the median over rounds of `base time / new time`.
+
+- **Pass line:** every race at 0.97 or above, and the geometric mean of all
+  compared races at 0.99 or above. 3% is the spread between two runs of the
+  same code on the reference machine.
+- **New work races too.** A feature that had no race gets one, against the
+  tool people use for that job, and is listed as new.
+- **Where it runs:** on one quiet machine, not in CI, whose shared runners are
+  too noisy for a 3% line. CI keeps the benchmarks compiling.
+
+The races added for this work so far: `load-encrypted/*` (pdf),
+`split-ranges-4x100/*` (editing), `render/images-icc-transparency` (reading),
+`ua2-create/*` (accessibility) and `text-string-decode/*`,
+`text-string-encode/*` (encoding).
+
+## Test files
+
+`scripts/fetch-pdf20-corpus.sh` downloads the PDF Association's PDF 2.0
+example files and rendering difference cases into `target/pdf20-corpus`
+(they are not part of this repository; each keeps its own licence). The
+test `pdf20_corpus` in `crates/pdfc-ops/tests` runs every file found there
+through open, save, merge, extract and rotate, and is skipped when the
+folder is absent.
