@@ -54,6 +54,18 @@ pub struct Bitmap {
     pub rgb: Vec<u8>,
 }
 
+/// The size of the page in an image of this many pixels. When the image has
+/// the shape of the page but for the rounding of its sides, the page keeps
+/// its own shape: its longer side fills the image, and the other one ends
+/// within half a pixel of it. `fine` is how many samples make a pixel.
+fn scaled(page: &Page, size: [u32; 2], fine: f64) -> [f64; 2] {
+    let [fw, fh] = size.map(f64::from);
+    let (w, h) = page.size();
+    let k = if w > h { fw / w } else { fh / h };
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.5 * fine + 1e-6;
+    if near(w * k, fw) && near(h * k, fh) { [w * k, h * k] } else { [fw, fh] }
+}
+
 /// A page drawn once.
 struct Pass {
     rgb: Vec<u8>,
@@ -504,7 +516,7 @@ impl Document {
     ) -> bool {
         let b = page.bounds;
         let (w, h) = (b[2] - b[0], b[3] - b[1]);
-        let (fw, fh) = (f64::from(width), f64::from(height));
+        let [fw, fh] = scaled(page, [width, height], f64::from(shared.fine.max(1)));
         // User space has y up, pixels have it down.
         let base = Matrix::translate(-b[0], -b[1]);
         let turn = match page.rotate {

@@ -1311,8 +1311,9 @@ impl<'a, 'b> Interp<'a, 'b> {
             return None;
         };
         let whole = |r: [f64; 4]| {
+            // The page itself may end half a pixel before its image.
             let v = self.view.map(f64::from);
-            r[0] <= v[0] + 1e-3 && r[1] <= v[1] + 1e-3 && r[2] >= v[2] - 1e-3 && r[3] >= v[3] - 1e-3
+            r[0] <= v[0] + 1e-3 && r[1] <= v[1] + 1e-3 && r[2] >= v[2] - 0.5 && r[3] >= v[3] - 0.5
         };
         let plain = look.alpha >= 1.0 && look.blend == Blend::Normal && look.mask.is_none();
         if plain && look.clip.chain.is_none() && whole(look.clip.rect) && whole(r) {
