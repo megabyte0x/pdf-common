@@ -11,6 +11,8 @@ use crate::edges::{Edge, Speck};
 const CUTS_MAX: usize = 24;
 /// Even cuts of a busy row.
 const EVEN_CUTS: usize = 16;
+/// Lines a row is counted on.
+const GRID_CUTS: usize = 64;
 /// Rows with more edges than this are counted on a grid.
 const GRID_EDGES_MIN: usize = 1500;
 /// Grid columns per pixel.
@@ -385,8 +387,8 @@ impl Raster {
     }
 
     // Pixels that are to be averaged can do with fewer.
-    const fn cuts(&self) -> usize {
-        if self.sampled { EVEN_CUTS / 4 } else { EVEN_CUTS }
+    const fn cuts(&self, cuts: usize) -> usize {
+        if self.sampled { cuts / 4 } else { cuts }
     }
 
     fn row(&mut self, even_odd: bool, top: f32) {
@@ -430,7 +432,7 @@ impl Raster {
             busy = self.cuts.len() > CUTS_MAX;
         }
         if busy {
-            let cuts = self.cuts();
+            let cuts = self.cuts(EVEN_CUTS);
             let h = 1.0 / cuts as f32;
             for k in 0..cuts {
                 let a = top + k as f32 * h;
@@ -530,7 +532,7 @@ impl Raster {
         let cols = w * GRID;
         self.grid.clear();
         self.grid.resize(cols + 1, 0);
-        let cuts = self.cuts();
+        let cuts = self.cuts(GRID_CUTS);
         let h = 1.0 / cuts as f32;
         let unit = h / GRID as f32;
         for k in 0..cuts {
