@@ -571,44 +571,50 @@
   dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
 
   // ---------- film clips ----------
+  // Clips always start by themselves: they are silent, short and can be paused.
   // Workers static assets answer Range requests with the whole file, which Safari
   // refuses to play as video, so each clip is fetched once and played from a blob.
   function wireClips() {
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches ||
-      !!(navigator.connection && navigator.connection.saveData);
-    document.querySelectorAll(".clip").forEach((fig) => {
+    const clips = [...document.querySelectorAll(".clip")].map((fig) => {
       const video = fig.querySelector("video");
       const btn = fig.querySelector("[data-clip-toggle]");
       const url = video.getAttribute("src");
-      let wanted = !still;
-      let visible = false;
+      const clip = { wanted: true, near: false };
       let loading = null;
 
       video.removeAttribute("src");
       video.controls = false;
+      video.muted = true;
       btn.hidden = false;
 
       const load = () => (loading = loading || fetch(url)
         .then((r) => { if (!r.ok) throw new Error(r.status); return r.blob(); })
         .then((b) => { video.src = URL.createObjectURL(b); })
         .catch(() => { video.src = url; }));
-      const label = () => {
-        btn.textContent = wanted ? "[PAUSE]" : "[PLAY]";
-        btn.setAttribute("aria-label", btn.getAttribute("aria-label").replace(/^\w+/, wanted ? "Pause" : "Play"));
-      };
-      const sync = () => {
-        if (!wanted || !visible) { video.pause(); return; }
+      clip.sync = () => {
+        if (!clip.wanted || !clip.near) { video.pause(); return; }
         load().then(() => {
-          if (!wanted || !visible) return;
+          if (!clip.wanted || !clip.near) return;
           const p = video.play();
-          if (p) p.catch((e) => { if (e.name === "NotAllowedError") { wanted = false; label(); } });
+          if (p) p.catch(() => {});
         });
       };
-
-      btn.addEventListener("click", () => { wanted = !wanted; label(); sync(); });
-      new IntersectionObserver(([e]) => { visible = e.isIntersecting; sync(); }, { threshold: 0.25 }).observe(video);
-      label();
+      btn.addEventListener("click", () => {
+        clip.wanted = !clip.wanted;
+        btn.textContent = clip.wanted ? "[PAUSE]" : "[PLAY]";
+        btn.setAttribute("aria-label", btn.getAttribute("aria-label").replace(/^\w+/, clip.wanted ? "Pause" : "Play"));
+        clip.sync();
+      });
+      new IntersectionObserver(([e]) => { clip.near = e.isIntersecting; clip.sync(); }, { rootMargin: "200px 0px" }).observe(video);
+      return clip;
     });
+    // Some browsers hold even silent video until the visitor does something
+    // (iPhones in Low Power Mode, for one), so the first touch, key or click starts it.
+    ["pointerup", "touchend", "keydown"].forEach((ev) =>
+      addEventListener(ev, (e) => {
+        if (!(e.target.closest && e.target.closest("[data-clip-toggle]"))) clips.forEach((c) => c.sync());
+      }, { once: true, passive: true })
+    );
   }
 
   // Init
