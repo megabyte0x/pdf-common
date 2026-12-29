@@ -7,6 +7,8 @@
 mod crypt;
 mod doc;
 mod filter;
+// The renderer that calls it is not here yet.
+#[allow(dead_code)]
 mod font;
 mod inflate;
 mod lex;
@@ -16,3 +18,4 @@ mod store;
 mod sync;
 
 pub use doc::{Document, Error, Page};
+pub use font::allow_system_fonts;

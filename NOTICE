@@ -3,3 +3,14 @@ Copyright 2026 megabyte0x
 
 This product includes software from pdf-common
 (https://github.com/megabyte0x/pdf-common).
+
+crates/pdfc-view/data contains data under other licences, whose texts are
+next to them:
+
+- Subsets of the Liberation fonts. Digitized data copyright (c) 2010 Google
+  Corporation with Reserved Font Arimo, Tinos and Cousine. Copyright (c) 2012
+  Red Hat, Inc. with Reserved Font Name Liberation. SIL Open Font License 1.1.
+- The Symbol and Dingbats fonts of PDFium. Copyright 2014 The PDFium Authors;
+  original code copyright 2014 Foxit Software Inc. BSD 3-Clause License.
+- Tables made from Adobe's cmap-resources and mapping-resources-pdf.
+  Copyright 1990-2023 Adobe. BSD 3-Clause License.
