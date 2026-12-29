@@ -1,0 +1,709 @@
+//! From a page to pixels.
+use crate::doc::{Document, Error, Page};
+use crate::interp::{Interp, Output, Shared};
+use crate::layers::Layers;
+use crate::list::{BAND_ROWS, Batch, Box4, Shape};
+use crate::obj::Obj;
+use crate::paint::{Layer, Painter};
+use crate::path::{Back, Matrix};
+use crate::sync::lock;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// Pixels along a side of the result.
+const SIDE_MAX: u32 = 1 << 15;
+/// Pages with more meetings of shapes per pixel than this are refined.
+const MEETINGS_MIN: f64 = 0.3;
+/// With this many, drawing the page once is given up.
+const MEETINGS_ENOUGH: u64 = 2;
+/// Pages that took longer than this are refined less.
+const FINE_AFTER: Duration = Duration::from_secs(4);
+/// A drawing with twice the samples on each side takes up to this many times
+/// as long.
+const FINER_TIMES: f64 = 5.0;
+/// Drawings that are averaged when there is no time for a finer one.
+const SHIFTS_MAX: usize = 5;
+/// More time than the last drawing took that another one may need.
+const SPARE: f64 = 1.1;
+/// Threads that paint.
+const THREADS_MAX: usize = 64;
+/// Batches read before the first of them is painted.
+const BATCHES_AHEAD: usize = 2;
+/// Stack of the threads: contents nest inside one another.
+const STACK_BYTES: usize = 8 << 20;
+
+/// How to draw a page.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RenderOptions {
+    /// Threads to use; 0 for one per processor.
+    pub threads: usize,
+    /// Stop reading the page after this time and show what is there.
+    pub time_limit: Option<Duration>,
+    /// Where a page is mostly edges of shapes that meet inside of pixels,
+    /// look at every pixel in many places instead of taking what covers it
+    /// as unrelated, and in more of them as long as the page takes no longer
+    /// than this in all.
+    pub refine: Option<Duration>,
+    /// Leave out annotations.
+    pub without_annotations: bool,
+}
+
+/// A drawn page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bitmap {
+    /// Columns.
+    pub width: u32,
+    /// Rows.
+    pub height: u32,
+    /// Red, green and blue bytes of every pixel, top row first.
+    pub rgb: Vec<u8>,
+}
+
+/// The size of the page in an image of this many pixels. When the image has
+/// the shape of the page but for the rounding of its sides, the page keeps
+/// its own shape: its longer side fills the image, and the other one ends
+/// within half a pixel of it. `fine` is how many samples make a pixel.
+fn scaled(page: &Page, size: [u32; 2], fine: f64) -> [f64; 2] {
+    let [fw, fh] = size.map(f64::from);
+    let (w, h) = page.size();
+    let k = if w > h { fw / w } else { fh / h };
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.5 * fine + 1e-6;
+    if near(w * k, fw) && near(h * k, fh) {
+        [w * k, h * k]
+    } else {
+        [fw, fh]
+    }
+}
+
+/// A page drawn once.
+struct Pass {
+    rgb: Vec<u8>,
+    // Pixels in which shapes may meet, counted as often as they do.
+    meetings: u64,
+    // There are patterns inside of patterns smaller than pixels.
+    patterns: bool,
+    // It was not given up on the way.
+    useful: bool,
+    complete: bool,
+}
+
+/// How a page is drawn once.
+#[derive(Clone, Copy)]
+struct Size {
+    pixels: [u32; 2],
+    // Samples along each side of a pixel.
+    fine: u32,
+    // How far the page is moved, in samples.
+    shift: [f64; 2],
+}
+
+/// Adds to each pixel's `sums` the `fine` by `fine` samples made for it.
+fn gather(from: &[u8], fine: usize, width: usize, sums: &mut [u32], threads: usize) {
+    let row = width * 3;
+    let part = (sums.len() / row).div_ceil(threads.max(1)).max(1);
+    std::thread::scope(|s| {
+        let work = |from: &[u8], sums: &mut [u32]| {
+            for (from, sums) in from
+                .chunks_exact(row * fine * fine)
+                .zip(sums.chunks_exact_mut(row))
+            {
+                for line in from.chunks_exact(row * fine) {
+                    for (sum, px) in sums.chunks_exact_mut(3).zip(line.chunks_exact(3 * fine)) {
+                        for p in px.chunks_exact(3) {
+                            for k in 0..3 {
+                                sum[k] += u32::from(p[k]);
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        for (from, sums) in from
+            .chunks(part * row * fine * fine)
+            .zip(sums.chunks_mut(part * row))
+        {
+            s.spawn(move || work(from, sums));
+        }
+    });
+}
+
+struct Band<'b> {
+    layers: Vec<Layer<'b>>,
+    // The bytes of the result, until there is a layer.
+    out: Option<&'b mut [u8]>,
+    // Batches painted here so far.
+    batches: usize,
+}
+
+/// A batch on its way to the page.
+struct Job {
+    batch: Batch,
+    // For each band, its items.
+    bins: Vec<Vec<u32>>,
+    // Items whose edges several bands need.
+    wide: Vec<u32>,
+    next_wide: AtomicUsize,
+    number: usize,
+    last: bool,
+    next_shader: AtomicUsize,
+    next_band: AtomicUsize,
+    done_bands: AtomicUsize,
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: VecDeque<Arc<Job>>,
+    // Jobs that are painted, all of them before the ones in `jobs`.
+    done: usize,
+    closed: bool,
+}
+
+/// The page being painted, cut into bands. While the page is read, other
+/// threads paint what has been read so far.
+struct Stage<'b> {
+    view: Box4,
+    bands: Vec<(Mutex<Band<'b>>, Condvar)>,
+    // Pixels at the edges of shapes, over and over.
+    partly: AtomicU64,
+    // The time was up before everything was painted.
+    late: AtomicBool,
+    // Painters that have nothing to do.
+    idle: AtomicUsize,
+    // With more of them than this, what is painted is of no use.
+    enough: u64,
+    queue: Mutex<Queue>,
+    changed: Condvar,
+}
+
+/// Lets the painters go home, also when reading the page fails.
+struct Closer<'a, 'b>(&'a Stage<'b>);
+
+impl Drop for Closer<'_, '_> {
+    fn drop(&mut self) {
+        lock(&self.0.queue).closed = true;
+        self.0.changed.notify_all();
+    }
+}
+
+fn wait<'a, T>(c: &Condvar, g: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
+    c.wait(g).unwrap_or_else(PoisonError::into_inner)
+}
+
+impl<'b> Stage<'b> {
+    fn new(width: u32, height: u32, out: &'b mut [u8], enough: u64) -> Self {
+        let row = width as usize * 3;
+        Self {
+            view: [0, 0, width as i32, height as i32],
+            bands: out
+                .chunks_mut(row * BAND_ROWS as usize)
+                .map(|out| {
+                    let band = Band {
+                        layers: Vec::new(),
+                        out: Some(out),
+                        batches: 0,
+                    };
+                    (Mutex::new(band), Condvar::new())
+                })
+                .collect(),
+            partly: AtomicU64::new(0),
+            late: AtomicBool::new(false),
+            idle: AtomicUsize::new(0),
+            enough,
+            queue: Mutex::default(),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn box_of(&self, band: usize) -> Box4 {
+        let y0 = band as i32 * BAND_ROWS;
+        [0, y0, self.view[2], (y0 + BAND_ROWS).min(self.view[3])]
+    }
+
+    /// Paints until there is nothing more to come.
+    fn serve(&self, painter: &mut Painter) {
+        let mut number = 0;
+        let mut queue = lock(&self.queue);
+        loop {
+            number = number.max(queue.done);
+            if let Some(job) = queue.jobs.get(number - queue.done).cloned() {
+                drop(queue);
+                self.work(&job, painter);
+                if job.last {
+                    return;
+                }
+                drop(job);
+                number += 1;
+                queue = lock(&self.queue);
+            } else if queue.closed {
+                return;
+            } else {
+                self.idle.fetch_add(1, Ordering::Relaxed);
+                queue = wait(&self.changed, queue);
+                self.idle.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    // Takes part in painting a batch, as long as it has bands nobody has
+    // taken.
+    fn work(&self, job: &Job, painter: &mut Painter) {
+        let batch = &job.batch;
+        while let Some(s) = batch
+            .shaders
+            .get(job.next_shader.fetch_add(1, Ordering::Relaxed))
+        {
+            s.prepare();
+        }
+        while let Some(i) = job.wide.get(job.next_wide.fetch_add(1, Ordering::Relaxed)) {
+            painter.outline_whole(batch, *i);
+        }
+        loop {
+            let k = job.next_band.fetch_add(1, Ordering::Relaxed);
+            let Some((band, painted)) = self.bands.get(k) else {
+                return;
+            };
+            let mut band = lock(band);
+            // Another thread may still be painting an earlier batch here.
+            while band.batches < job.number {
+                band = wait(painted, band);
+            }
+            self.band(k, job, &mut band, painter);
+            band.batches += 1;
+            if painter.is_late() {
+                self.late.store(true, Ordering::Relaxed);
+            }
+            self.partly.fetch_add(painter.partly(), Ordering::Relaxed);
+            drop(band);
+            painted.notify_all();
+            if job.done_bands.fetch_add(1, Ordering::AcqRel) + 1 == self.bands.len() {
+                let mut queue = lock(&self.queue);
+                queue.done += 1;
+                queue.jobs.pop_front();
+                drop(queue);
+                self.changed.notify_all();
+            }
+        }
+    }
+
+    fn band(&self, k: usize, job: &Job, band: &mut Band<'b>, painter: &mut Painter) {
+        let items = &job.bins[k];
+        if items.is_empty() && !job.last
+            || self.partly.load(Ordering::Relaxed) > self.enough
+            || self.late.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        let Band { layers, out, .. } = band;
+        let b = self.box_of(k);
+        painter.enter(b);
+        if layers.is_empty()
+            && let Some(out) = out.take()
+        {
+            layers.push(Layer::paper(b, out));
+        }
+        painter.batch(&job.batch, items, layers);
+        if job.last {
+            while layers.len() > 1 {
+                painter.pop(layers);
+            }
+            if let Some(mut l) = layers.pop() {
+                l.finish();
+                painter.recycle(l);
+            }
+        }
+    }
+}
+
+/// A painter that goes back to the document after the page.
+struct Hired<'a> {
+    painter: Box<Painter>,
+    home: &'a Mutex<Vec<Box<Painter>>>,
+}
+
+impl Drop for Hired<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            // Its buffers may be half done.
+            return;
+        }
+        let mut painter = std::mem::take(&mut self.painter);
+        painter.rest();
+        let mut home = lock(self.home);
+        if home.len() < THREADS_MAX {
+            home.push(painter);
+        }
+    }
+}
+
+/// Hands the batches of a page to the stage, in order.
+pub(crate) struct Press<'a, 'b> {
+    stage: &'a Stage<'b>,
+    hired: Hired<'a>,
+    // The bands of the groups that are open.
+    open: Vec<[usize; 2]>,
+    sent: usize,
+    // How many batches may wait to be painted.
+    ahead: usize,
+}
+
+impl Press<'_, '_> {
+    /// Whether nobody has anything to paint.
+    pub(crate) fn hungry(&self) -> bool {
+        self.ahead > 0 && self.stage.idle.load(Ordering::Relaxed) >= self.ahead
+    }
+
+    // Which items each band has to paint.
+    fn sort(&mut self, batch: &Batch) -> (Vec<Vec<u32>>, Vec<u32>) {
+        let n = self.stage.bands.len();
+        let mut bins: Vec<Vec<u32>> = vec![Vec::new(); n];
+        let mut wide = Vec::new();
+        for (i, item) in batch.items.iter().enumerate() {
+            let b = item.bounds;
+            let mut r = if b[1] >= b[3] || b[0] >= b[2] {
+                [0, 0]
+            } else {
+                [
+                    (b[1].max(0) / BAND_ROWS) as usize,
+                    (((b[3] - 1).max(0) / BAND_ROWS) as usize + 1).min(n),
+                ]
+            };
+            match &item.shape {
+                Shape::Push(_) => self.open.push(r),
+                Shape::Pop => r = self.open.pop().unwrap_or([0, 0]),
+                _ => {}
+            }
+            if r[1] > r[0] + 1 && matches!(item.shape, Shape::Fill { .. } | Shape::Stroke { .. }) {
+                wide.push(i as u32);
+            }
+            for bin in bins.iter_mut().take(r[1]).skip(r[0]) {
+                bin.push(i as u32);
+            }
+        }
+        (bins, wide)
+    }
+
+    /// Has a batch painted over what is there. After the last one the pixels
+    /// are written out.
+    pub(crate) fn paint(&mut self, batch: Batch, last: bool) {
+        let (bins, wide) = self.sort(&batch);
+        let job = Job {
+            batch,
+            bins,
+            wide,
+            next_wide: AtomicUsize::new(0),
+            number: self.sent,
+            last,
+            next_shader: AtomicUsize::new(0),
+            next_band: AtomicUsize::new(0),
+            done_bands: AtomicUsize::new(0),
+        };
+        self.sent += 1;
+        let stage = self.stage;
+        let ahead = if last { 0 } else { self.ahead };
+        let mut queue = lock(&stage.queue);
+        queue.jobs.push_back(Arc::new(job));
+        stage.changed.notify_all();
+        // Rather than wait for the painters, help them.
+        while self.sent - queue.done > ahead {
+            let n = stage.bands.len();
+            let open = |j: &&Arc<Job>| j.next_band.load(Ordering::Relaxed) < n;
+            if let Some(job) = queue.jobs.iter().find(open).cloned() {
+                drop(queue);
+                stage.work(&job, &mut self.hired.painter);
+                queue = lock(&stage.queue);
+            } else {
+                queue = wait(&stage.changed, queue);
+            }
+        }
+    }
+}
+
+fn threads_of(options: &RenderOptions) -> usize {
+    match options.threads {
+        0 => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
+        n => n,
+    }
+    .min(THREADS_MAX)
+}
+
+impl Document {
+    /// Draws a page stretched over `width` by `height` pixels.
+    ///
+    /// Damage never makes this fail: what cannot be read is left out.
+    ///
+    /// # Errors
+    /// [`Error::PageSize`] when a side is zero or too large.
+    pub fn render(
+        self: &Arc<Self>,
+        page: &Page,
+        width: u32,
+        height: u32,
+        options: &RenderOptions,
+    ) -> Result<Bitmap, Error> {
+        let mut image = Bitmap {
+            width,
+            height,
+            rgb: Vec::new(),
+        };
+        self.render_into(page, &mut image, options)?;
+        Ok(image)
+    }
+
+    /// Draws a page over an image, which keeps its size and its memory: this
+    /// is quicker than a new image for every page.
+    ///
+    /// # Errors
+    /// [`Error::PageSize`] when a side is zero or too large.
+    pub fn render_into(
+        self: &Arc<Self>,
+        page: &Page,
+        image: &mut Bitmap,
+        options: &RenderOptions,
+    ) -> Result<(), Error> {
+        let (width, height) = (image.width, image.height);
+        if width == 0 || height == 0 || width > SIDE_MAX || height > SIDE_MAX {
+            return Err(Error::PageSize);
+        }
+        let to = std::mem::take(&mut image.rgb);
+        let begun = Instant::now();
+        let limit = options.time_limit.map(|t| begun + t);
+        let whole = Size {
+            pixels: [width, height],
+            fine: 1,
+            shift: [0.0; 2],
+        };
+        let mut first = {
+            // A page that is mostly edges need not be finished before it is
+            // drawn better.
+            let enough = options.refine.map_or(u64::MAX, |_| {
+                u64::from(width) * u64::from(height) * MEETINGS_ENOUGH
+            });
+            self.pass(page, whole, limit, enough, options, to)
+        };
+        let mut rgb = std::mem::take(&mut first.rgb);
+        let mut finer = false;
+        let pixels = f64::from(width) * f64::from(height);
+        if let Some(more) = options.refine
+            && first.complete
+            && (first.patterns || first.meetings as f64 > pixels * MEETINGS_MIN)
+            && begun.elapsed() < more
+        {
+            finer = self.refine(page, &mut rgb, [width, height], begun, options);
+        }
+        if !first.useful && !finer {
+            rgb = self.pass(page, whole, limit, u64::MAX, options, rgb).rgb;
+        }
+        image.rgb = rgb;
+        Ok(())
+    }
+
+    // Draws the page again with many samples in each pixel, as many as there
+    // is time for. `false` leaves `rgb` as it is.
+    fn refine(
+        self: &Arc<Self>,
+        page: &Page,
+        rgb: &mut [u8],
+        pixels: [u32; 2],
+        begun: Instant,
+        options: &RenderOptions,
+    ) -> bool {
+        let end = begun + options.refine.unwrap_or_default();
+        let left = || end.saturating_duration_since(Instant::now()).as_secs_f64();
+        let most = SIDE_MAX / pixels[0].max(pixels[1]);
+        let mut fine = if begun.elapsed() < FINE_AFTER { 8 } else { 4 }.min(most);
+        let row = pixels[0] as usize;
+        let mut sums = Vec::new();
+        let add = |fine: u32, shift: [f64; 2], sums: &mut Vec<u32>, until: Instant| {
+            let start = Instant::now();
+            let size = Size {
+                pixels,
+                fine,
+                shift,
+            };
+            let samples = self.pass(page, size, Some(until), u64::MAX, options, Vec::new());
+            if !samples.complete {
+                return None;
+            }
+            sums.resize(rgb.len(), 0);
+            gather(&samples.rgb, fine as usize, row, sums, threads_of(options));
+            Some(start.elapsed().as_secs_f64())
+        };
+        let took = loop {
+            if fine < 2 {
+                return false;
+            }
+            // What is left after this is for a cheaper try.
+            let share = if fine > 4 { 2.0 / 3.0 } else { 1.0 };
+            let until = Instant::now() + Duration::from_secs_f64(left() * share);
+            if let Some(t) = add(fine, [0.0; 2], &mut sums, until) {
+                break t;
+            }
+            if fine <= 4 {
+                return false;
+            }
+            fine /= 2;
+        };
+        let mut count = fine * fine;
+        let passes = (1 + (left() / (took * SPARE)) as usize).min(SHIFTS_MAX);
+        let mut more = Vec::new();
+        if took * FINER_TIMES < left() && fine * 2 <= most {
+            // It was easy: as fine again.
+            if add(fine * 2, [0.0; 2], &mut more, end).is_some() {
+                sums = more;
+                count = 4 * fine * fine;
+            }
+        } else if passes >= 3 {
+            // Several drawings, each moved a little. Together the samples
+            // are at as many places from left to right as there are drawings,
+            // times `fine`, and from top to bottom too.
+            let n = ((passes - 1) | 1) as i32;
+            more.clone_from(&sums);
+            let part = |k: i32| f64::from((k + n / 2).rem_euclid(n) - n / 2) / f64::from(n);
+            let all = (1..=n / 2)
+                .flat_map(|k| [k, -k])
+                .all(|k| add(fine, [part(k), part(2 * k)], &mut more, end).is_some());
+            if all {
+                sums = more;
+                count *= n as u32;
+            }
+        }
+        for (v, sum) in rgb.iter_mut().zip(&sums) {
+            *v = ((sum + count / 2) / count) as u8;
+        }
+        true
+    }
+
+    // Draws a page once. With `fine` above 1 it is that many times larger,
+    // and every pixel is asked once whether it is in a shape.
+    fn pass(
+        self: &Arc<Self>,
+        page: &Page,
+        size: Size,
+        limit: Option<Instant>,
+        enough: u64,
+        options: &RenderOptions,
+        mut rgb: Vec<u8>,
+    ) -> Pass {
+        let fine = size.fine;
+        let [width, height] = size.pixels.map(|v| v * fine);
+        let threads = threads_of(options);
+        // White comes later, from the threads that touch the memory first.
+        let bytes = width as usize * height as usize * 3;
+        if rgb.capacity() < bytes {
+            rgb = vec![0; bytes];
+        } else {
+            rgb.resize(bytes, 0);
+        }
+        let stage = Stage::new(width, height, &mut rgb, enough);
+        let hire = || {
+            let mut painter = lock(&self.painters)
+                .pop()
+                .unwrap_or_else(|| Box::new(Painter::with(self.glyphs.clone())));
+            painter.begin(enough / 4, limit.filter(|_| fine > 1), fine > 1);
+            Hired {
+                painter,
+                home: &self.painters,
+            }
+        };
+        let start = |name: &str| {
+            std::thread::Builder::new()
+                .name(name.into())
+                .stack_size(STACK_BYTES)
+        };
+        let mut shared = Shared::default();
+        shared.deadline = limit;
+        shared.threads = threads;
+        shared.fine = if fine > 1 { fine } else { 0 };
+        let complete = std::thread::scope(|s| {
+            let _closer = Closer(&stage);
+            let press = Press {
+                stage: &stage,
+                hired: hire(),
+                open: Vec::new(),
+                sent: 0,
+                ahead: if threads > 1 { BATCHES_AHEAD } else { 0 },
+            };
+            let shared = &mut shared;
+            // The reader paints as well when nobody else does.
+            let read = || self.draw(page, size, options, press, shared);
+            let reader = start("read").spawn_scoped(s, read);
+            for _ in 1..threads {
+                let _ = start("paint").spawn_scoped(s, || stage.serve(&mut hire().painter));
+            }
+            reader.is_ok_and(|reader| reader.join().unwrap_or(false))
+        });
+        let complete = complete && !stage.late.load(Ordering::Relaxed);
+        let meetings = shared.meetings + stage.partly.load(Ordering::Relaxed);
+        drop(stage);
+        Pass {
+            rgb,
+            meetings,
+            patterns: shared.patterns,
+            useful: meetings <= enough,
+            complete,
+        }
+    }
+
+    // Whether all of the page was read in time.
+    fn draw(
+        self: &Arc<Self>,
+        page: &Page,
+        size: Size,
+        options: &RenderOptions,
+        press: Press<'_, '_>,
+        shared: &mut Shared,
+    ) -> bool {
+        let [width, height] = size.pixels.map(|v| v * size.fine);
+        let b = page.bounds;
+        let (w, h) = (b[2] - b[0], b[3] - b[1]);
+        let [fw, fh] = scaled(page, [width, height], f64::from(size.fine));
+        // User space has y up, pixels have it down.
+        let base = Matrix::translate(-b[0], -b[1]);
+        let turn = match page.rotate {
+            90 => Matrix([0.0, 1.0 / w, 1.0 / h, 0.0, 0.0, 0.0]),
+            180 => Matrix([-1.0 / w, 0.0, 0.0, 1.0 / h, 1.0, 0.0]),
+            270 => Matrix([0.0, -1.0 / w, -1.0 / h, 0.0, 1.0, 1.0]),
+            _ => Matrix([1.0 / w, 0.0, 0.0, -1.0 / h, 0.0, 1.0]),
+        };
+        let [dx, dy] = size.shift;
+        let ctm = base
+            .then(&turn)
+            .then(&Matrix::scale(fw, fh))
+            .then(&Matrix::translate(dx, dy));
+        let view = [0, 0, width as i32, height as i32];
+        let mut run = Interp::new(
+            self.clone(),
+            shared,
+            Arc::new(Layers::read(self)),
+            Output::Press(press),
+            ctm,
+            view,
+            view.map(f64::from),
+            0,
+        );
+        run.back = Some(Back {
+            page: b,
+            rotate: page.rotate,
+            size: [fw, fh],
+            shift: size.shift,
+            then: Matrix::IDENTITY,
+        });
+        let res = page.resources.dict().cloned();
+        let contents = page.dict.raw(b"Contents").cloned().unwrap_or(Obj::Null);
+        run.page(&contents, &res);
+        if !options.without_annotations
+            && let Obj::Arr(list) = self.get(&page.dict, b"Annots")
+        {
+            for a in list.iter() {
+                if let Some(a) = self.resolve(a).dict() {
+                    run.annotation(a);
+                }
+            }
+        }
+        let complete = !run.stopped;
+        let _ = run.finish();
+        complete
+    }
+}

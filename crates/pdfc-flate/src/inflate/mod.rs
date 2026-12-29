@@ -11,7 +11,7 @@ use crate::InflateError;
 use crate::tables::{FIXED_DIST_LENGTHS, FIXED_LITLEN_LENGTHS};
 use bits::BitReader;
 use output::Output;
-pub(crate) use output::Progress;
+pub(crate) use output::{Parts, Progress};
 use table::{Alphabet, DistTable, LitLenTable};
 
 /// Initial output size guess, as a multiple of the input size, for streams
@@ -76,6 +76,18 @@ pub(crate) fn decode(
         status,
         adler,
     }
+}
+
+/// Like [`decode`], handing the output over in parts as it is decoded.
+pub(crate) fn decode_parts(
+    input: &[u8],
+    limit: usize,
+    adler_requested: bool,
+    parts: Parts<'_>,
+) -> (Result<usize, InflateError>, Option<u32>) {
+    let mut out = Output::in_parts(limit, adler_requested, parts);
+    let status = decode_blocks(input, &mut out);
+    (status, out.finish_parts())
 }
 
 /// Decodes with the decoder compiled for BMI2 when the CPU has it: its

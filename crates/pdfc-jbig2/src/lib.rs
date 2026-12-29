@@ -1,6 +1,13 @@
-//! Bounded decoder for PDF-embedded sequential JBIG2 pages (ITU-T T.88).
+//! Bounded decoders for PDF-embedded JBIG2 pages (ITU-T T.88).
 //!
-//! [decode] accepts a finite page, optional global symbol dictionaries,
+//! [`decode_image`] is the entry point for viewers. It covers all region
+//! types, arithmetic, Huffman and MMR coding, custom tables, refinement,
+//! halftones and stripes, admits pages of up to 2³⁰ pixels by default, and
+//! keeps what it decoded before any damage. [`Limits`] bound its memory and
+//! work. The color extension of T.88 is not supported.
+//!
+//! [decode] is strict. It covers a subset of the format and rejects the whole
+//! page on any error, for tools that must not alter an image. It accepts a finite page, optional global symbol dictionaries,
 //! immediate generic and text regions, and an optional end-of-page segment.
 //! Generic bitmaps use MMR or arithmetic templates 0–3 with adaptive pixels
 //! and optional typical prediction. Text supports arithmetic strips, both
@@ -8,7 +15,7 @@
 //! tables B.1–B.5 and raw or MMR collective bitmaps. Huffman text supports
 //! default tables B.6, B.8 and B.11 without refinement.
 //!
-//! Regions must fit the page. Symbols are clipped to their text region.
+//! For [decode], regions must fit the page. Symbols are clipped to their text region.
 //! Page composition supports OR and explicitly permitted REPLACE. Standalone
 //! files, stripes, unknown segment lengths, custom Huffman tables, pattern
 //! dictionaries, halftones and standalone refinement regions are unsupported.
@@ -17,8 +24,10 @@ mod arithmetic;
 mod generic;
 mod refinement;
 mod symbols;
+mod viewer;
 use std::fmt;
 use symbols::Store;
+pub use viewer::{Limits, Picture, decode_image};
 
 fn buffer(len: usize) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();

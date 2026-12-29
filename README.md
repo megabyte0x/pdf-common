@@ -52,14 +52,15 @@ A group also brings in the crates it's built on. For example, `read` needs the i
 | `pdfc-content` | PDF content interpreter | Page traversal, graphics state, images and nested form events |
 | `pdfc-text` | pdf.js, PyMuPDF | Text, glyph positions, outlines and destinations |
 | `pdfc-render` | PDFium, pdf.js | Rasterize page content with embedded or caller-supplied fonts |
+| `pdfc-view` | MuPDF, PDFium | Draw any page the way a viewer does: tolerant reading, all font and image kinds, blending, patterns and very heavy pages, on all cores (not in 0.1.0) |
 | `pdfc-build` | pdf-lib, jsPDF, krilla | Drawing, fonts, images, embedded pages and basic HTML text, and [tagged PDF/UA documents](docs/ACCESSIBILITY.md) |
 | `pdfc-ua` | veraPDF | Structure tree reader and [PDF/UA-1 and PDF/UA-2 checks](docs/ACCESSIBILITY.md) of what software can test, and [tags for files without them](docs/ACCESSIBILITY.md#tag-a-file-that-has-no-tags) |
 | `pdfc-sign` | pyHanko, OpenSSL | [Verifies PDF signatures](docs/PDF20.md#verifying-signatures): certificates, CMS and CAdES containers, timestamps, revocation, and what each signature covers. [Signs](docs/PDF20.md#signing) through a signer you supply; holds no keys |
 | `pdfc-compress` | Ghostscript | Stream recompression, optional JPEG downsampling and font subsetting, and a [closed PDF/A subset](docs/MEG-117.md) |
 | `pdfc-office` | LibreOffice | [DOCX, XLSX and PPTX conversion and limits](docs/MEG-117.md) |
 | `pdfc-ccitt` | T.4 / T.6 | Group 3 and Group 4 monochrome fax decoding |
-| `pdfc-jbig2` | T.88 | Embedded single-page JBIG2 with generic and text regions using MMR, arithmetic and limited Huffman coding |
-| `pdfc-jpx` | JPEG 2000 Part 1 | 8-bit grayscale and RGB JP2 and J2K, lossless or lossy, with one tile and up to seven decompositions |
+| `pdfc-jbig2` | T.88 | Embedded single-page JBIG2: a tolerant decoder for all region types and coders, and a strict one for generic and text regions |
+| `pdfc-jpx` | JPEG 2000 Part 1 | Any JP2 or J2K image, lossless or lossy, at full or reduced size and on several threads |
 | `pdfc-color` | PDF color spaces | Indexed RGB, CalGray, Lab, Separation, DeviceN and gray, RGB and CMYK ICC profiles |
 | `pdfc-shape` | OpenType | Positioned Latin, Arabic, Hebrew and selected Indic runs, and mixed-direction lines |
 | `pdfc-bench` | — | Head-to-heads against each replaced library on a std-only timing harness. The only crate allowed external dependencies (the compared libraries themselves); never shipped |

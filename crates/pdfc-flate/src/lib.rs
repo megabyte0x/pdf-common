@@ -251,3 +251,38 @@ pub fn zlib_decompress_with_progress(
 ) -> Result<Vec<u8>, InflateError> {
     zlib::decompress(data, options, Some(progress))
 }
+
+/// Decompresses a zlib stream like [`zlib_decompress_with`], handing the
+/// output to `part` piece by piece instead of returning it.
+///
+/// Only a few hundred kilobytes are held at any time, so very large streams
+/// cost little memory and what they decode to stays in cache. The pieces
+/// follow each other without gaps. When decompression fails, those decoded
+/// before the damage have been handed over.
+///
+/// # Errors
+///
+/// As [`zlib_decompress_with`].
+///
+/// # Examples
+///
+/// ```
+/// use pdfc_flate::{InflateOptions, zlib_compress, zlib_decompress_parts};
+///
+/// let data = vec![7u8; 1_000_000];
+/// let packed = zlib_compress(&data, 6);
+/// let mut count = 0;
+/// zlib_decompress_parts(&packed, &InflateOptions::default(), &mut |part| {
+///     assert!(part.iter().all(|&b| b == 7));
+///     count += part.len();
+/// })?;
+/// assert_eq!(count, data.len());
+/// # Ok::<(), pdfc_flate::InflateError>(())
+/// ```
+pub fn zlib_decompress_parts(
+    data: &[u8],
+    options: &InflateOptions,
+    part: &mut dyn FnMut(&[u8]),
+) -> Result<(), InflateError> {
+    zlib::decompress_parts(data, options, part)
+}

@@ -23,12 +23,13 @@ const LPS: [usize; 47] = [
 // the predicted symbol in bit 0. Indices fold in the polarity switches.
 type State = u64;
 const STATE_COUNT: usize = 94;
-const ESTIMATE_MASK: State = 0xffff << 48;
+const ESTIMATE_SHIFT: u32 = 48;
+const ESTIMATE_MASK: State = 0xffff << ESTIMATE_SHIFT;
 const RARE_SHIFT: u32 = 16;
 const COMMON_SHIFT: u32 = 8;
 
 // Padded so that a byte index needs no range check.
-static STATES: [State; 256] = {
+const STATE_TABLE: [State; 256] = {
     let mut table = [0; 256];
     let mut i = 0;
     while i < STATE_COUNT {
@@ -45,9 +46,17 @@ static STATES: [State; 256] = {
     }
     table
 };
+static STATES: [State; 256] = STATE_TABLE;
 
 const CONTEXT_COUNT: usize = 19;
 const CONTEXT_MASK: usize = 31;
+const INITIAL_CONTEXTS: [State; CONTEXT_MASK + 1] = {
+    let mut contexts = [STATE_TABLE[0]; CONTEXT_MASK + 1];
+    contexts[0] = STATE_TABLE[2 * 4];
+    contexts[17] = STATE_TABLE[2 * 3];
+    contexts[18] = STATE_TABLE[2 * 46];
+    contexts
+};
 const HALF: u64 = 1 << 63;
 const MAX_PADDING_BYTES: u8 = 3;
 
@@ -67,6 +76,8 @@ struct Source<'a> {
     // Latched instead of returned, so decisions stay infallible. `Mq::pass`
     // reports it before anything uses the samples of that pass.
     failed: bool,
+    // A tolerant source supplies ones forever once its data ends.
+    tolerant: bool,
 }
 impl Source<'_> {
     // Return the next bits and their count, at most 32. After a failure
@@ -89,12 +100,14 @@ impl Source<'_> {
                 self.last = byte;
                 return (u32::from(byte), if stuffed { 7 } else { 8 });
             }
-            self.failed = true;
-        } else if self.padding == MAX_PADDING_BYTES {
-            self.failed = true;
+            // A marker ends the data for good.
+            self.data = &[];
+            self.padding = self.padding.saturating_add(1);
+            self.failed = !self.tolerant;
         } else {
             // Termination permits the decoder to read into a virtual marker.
-            self.padding += 1;
+            self.failed |= !self.tolerant && self.padding >= MAX_PADDING_BYTES;
+            self.padding = self.padding.saturating_add(1);
             self.last = 0xff;
         }
         (0xff, 8)
@@ -108,27 +121,62 @@ pub(super) struct Mq<'a> {
 }
 impl<'a> Mq<'a> {
     pub(super) fn new(data: &'a [u8]) -> Result<Self, Error> {
-        let (&last, data) = data.split_first().ok_or(Error::Malformed)?;
-        let mut contexts = [STATES[0]; CONTEXT_MASK + 1];
-        contexts[0] = STATES[2 * 4];
-        contexts[17] = STATES[2 * 3];
-        contexts[18] = STATES[2 * 46];
-        let mut mq = Self {
+        if data.is_empty() {
+            return Err(Error::Malformed);
+        }
+        let mut mq = Self::idle(false);
+        mq.restart(data)?;
+        Ok(mq)
+    }
+
+    /// A coder with initial contexts that waits for its first segment.
+    /// A `tolerant` one never fails.
+    pub(super) fn idle(tolerant: bool) -> Self {
+        Self {
             source: Source {
-                data,
-                last,
+                data: &[],
+                last: 0xff,
                 padding: 0,
                 failed: false,
+                tolerant,
             },
             interval: Interval {
                 a: HALF,
-                c: u64::from(last) << 48,
+                c: 0,
                 remaining: 0,
             },
-            contexts,
+            contexts: INITIAL_CONTEXTS,
+        }
+    }
+
+    /// Start a codeword segment and keep the contexts.
+    pub(super) fn restart(&mut self, data: &'a [u8]) -> Result<(), Error> {
+        // An empty segment reads as ones.
+        let (last, data) = data
+            .split_first()
+            .map_or((0xff, data), |(&b, rest)| (b, rest));
+        self.source = Source {
+            data,
+            last,
+            padding: 0,
+            failed: false,
+            tolerant: self.source.tolerant,
         };
-        mq.pass(|coder| coder.shift(7))?;
-        Ok(mq)
+        self.interval = Interval {
+            a: HALF,
+            c: u64::from(last) << 48,
+            remaining: 0,
+        };
+        self.pass(|coder| coder.shift(7))
+    }
+
+    pub(super) fn reset_contexts(&mut self) {
+        self.contexts = INITIAL_CONTEXTS;
+    }
+
+    /// Virtual bytes supplied since the segment ran out.
+    pub(super) fn padding(&self) -> usize {
+        usize::from(self.source.padding)
     }
 
     // Run one coding pass on a private copy of the interval. Nothing takes
@@ -176,6 +224,48 @@ impl Coder<'_, '_> {
         }
         *remaining -= count;
         *c <<= count;
+    }
+
+    /// Take `n` zeros in one step if that is what comes next and none of
+    /// them changes the context. Otherwise do nothing.
+    #[expect(
+        clippy::inline_always,
+        reason = "Keeping MQ interval state in the pass loop improves both JPX benchmarks"
+    )]
+    #[inline(always)]
+    pub(super) fn skip_zeros(&mut self, ctx: usize, n: u32) -> bool {
+        debug_assert!(n <= 16);
+        let state = self.contexts[ctx & CONTEXT_MASK];
+        let total = (state >> ESTIMATE_SHIFT) * u64::from(n);
+        if state & 1 != 0 || total >= HALF >> ESTIMATE_SHIFT {
+            return false;
+        }
+        let total = total << ESTIMATE_SHIFT;
+        let Interval { a, c, .. } = &mut self.interval;
+        if *a - HALF < total || *c < total {
+            return false;
+        }
+        *a -= total;
+        *c -= total;
+        true
+    }
+
+    /// The same as [`Self::bit`], faster where the common symbol prevails.
+    #[expect(
+        clippy::inline_always,
+        reason = "Keeping MQ interval state in the pass loop improves both JPX benchmarks"
+    )]
+    #[inline(always)]
+    pub(super) fn skewed_bit(&mut self, ctx: usize) -> bool {
+        let state = self.contexts[ctx & CONTEXT_MASK];
+        let q = state & ESTIMATE_MASK;
+        let rest = self.interval.a - q;
+        if rest >= HALF && self.interval.c >= q {
+            self.interval.a = rest;
+            self.interval.c -= q;
+            return state & 1 != 0;
+        }
+        self.bit(ctx)
     }
 
     #[expect(
@@ -322,6 +412,45 @@ mod tests {
             assert_eq!(result, Err(Error::Malformed));
             assert_eq!(mq.pass(|_| ()), Err(Error::Malformed));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn shortcuts_match_single_decisions() -> Result<(), Error> {
+        // Mostly zeros, so that long runs come up in every state.
+        let data: Vec<u8> = (0..4000_u32)
+            .map(|i| if i % 9 == 0 { 0x51 } else { 0 })
+            .collect();
+        let mut plain = Mq::idle(true);
+        plain.restart(&data)?;
+        let mut quick = Mq::idle(true);
+        quick.restart(&data)?;
+        let mut skipped = 0;
+        for i in 0..20_000 {
+            let n = 1 + i % 16;
+            if quick.pass(|coder| coder.skip_zeros(17, n))? {
+                skipped += n;
+                assert!(!plain.pass(|coder| (0..n).any(|_| coder.bit(17)))?);
+            } else {
+                let expected = plain.pass(|coder| coder.bit(17))?;
+                assert_eq!(quick.pass(|coder| coder.skewed_bit(17))?, expected);
+            }
+        }
+        assert!(skipped > 1000, "{skipped}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_tolerant_coder_reads_ones_after_a_marker() -> Result<(), Error> {
+        let mut marker = Mq::idle(true);
+        marker.restart(&[0x12, 0xff, 0x90, 0x12, 0x34])?;
+        let mut end = Mq::idle(true);
+        end.restart(&[0x12])?;
+        for i in 0..2000 {
+            let ctx = i % CONTEXT_COUNT;
+            assert_eq!(marker.pass(|c| c.bit(ctx))?, end.pass(|c| c.bit(ctx))?);
+        }
+        assert!(end.padding() > 3);
         Ok(())
     }
 }

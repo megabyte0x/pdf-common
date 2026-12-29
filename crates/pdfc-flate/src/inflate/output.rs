@@ -28,6 +28,10 @@ pub(super) const FAST_ROOM_BYTES: usize = MATCH_LENGTH_MAX;
 /// Bytes zero-filled ahead of the write position at a time.
 const ZERO_STEP_BYTES: usize = 32 << 10;
 
+/// Size of the buffer of an output handed over in parts, which holds the
+/// window and what is decoded until the next part. It fits in the L2 cache.
+const PART_BUFFER_BYTES: usize = 256 << 10;
+
 /// Largest piece of a stored block copied before it is checksummed, so the
 /// checksum reads it from the L1 cache.
 const STORED_PIECE_BYTES: usize = 16 << 10;
@@ -37,6 +41,12 @@ const STORED_PIECE_BYTES: usize = 16 << 10;
 const _: () = assert!(SLACK_BYTES >= 64);
 const _: () = assert!(CAPACITY_MIN <= CAPACITY_INITIAL_MAX);
 const _: () = assert!(FAST_ROOM_BYTES + SLACK_BYTES <= ZERO_STEP_BYTES);
+const _: () = assert!(
+    2 * WINDOW_SIZE_BYTES + STORED_PIECE_BYTES + FAST_ROOM_BYTES + SLACK_BYTES <= PART_BUFFER_BYTES
+);
+
+/// Callback that takes the output in parts: see [`crate::zlib_decompress_parts`].
+pub(crate) type Parts<'p> = &'p mut dyn FnMut(&[u8]);
 
 /// Decompressed bytes plus write cursor.
 pub(super) struct Output<'p> {
@@ -54,6 +64,12 @@ pub(super) struct Output<'p> {
     checked: usize,
     /// Caller's view of the output as it settles, if requested.
     progress: Option<Progress<'p>>,
+    /// Who takes the output in parts, if anyone. `buf` then only holds what
+    /// was not handed over yet and the window before it, and `limit` counts
+    /// from its start.
+    parts: Option<Parts<'p>>,
+    /// Bytes at the start of `buf` already handed over.
+    handed: usize,
 }
 
 impl<'p> Output<'p> {
@@ -81,7 +97,47 @@ impl<'p> Output<'p> {
             adler: adler.then(Adler32::new),
             checked: 0,
             progress,
+            parts: None,
+            handed: 0,
         }
+    }
+
+    /// An output that is handed over in parts and never held whole.
+    pub(super) fn in_parts(limit: usize, adler: bool, parts: Parts<'p>) -> Self {
+        let mut out = Self::new(PART_BUFFER_BYTES, limit, adler, None);
+        out.parts = Some(parts);
+        out
+    }
+
+    /// With an output in parts, hands over what is there and keeps only the
+    /// window, once the buffer is nearly full. The checksum must be up to
+    /// date.
+    fn hand_over(&mut self) {
+        let Some(parts) = &mut self.parts else {
+            return;
+        };
+        let room = STORED_PIECE_BYTES + FAST_ROOM_BYTES + SLACK_BYTES;
+        if self.pos + room <= PART_BUFFER_BYTES {
+            return;
+        }
+        parts(&self.buf[self.handed..self.pos]);
+        let gone = self.pos - WINDOW_SIZE_BYTES;
+        self.buf.copy_within(gone..self.pos, 0);
+        self.pos = WINDOW_SIZE_BYTES;
+        self.handed = self.pos;
+        self.checked = self.pos;
+        self.limit -= gone;
+    }
+
+    /// Hands over the last part. Returns the checksum if requested.
+    pub(super) fn finish_parts(mut self) -> Option<u32> {
+        self.update_checksum();
+        if let Some(parts) = &mut self.parts
+            && self.handed < self.pos
+        {
+            parts(&self.buf[self.handed..self.pos]);
+        }
+        self.adler.map(|adler| adler.finalize())
     }
 
     /// Hands the caller's progress callback, if any, the output so far:
@@ -130,7 +186,10 @@ impl<'p> Output<'p> {
         if self.pos >= self.fast_end() && self.pos + FAST_ROOM_BYTES <= self.limit {
             self.update_checksum();
             self.report_progress();
-            self.init_to(self.pos + FAST_ROOM_BYTES + SLACK_BYTES);
+            self.hand_over();
+            if self.pos >= self.fast_end() && self.pos + FAST_ROOM_BYTES <= self.limit {
+                self.init_to(self.pos + FAST_ROOM_BYTES + SLACK_BYTES);
+            }
         }
     }
 
@@ -139,6 +198,10 @@ impl<'p> Output<'p> {
     #[cold]
     fn init_to(&mut self, needed: usize) {
         let cap = self.limit.saturating_add(FAST_ROOM_BYTES + SLACK_BYTES);
+        let cap = match self.parts {
+            Some(_) => cap.min(PART_BUFFER_BYTES),
+            None => cap,
+        };
         let target = needed.max((self.buf.len() + ZERO_STEP_BYTES).min(cap));
         if target > self.buf.len() {
             self.buf.resize(target, 0);
@@ -180,6 +243,7 @@ impl<'p> Output<'p> {
         #[cfg(all(target_arch = "aarch64", pdfc_dotprod, target_endian = "little"))]
         if bytes.len() >= 256
             && self.progress.is_none()
+            && self.parts.is_none()
             && let Some(adler) = &mut self.adler
             && std::arch::is_aarch64_feature_detected!("dotprod")
             && std::arch::is_aarch64_feature_detected!("neon")
@@ -205,6 +269,7 @@ impl<'p> Output<'p> {
             self.pos += piece.len();
             self.update_checksum();
             self.report_progress();
+            self.hand_over();
         }
         assert!(self.pos <= self.limit && self.pos <= self.buf.len());
         Ok(())

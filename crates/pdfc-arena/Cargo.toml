@@ -1,0 +1,15 @@
+[package]
+name = "pdfc-arena"
+description = "PDF Arena adapter: draws pages of a PDF to PPM files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+pdfc-view.workspace = true
+
+[lints]
+workspace = true

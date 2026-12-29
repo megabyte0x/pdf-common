@@ -1,20 +1,59 @@
-//! JPEG 2000 Part 1 decoding for raw J2K and simple JP2 (gray or sRGB).
+//! JPEG 2000 Part 1 decoding (ITU-T T.800) for JP2 files and raw codestreams.
 //!
-//! Supports unsigned 8-bit gray and full-resolution RGB, optional inverse
-//! component transform, reversible 5/3 or irreversible 9/7, and up to seven
-//! decompositions. Requires a single zero-origin tile, tile part and layer,
-//! LRCP order, default precincts and standard MQ blocks without style flags.
-//! Quantization must be standard lossless or scalar expounded
+//! [`decode_image`] is for viewers. It reads any Part 1 image: tiles, tile
+//! parts, offsets and subsampling, up to 38 bits per sample, every
+//! progression order and code-block style, regions of interest, packed packet
+//! headers, both wavelets and component transforms, palettes and channel
+//! definitions. It can halve the image without decoding the detail, use
+//! several threads, and shows what it can of damaged data.
+//! [`read_header`] tells what is in a file, for choosing how far to reduce.
+//!
+//! ```
+//! # fn show(file: &[u8]) -> Result<(), pdfc_jpx::Error> {
+//! let header = pdfc_jpx::read_header(file)?;
+//! let options = pdfc_jpx::Options {
+//!     reduce: header.reduce_for(1000, 1400),
+//!     threads: 4,
+//!     ..Default::default()
+//! };
+//! let image = pdfc_jpx::decode_image(file, &options)?;
+//! assert!(image.width >= header.width.min(1000));
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! [`decode`] is strict, on one thread and with an exact memory budget from
+//! [`inspect`]. It takes unsigned 8-bit gray and full-resolution RGB, optional
+//! inverse component transform, reversible 5/3 or irreversible 9/7, and up to
+//! seven decompositions. Requires a single zero-origin tile, tile part and
+//! layer, LRCP order, default precincts and standard MQ blocks without style
+//! flags. Quantization must be standard lossless or scalar expounded
 //! (up to 17 nominal planes and 15 coded planes per block).
 //! Input is capped at 32 MiB, dimensions at 16384, pixels at 2^24 and blocks
-//! per component packet at 2^18. Use [`inspect`] to budget [`decode`].
+//! per component packet at 2^18.
 mod block;
+mod blocks;
+mod boxes;
+mod codestream;
+mod finish;
 mod header;
+mod image;
 mod mq;
 mod packet;
+mod parallel;
+mod passes;
+mod reconstruct;
+mod synthesis;
+mod tile;
 mod wavelet;
 use Error::{Limit, Malformed, Unsupported};
 use header::take;
+
+pub use boxes::ColorSpec;
+pub use image::{
+    Channel, ComponentHeader, Image, ImageHeader, Opacity, Options, Samples, decode_image,
+    read_header,
+};
 
 /// Failure while reading or reconstructing a codestream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

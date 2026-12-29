@@ -23,8 +23,8 @@ The libraries pdf-common rebuilds, what each crate covers, and where each one st
 | Standard | Crate | PDF consumer |
 | --- | --- | --- |
 | ITU T.4 / T.6 | `pdfc-ccitt` | CCITTFaxDecode and raw MMR for JBIG2 |
-| ITU T.88 | `pdfc-jbig2` | JBIG2Decode, generic and text regions with MMR, arithmetic and limited Huffman coding |
-| ITU T.800 | `pdfc-jpx` | JPXDecode, single-tile 8-bit grayscale and RGB subset |
+| ITU T.88 | `pdfc-jbig2` | JBIG2Decode: all region types with MMR, arithmetic and Huffman coding for viewers, and a strict subset |
+| ITU T.800 | `pdfc-jpx` | JPXDecode, all of Part 1 through `decode_image`; strict single-tile 8-bit grayscale and RGB subset through `decode` |
 | PDF color spaces and ICC | `pdfc-color` | Image samples, strokes and fills in `pdfc-render` |
 | OpenType layout | `pdfc-shape` | Positioned runs for `pdfc-build` using `pdfc-font` |
 
@@ -53,8 +53,8 @@ The libraries pdf-common rebuilds, what each crate covers, and where each one st
 
 | Engine | Licence | Covers | pdf-common crate | Status |
 | --- | --- | --- | --- | --- |
-| pdf.js | Apache-2.0 | Rendering pages, text extraction, outlines | `pdfc-content`, `pdfc-text`, `pdfc-render` | [Reading candidates and gaps](READING.md) |
-| PDFium | BSD-3-Clause | Viewing and editing | `pdfc-render` | Page rendering candidate, editing outside scope |
+| pdf.js | Apache-2.0 | Rendering pages, text extraction, outlines | `pdfc-view`, `pdfc-content`, `pdfc-text`, `pdfc-render` | [Reading candidates and gaps](READING.md) |
+| PDFium | BSD-3-Clause | Viewing and editing | `pdfc-view`, `pdfc-render` | `pdfc-view` draws pages; editing outside scope |
 | coherentpdf | AGPL-3.0-or-later | Page editing, splitting, merging, imposition and stamps | `pdfc-ops` | Also supports bookmarks, labels, attachments and metadata. Encryption on save in `pdfc-core` |
 | PyMuPDF | AGPL-3.0-only | Page boxes, redaction, image and font inventory | `pdfc-ops` | Redaction covers vector paths and shadings visually without removing them. Full text extraction and conversion pending |
 | Ghostscript | AGPL-3.0-only | Compression, PDF/A, rasterising | `pdfc-compress` | Stream recompression, JPEG downsampling, font subsetting and a [closed PDF/A subset](MEG-117.md). Rasterising is in `pdfc-render` |

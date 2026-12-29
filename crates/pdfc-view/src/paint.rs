@@ -1,0 +1,1740 @@
+//! Paints the display list into one band of the page.
+use crate::blend::{self, Source, blended, knocked};
+use crate::color::Rgb;
+use crate::edges::{Edge, FLATNESS, Kept, Sink, Speck, Traced, stroke};
+use crate::glyphs;
+use crate::list::{
+    BAND_ROWS, Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look,
+    Paint, Px, ShadeScratch, Shape, SoftMask, hollow, meet, outward,
+};
+use crate::path::{Matrix, Verb};
+use crate::raster::{Piece, Raster, Row, overlap};
+use std::collections::{HashMap, VecDeque};
+
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+/// Clip and mask planes kept for the band being painted.
+const PLANES_MAX: usize = 32;
+/// Shapes with a shorter side, in pixels, are not worth a closer look.
+const MEETING_SIDE_MIN: i32 = 8;
+/// Boxes of a band remembered as painted.
+const COVERED_MAX: usize = 1 << 12;
+/// Entries of buffers kept from page to page.
+const KEPT_PIXELS_MAX: usize = 1 << 17;
+/// Glyph masks a thread remembers.
+const MASKS_MAX: usize = 1 << 14;
+
+/// One transparency layer of a band.
+///
+/// The page itself, as long as nothing on it needs its alpha, is painted
+/// straight into the bytes of the result: `direct` holds them, and `buf`
+/// nothing.
+pub(crate) struct Layer<'o> {
+    bounds: Box4,
+    direct: Option<&'o mut [u8]>,
+    buf: Vec<Px>,
+    // What was under a group that is not isolated, and the group's own
+    // alpha, which `buf` then does not hold.
+    back: Option<Vec<Px>>,
+    alpha: Vec<f32>,
+    // The union of the shapes, for a group inside a knockout group.
+    shape: Vec<f32>,
+    knockout: bool,
+    // How the group is painted when it ends; `None` for one that is not
+    // worth a layer: its items went to the layer below.
+    look: Option<Look>,
+    // On paper: for each row, pixels that are to get one color. It waits
+    // here, because what comes next often hides most of it.
+    pending: Vec<Option<(i32, i32, Rgb)>>,
+    // Rows painted so far.
+    coats: u32,
+    // On paper: what was painted and may be white.
+    covered: Vec<Box4>,
+    // Where the pixels of paper go that has an alpha now.
+    under: Option<&'o mut [u8]>,
+}
+
+impl<'o> Layer<'o> {
+    /// White paper to paint on.
+    pub(crate) fn paper(bounds: Box4, out: &'o mut [u8]) -> Self {
+        out.fill(255);
+        Self {
+            direct: Some(out),
+            ..Self::over(bounds, Vec::new())
+        }
+    }
+
+    const fn over(bounds: Box4, buf: Vec<Px>) -> Self {
+        Self {
+            bounds,
+            direct: None,
+            buf,
+            back: None,
+            alpha: Vec::new(),
+            shape: Vec::new(),
+            knockout: false,
+            look: None,
+            pending: Vec::new(),
+            coats: 0,
+            covered: Vec::new(),
+            under: None,
+        }
+    }
+
+    /// Turns paper into a layer with an alpha. What is still white counts
+    /// as not painted.
+    fn lift(&mut self) {
+        self.settle();
+        let Some(out) = self.direct.take() else {
+            return;
+        };
+        self.buf.extend(out.chunks_exact(3).map(|p| {
+            if p == [255; 3] {
+                [0.0; 4]
+            } else {
+                let v = |i: usize| f32::from(p[i]) * (1.0 / 255.0);
+                [v(0), v(1), v(2), 1.0]
+            }
+        }));
+        let (w, b) = (self.width(), self.bounds);
+        for c in std::mem::take(&mut self.covered) {
+            for y in c[1]..c[3] {
+                let at = (y - b[1]) as usize * w;
+                for p in &mut self.buf[at + (c[0] - b[0]) as usize..at + (c[2] - b[0]) as usize] {
+                    if p[3] == 0.0 {
+                        *p = [1.0; 4];
+                    }
+                }
+            }
+        }
+        self.under = Some(out);
+    }
+
+    // Remembers that pixels which may be white were painted.
+    fn painted(&mut self, y: i32, x0: i32, x1: i32) {
+        if let Some(c) = self.covered.last_mut()
+            && c[0] == x0
+            && c[2] == x1
+            && c[3] == y
+        {
+            c[3] += 1;
+        } else if self.covered.len() < COVERED_MAX {
+            self.covered.push([x0, y, x1, y + 1]);
+        }
+    }
+
+    /// Writes the pixels out, unless they are there already.
+    pub(crate) fn finish(&mut self) {
+        self.settle();
+        if let Some(out) = self.under.take() {
+            finish(self, out);
+        }
+    }
+
+    // Gives pixels of a row one color.
+    fn cover(&mut self, y: i32, x0: i32, x1: i32, color: Rgb) {
+        if x0 >= x1 {
+            return;
+        }
+        if self.direct.is_some() && is_white(color) {
+            self.painted(y, x0, x1);
+        }
+        let row = (y - self.bounds[1]) as usize;
+        if self.pending.len() <= row {
+            self.pending.resize(row + 1, None);
+        }
+        if let Some((a, b, c)) = self.pending[row].replace((x0, x1, color)) {
+            // What the new color does not hide.
+            self.write(y, a, b.min(x0), c);
+            self.write(y, a.max(x1), b, c);
+        }
+    }
+
+    fn write(&mut self, y: i32, x0: i32, x1: i32, color: Rgb) {
+        if x0 >= x1 {
+            return;
+        }
+        let at = self.at(x0, y);
+        if let Some(out) = self.direct.as_deref_mut() {
+            blend::fill_rgb(
+                &mut out[at * 3..(at + (x1 - x0) as usize) * 3],
+                color.map(|v| (v * 255.0 + 0.5) as u8),
+            );
+        } else {
+            self.buf[at..at + (x1 - x0) as usize].fill([color[0], color[1], color[2], 1.0]);
+        }
+    }
+
+    fn settle_row(&mut self, y: i32) {
+        let row = (y - self.bounds[1]) as usize;
+        if let Some((a, b, c)) = self.pending.get_mut(row).and_then(Option::take) {
+            self.write(y, a, b, c);
+        }
+    }
+
+    fn settle(&mut self) {
+        if !self.pending.is_empty() {
+            for y in self.bounds[1]..self.bounds[1] + self.pending.len() as i32 {
+                self.settle_row(y);
+            }
+            self.pending.clear();
+        }
+    }
+
+    const fn is_paper(&self) -> bool {
+        self.direct.is_some()
+    }
+
+    fn width(&self) -> usize {
+        (self.bounds[2] - self.bounds[0]) as usize
+    }
+    // The start of a row's pixels from column `x` on.
+    fn at(&self, x: i32, y: i32) -> usize {
+        (y - self.bounds[1]) as usize * self.width() + (x - self.bounds[0]) as usize
+    }
+    fn simple(&self) -> bool {
+        self.back.is_none() && !self.knockout && self.shape.is_empty()
+    }
+}
+
+/// Coverage of a band's pixels by a clip or a soft mask.
+struct Plane {
+    bounds: Box4,
+    cover: Cover,
+    outside: f32,
+}
+
+enum Cover {
+    /// A share of every pixel.
+    Shares(Vec<f32>),
+    /// Rows of pixels that are wholly inside, and where each row of them
+    /// ends.
+    Spans(Vec<[i32; 2]>, Vec<u32>),
+}
+
+impl Plane {
+    // The spans of a row, if there are spans at all.
+    fn spans(&self, y: i32) -> &[[i32; 2]] {
+        let Cover::Spans(spans, ends) = &self.cover else {
+            return &[];
+        };
+        let Ok(i) = usize::try_from(y - self.bounds[1]) else {
+            return &[];
+        };
+        let from = if i == 0 {
+            0
+        } else {
+            ends.get(i - 1).copied().unwrap_or(0)
+        };
+        let to = ends.get(i).copied().unwrap_or(from);
+        &spans[from as usize..to as usize]
+    }
+
+    fn apply(&self, y: i32, x0: i32, cov: &mut [f32]) {
+        let b = self.bounds;
+        if y < b[1] || y >= b[3] || b[0] >= b[2] {
+            scale(cov, self.outside);
+            return;
+        }
+        let end = x0 + cov.len() as i32;
+        let data = match &self.cover {
+            Cover::Shares(data) => data,
+            Cover::Spans(..) => {
+                let mut at = x0;
+                for s in self.spans(y) {
+                    let (a, z) = (s[0].clamp(at, end), s[1].clamp(at, end));
+                    cov[(at - x0) as usize..(a - x0) as usize].fill(0.0);
+                    at = z.max(at);
+                }
+                cov[(at - x0) as usize..].fill(0.0);
+                return;
+            }
+        };
+        let w = (b[2] - b[0]) as usize;
+        let row = &data[(y - b[1]) as usize * w..][..w];
+        let left = (b[0] - x0).clamp(0, cov.len() as i32) as usize;
+        let right = (b[2].min(end) - x0).clamp(left as i32, cov.len() as i32) as usize;
+        scale(&mut cov[..left], self.outside);
+        scale(&mut cov[right..], self.outside);
+        if right > left {
+            let from = (x0 + left as i32 - b[0]) as usize;
+            for (c, p) in cov[left..right].iter_mut().zip(&row[from..]) {
+                *c *= p;
+            }
+        }
+    }
+}
+
+// What two rows of spans have in common, both from left to right.
+fn common(a: &[[i32; 2]], b: &[[i32; 2]], out: &mut Vec<[i32; 2]>) {
+    let (mut i, mut j) = (0, 0);
+    while let (Some(p), Some(q)) = (a.get(i), b.get(j)) {
+        let r = [p[0].max(q[0]), p[1].min(q[1])];
+        if r[0] < r[1] {
+            out.push(r);
+        }
+        if p[1] < q[1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+}
+
+// A rectangle on whole pixels, unless it is too thin for that.
+fn firm(r: [f64; 4]) -> [f64; 4] {
+    if (r[2] - r[0]).abs() < 2.0 || (r[3] - r[1]).abs() < 2.0 {
+        r
+    } else {
+        r.map(|v| (v - 1e-9).round())
+    }
+}
+
+fn scale(v: &mut [f32], k: f32) {
+    if k == 0.0 {
+        v.fill(0.0);
+    } else if k != 1.0 {
+        for v in v {
+            *v *= k;
+        }
+    }
+}
+
+/// What limits the coverage of an item, for one band.
+struct Limits {
+    rect: [f64; 4],
+    planes: [Option<Arc<Plane>>; 2],
+}
+
+impl Limits {
+    /// Whether nothing in a box is cut.
+    fn none(&self, b: Box4) -> bool {
+        let r = &self.rect;
+        self.planes.iter().all(Option::is_none)
+            && r[0] <= f64::from(b[0])
+            && r[1] <= f64::from(b[1])
+            && r[2] >= f64::from(b[2])
+            && r[3] >= f64::from(b[3])
+    }
+
+    /// What stays whole of the only run of a row that is.
+    fn inside(&self, r: &Row<'_>) -> Option<[u32; 2]> {
+        let [[a, b]] = *r.full else {
+            return None;
+        };
+        let c = &self.rect;
+        if self.planes.iter().any(Option::is_some) || overlap(r.y, c[1], c[3]) < 1.0 {
+            return None;
+        }
+        let [a, b] = [a, b].map(|v| i64::from(v) + i64::from(r.x0));
+        let (a, b) = (a.max(c[0].ceil() as i64), b.min(c[2].floor() as i64));
+        let from = i64::from(r.x0);
+        (a < b).then(|| [(a - from) as u32, (b - from) as u32])
+    }
+
+    #[inline]
+    fn apply(&self, y: i32, x0: i32, cov: &mut [f32]) {
+        let r = &self.rect;
+        let ky = overlap(y, r[1], r[3]);
+        if ky < 1.0 {
+            scale(cov, ky);
+        }
+        let x1 = x0 + cov.len() as i32;
+        if r[0] > f64::from(x0) {
+            let n = (r[0].floor().min(f64::from(x1)) as i32 - x0) as usize;
+            cov[..n].fill(0.0);
+            if let Some(c) = cov.get_mut(n) {
+                *c *= overlap(x0 + n as i32, r[0], r[2]);
+            }
+        }
+        if r[2] < f64::from(x1) {
+            let n = (r[2].ceil().max(f64::from(x0)) as i32 - x0) as usize;
+            cov[n..].fill(0.0);
+            if n > 0 && r[2].floor() >= r[0] {
+                cov[n - 1] *= overlap(x0 + n as i32 - 1, r[0].min(r[2].floor()), r[2]);
+            }
+        }
+        for p in self.planes.iter().flatten() {
+            p.apply(y, x0, cov);
+        }
+    }
+}
+
+/// The state of one painting thread.
+pub(crate) struct Painter {
+    raster: Raster,
+    edges: Vec<Edge>,
+    specks: Vec<Speck>,
+    cov: Vec<f32>,
+    bytes: Vec<f32>,
+    common: Vec<[i32; 2]>,
+    met: Meetings,
+    // When to stop, and what was done since the last look at the clock.
+    limit: Option<Instant>,
+    work: usize,
+    // With more pixels at edges than this, a band is given up.
+    enough: u64,
+    row: Vec<Px>,
+    pool: Vec<Vec<Px>>,
+    planes: HashMap<(u64, [u64; 2]), Arc<Plane>>,
+    plane_order: VecDeque<(u64, [u64; 2])>,
+    // The document's masks, and those this thread has used.
+    book: Arc<glyphs::Book>,
+    masks: HashMap<glyphs::Key, Arc<glyphs::Mask>>,
+    pen: glyphs::Pen,
+    scratch: ShadeScratch,
+    shift: [f64; 2],
+    region: Box4,
+}
+
+fn moved(b: Box4, shift: [f64; 2]) -> Box4 {
+    if shift == [0.0; 2] {
+        return b;
+    }
+    let f = |v: i32, d: f64| (f64::from(v) + d).clamp(-1e9, 1e9);
+    [
+        f(b[0], shift[0]).floor() as i32,
+        f(b[1], shift[1]).floor() as i32,
+        f(b[2], shift[0]).ceil() as i32,
+        f(b[3], shift[1]).ceil() as i32,
+    ]
+}
+
+/// Coverage of a row of a glyph.
+enum Inked<'a> {
+    Bytes { y: i32, x0: i32, cov: &'a [u8] },
+    Row(Row<'a>),
+}
+
+/// Pixels of a band where the edges of several shapes meet: the shares they
+/// cover do not tell how much of it is hidden.
+#[derive(Default)]
+struct Meetings {
+    region: Box4,
+    // Pixels at the edge of a shape so far.
+    edge: Vec<bool>,
+    count: u64,
+}
+
+impl Meetings {
+    fn enter(&mut self, region: Box4) {
+        self.region = region;
+        self.edge.clear();
+    }
+
+    fn row(&mut self, r: &Row<'_>) {
+        let b = self.region;
+        let w = (b[2] - b[0]).max(0) as usize;
+        if self.edge.is_empty() {
+            self.edge.resize(w * (b[3] - b[1]).max(0) as usize, false);
+        }
+        let at = (r.y - b[1]) as usize * w + (r.x0 - b[0]) as usize;
+        let mut count = 0u32;
+        let mut from = 0;
+        let end = [r.cov.len() as u32; 2];
+        for f in r.full.iter().chain([&end]) {
+            for (c, m) in r.cov[from..f[0] as usize]
+                .iter()
+                .zip(&mut self.edge[at + from..])
+            {
+                let part = *c > 0.15 && *c < 0.85;
+                count += u32::from(part && *m);
+                *m |= part;
+            }
+            from = f[1] as usize;
+        }
+        self.count += u64::from(count);
+    }
+}
+
+impl Default for Painter {
+    fn default() -> Self {
+        Self {
+            enough: u64::MAX,
+            limit: None,
+            work: 0,
+            met: Meetings::default(),
+            raster: Raster::default(),
+            edges: Vec::new(),
+            specks: Vec::new(),
+            cov: Vec::new(),
+            bytes: Vec::new(),
+            common: Vec::new(),
+            row: Vec::new(),
+            pool: Vec::new(),
+            planes: HashMap::new(),
+            plane_order: VecDeque::new(),
+            book: Arc::default(),
+            masks: HashMap::new(),
+            pen: glyphs::Pen::default(),
+            scratch: ShadeScratch::default(),
+            shift: [0.0; 2],
+            region: [0; 4],
+        }
+    }
+}
+
+impl Painter {
+    /// A painter that shares a document's glyphs.
+    pub(crate) fn with(book: Arc<glyphs::Book>) -> Self {
+        Self {
+            book,
+            ..Self::default()
+        }
+    }
+
+    /// One that asks only whether the middle of a pixel is inside a shape.
+    pub(crate) fn sampling(mut self, on: bool) -> Self {
+        self.raster.sampled = on;
+        self
+    }
+
+    /// Gets it ready for another page: it gives up after `enough` pixels at
+    /// edges or when the time is up. `sampled` asks only whether the middle
+    /// of a pixel is inside a shape.
+    pub(crate) fn begin(&mut self, enough: u64, limit: Option<Instant>, sampled: bool) {
+        self.enough = enough;
+        self.limit = limit;
+        self.raster.sampled = sampled;
+        self.work = 0;
+        self.met.count = 0;
+        self.shift = [0.0; 2];
+    }
+
+    /// Whether it stopped because its time was up.
+    pub(crate) const fn is_late(&self) -> bool {
+        self.limit.is_some() && self.enough == 0
+    }
+
+    /// Lets go of what belongs to a page, and of large buffers.
+    pub(crate) fn rest(&mut self) {
+        self.planes.clear();
+        self.plane_order.clear();
+        self.pool.retain(|b| b.capacity() <= KEPT_PIXELS_MAX);
+        self.edges.clear();
+        self.edges.shrink_to(KEPT_PIXELS_MAX);
+        self.specks.clear();
+        self.specks.shrink_to(KEPT_PIXELS_MAX);
+        self.raster.rest(KEPT_PIXELS_MAX);
+    }
+
+    pub(crate) const fn sample(&mut self, on: bool) {
+        self.raster.sampled = on;
+    }
+
+    /// Pixels at the edges of several shapes since the last question.
+    pub(crate) fn partly(&mut self) -> u64 {
+        std::mem::take(&mut self.met.count)
+    }
+
+    /// A transparent layer.
+    pub(crate) fn layer<'o>(&mut self, bounds: Box4) -> Layer<'o> {
+        let n = if hollow(bounds) {
+            0
+        } else {
+            (bounds[2] - bounds[0]) as usize * (bounds[3] - bounds[1]) as usize
+        };
+        let mut buf = self.pool.pop().unwrap_or_default();
+        buf.clear();
+        buf.resize(n, [0.0; 4]);
+        Layer::over(bounds, buf)
+    }
+
+    pub(crate) fn recycle(&mut self, l: Layer<'_>) {
+        if self.pool.len() < 16 {
+            self.pool.push(l.buf);
+        }
+    }
+
+    /// Starts painting another band: what was kept for the last one goes.
+    pub(crate) fn enter(&mut self, region: Box4) {
+        self.planes.clear();
+        self.plane_order.clear();
+        self.region = region;
+        self.met.enter(region);
+    }
+
+    // Whether the time is up. What is small is not worth a look at the clock
+    // each time.
+    fn late(&mut self, item: &Item) -> bool {
+        let Some(limit) = self.limit else {
+            return false;
+        };
+        let b = item.bounds;
+        let layer = matches!(item.shape, Shape::Push(_) | Shape::Pop);
+        self.work += 1 + ((b[2] - b[0]).max(0) as usize >> 6) + if layer { 64 } else { 0 };
+        if self.work > 256 {
+            self.work = 0;
+            if Instant::now() > limit {
+                self.enough = 0;
+                self.met.count = 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Paints the items of a batch, given by index, onto the layers.
+    pub(crate) fn batch(&mut self, batch: &Batch, which: &[u32], layers: &mut Vec<Layer<'_>>) {
+        for &i in which {
+            if self.met.count > self.enough || self.late(&batch.items[i as usize]) {
+                break;
+            }
+            self.item(batch, &batch.items[i as usize], layers);
+        }
+        if let Some(l) = layers.last_mut() {
+            l.settle();
+        }
+    }
+
+    /// Paints copies of a list onto a transparent canvas.
+    pub(crate) fn canvas(&mut self, b: Box4, list: &List, at: &[[f64; 2]]) -> Vec<Px> {
+        self.enter(b);
+        let shift = std::mem::take(&mut self.shift);
+        let mut layers = vec![self.layer(b)];
+        for s in at {
+            self.shift = *s;
+            self.list(list, &mut layers);
+            while layers.len() > 1 {
+                self.pop(&mut layers);
+            }
+        }
+        self.shift = shift;
+        layers.pop().map_or_else(Vec::new, |mut l| {
+            l.settle();
+            l.buf
+        })
+    }
+
+    fn list(&mut self, list: &List, layers: &mut Vec<Layer<'_>>) {
+        for b in &list.batches {
+            for item in &b.items {
+                self.item(b, item, layers);
+            }
+        }
+    }
+
+    fn item(&mut self, batch: &Batch, item: &Item, layers: &mut Vec<Layer<'_>>) {
+        if layers.len() == 1
+            && layers[0].is_paper()
+            && match &item.shape {
+                Shape::Push(g) => {
+                    !g.isolated && g.sees_backdrop
+                        || batch.looks[item.look as usize].blend != Blend::Normal
+                }
+                Shape::Pop | Shape::Copies(_) => false,
+                _ => !blend::keeps_on_white(batch.looks[item.look as usize].blend),
+            }
+        {
+            layers[0].lift();
+        }
+        match &item.shape {
+            Shape::Push(g) => {
+                self.push(g, &batch.looks[item.look as usize], item.bounds, layers);
+                return;
+            }
+            Shape::Pop => {
+                self.pop(layers);
+                return;
+            }
+            _ => {}
+        }
+        let Some(top) = layers.last() else {
+            return;
+        };
+        let b = meet(moved(item.bounds, self.shift), top.bounds);
+        if hollow(b) {
+            return;
+        }
+        let look = &batch.looks[item.look as usize];
+        if let Shape::Copies(c) = &item.shape {
+            let keep = self.shift;
+            for at in &c.at {
+                let s = [keep[0] + at[0], keep[1] + at[1]];
+                let r = [
+                    c.bounds[0] + s[0],
+                    c.bounds[1] + s[1],
+                    c.bounds[2] + s[0],
+                    c.bounds[3] + s[1],
+                ];
+                if !hollow(outward(r, b)) {
+                    self.shift = s;
+                    self.list(&c.list, layers);
+                }
+            }
+            self.shift = keep;
+            return;
+        }
+        let limits = self.limits(&look.clip, look.mask.as_ref(), b);
+        let Some(layer) = layers.last_mut() else {
+            return;
+        };
+        if self.solid(batch, item, look, &limits, b, layer) {
+            return;
+        }
+        layer.settle();
+        let mut row = std::mem::take(&mut self.row);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        scratch.shift = self.shift;
+        let ink = match &item.shape {
+            Shape::Stroke { style, .. } => batch.pens[*style as usize].ink,
+            _ => 1.0,
+        };
+        // Most of what most pages hold: plain text on paper.
+        if let (Shape::Glyphs { range, matrix }, Paint::Solid(c)) = (&item.shape, &look.paint)
+            && look.alpha >= 1.0
+            && look.blend == Blend::Normal
+            && layer.is_paper()
+            && limits.none(b)
+        {
+            let m = batch.matrices[*matrix as usize];
+            let glyphs = &batch.glyphs[range[0] as usize..range[1] as usize];
+            let ink = blend::Ink::new(*c);
+            let bounds = layer.bounds;
+            let w = layer.width();
+            if let Some(out) = layer.direct.as_deref_mut() {
+                self.text(glyphs, &m, b, &mut |r| {
+                    let (y, x0) = match &r {
+                        Inked::Bytes { y, x0, .. } => (*y, *x0),
+                        Inked::Row(r) => (r.y, r.x0),
+                    };
+                    let at = (y - bounds[1]) as usize * w + (x0 - bounds[0]) as usize;
+                    match r {
+                        Inked::Bytes { cov, .. } => {
+                            ink.bytes(&mut out[at * 3..(at + cov.len()) * 3], cov);
+                        }
+                        Inked::Row(r) => {
+                            blend::solid_rgb(
+                                &mut out[at * 3..(at + r.cov.len()) * 3],
+                                r.cov,
+                                *c,
+                                1.0,
+                                0,
+                            );
+                        }
+                    }
+                });
+            }
+            self.row = row;
+            self.scratch = scratch;
+            return;
+        }
+        if let (Shape::Dots(range), Paint::Solid(c)) = (&item.shape, &look.paint)
+            && look.alpha >= 1.0
+            && look.blend == Blend::Normal
+            && layer.is_paper()
+            && limits.none(b)
+        {
+            let shift = self.shift.map(|v| v.round() as i32);
+            let drops = blend::Drops::new(*c);
+            for d in &batch.dots[range[0] as usize..range[1] as usize] {
+                let (x, y) = (d.x + shift[0], d.y + shift[1]);
+                if x >= b[0] && x < b[2] && y >= b[1] && y < b[3] {
+                    let at = layer.at(x, y);
+                    layer.coats = layer.coats.wrapping_add(1);
+                    let coat = layer.coats;
+                    if let Some(out) = layer.direct.as_deref_mut() {
+                        drops.on(&mut out[at * 3..at * 3 + 3], d.share, coat);
+                    }
+                }
+            }
+            self.row = row;
+            self.scratch = scratch;
+            return;
+        }
+        let free = ink >= 1.0 && limits.none(b);
+        let mut emit = |r: Row<'_>| {
+            if !free {
+                let run = limits.inside(&r).filter(|_| ink >= 1.0);
+                limits.apply(r.y, r.x0, r.cov);
+                scale(r.cov, ink);
+                let r = Row {
+                    y: r.y,
+                    x0: r.x0,
+                    cov: r.cov,
+                    full: run.as_slice(),
+                };
+                lay(layer, r, look, &mut row, &mut scratch);
+                return;
+            }
+            lay(layer, r, look, &mut row, &mut scratch);
+        };
+        match &item.shape {
+            Shape::All => self.rows(b, limits_box(b), &mut emit),
+            Shape::Rect(r) => {
+                let s = self.shift;
+                let r = [r[0] + s[0], r[1] + s[1], r[2] + s[0], r[3] + s[1]];
+                let r = if self.raster.sampled { firm(r) } else { r };
+                self.rows(b, r, &mut emit);
+            }
+            Shape::Fill { .. } | Shape::Stroke { .. } => {
+                let even_odd = self.outline(batch, item, b);
+                self.raster.plain = matches!(item.shape, Shape::Fill { .. });
+                let (edges, specks) = (
+                    std::mem::take(&mut self.edges),
+                    std::mem::take(&mut self.specks),
+                );
+                // The edges of what is hardly larger than a pixel do not
+                // meet others to speak of.
+                let size = item.bounds;
+                if self.raster.sampled
+                    || (size[2] - size[0]).min(size[3] - size[1]) < MEETING_SIDE_MIN
+                {
+                    self.raster.fill(&edges, &specks, even_odd, b, &mut emit);
+                } else {
+                    let mut met = std::mem::take(&mut self.met);
+                    self.raster.fill(&edges, &specks, even_odd, b, |r| {
+                        met.row(&r);
+                        emit(r);
+                    });
+                    self.met = met;
+                }
+                self.raster.plain = false;
+                self.edges = edges;
+                self.specks = specks;
+            }
+            Shape::Glyphs { range, matrix } => {
+                let m = batch.matrices[*matrix as usize];
+                let glyphs = &batch.glyphs[range[0] as usize..range[1] as usize];
+                let mut cov = std::mem::take(&mut self.bytes);
+                self.text(glyphs, &m, b, &mut |r| match r {
+                    Inked::Bytes { y, x0, cov: bytes } => {
+                        cov.clear();
+                        cov.extend(bytes.iter().map(|b| f32::from(*b) * (1.0 / 255.0)));
+                        emit(Row {
+                            y,
+                            x0,
+                            cov: &mut cov,
+                            full: &[],
+                        });
+                    }
+                    Inked::Row(r) => emit(r),
+                });
+                self.bytes = cov;
+            }
+            Shape::Dots(range) => {
+                let shift = self.shift.map(|v| v.round() as i32);
+                for d in &batch.dots[range[0] as usize..range[1] as usize] {
+                    let (x, y) = (d.x + shift[0], d.y + shift[1]);
+                    if x >= b[0] && x < b[2] && y >= b[1] && y < b[3] {
+                        emit(Row {
+                            y,
+                            x0: x,
+                            cov: &mut [d.share.min(1.0)],
+                            full: &[],
+                        });
+                    }
+                }
+            }
+            Shape::Push(_) | Shape::Pop | Shape::Copies(_) => {}
+        }
+        self.row = row;
+        self.scratch = scratch;
+    }
+
+    // Rows of an upright rectangle.
+    fn rows(&mut self, b: Box4, r: [f64; 4], emit: &mut impl FnMut(Row<'_>)) {
+        let r = [
+            r[0].min(r[2]),
+            r[1].min(r[3]),
+            r[0].max(r[2]),
+            r[1].max(r[3]),
+        ];
+        let b = meet(b, outward(r, b));
+        if hollow(b) {
+            return;
+        }
+        let w = (b[2] - b[0]) as usize;
+        let (first, last) = (overlap(b[0], r[0], r[2]), overlap(b[2] - 1, r[0], r[2]));
+        for y in b[1]..b[3] {
+            let ky = overlap(y, r[1], r[3]);
+            if ky <= 0.0 {
+                continue;
+            }
+            self.cov.clear();
+            self.cov.resize(w, ky);
+            self.cov[0] = ky * first;
+            if w > 1 {
+                self.cov[w - 1] = ky * last;
+            }
+            // All of the row, but for the ends where they are cut.
+            let full = [
+                u32::from(self.cov[0] < 1.0),
+                w as u32 - u32::from(w > 1 && self.cov[w - 1] < 1.0),
+            ];
+            emit(Row {
+                y,
+                x0: b[0],
+                cov: &mut self.cov,
+                full: if ky >= 1.0 && full[1] > full[0] {
+                    std::slice::from_ref(&full)
+                } else {
+                    &[]
+                },
+            });
+        }
+    }
+
+    // Rows of a filled or stroked path. Its edges are kept when other bands
+    // need them too.
+    // Collects the edges of a shape that matter for the band, in `edges` and
+    // `specks`. What several bands need is worked out once.
+    fn gather(
+        &mut self,
+        kept: &OnceLock<Traced>,
+        geom: &Geom,
+        verbs: &[Verb],
+        bounds: Box4,
+        b: Box4,
+        trace: impl Fn(&mut Sink, &Geom, [f64; 2]),
+    ) {
+        self.edges.clear();
+        self.specks.clear();
+        let r = self.region;
+        let one = r[1].div_euclid(BAND_ROWS) == (r[3] - 1).div_euclid(BAND_ROWS);
+        if self.shift == [0.0; 2] && one && (bounds[1] < r[1] || bounds[3] > r[3]) {
+            let all = kept.get_or_init(|| Traced::new(geom, verbs));
+            let part = |(g, k): &'_ (Geom, OnceLock<Kept>)| {
+                k.get_or_init(|| {
+                    let mut s = Sink::new(margin(bounds));
+                    trace(&mut s, g, [0.0; 2]);
+                    Kept::new(s.edges, s.specks, [bounds[1], bounds[3]])
+                });
+            };
+            // Those nobody works on first, then wait for the others.
+            while let Some(p) = all.parts.get(all.next.fetch_add(1, Ordering::Relaxed)) {
+                part(p);
+            }
+            for p in &all.parts {
+                part(p);
+                if let Some(k) = p.1.get() {
+                    let (e, s) = k.of([r[1], r[3]]);
+                    self.edges.extend_from_slice(e);
+                    self.specks.extend_from_slice(s);
+                }
+            }
+            return;
+        }
+        let mut s = Sink::new(margin(b));
+        s.edges = std::mem::take(&mut self.edges);
+        s.specks = std::mem::take(&mut self.specks);
+        trace(&mut s, geom, self.shift);
+        self.edges = s.edges;
+        self.specks = s.specks;
+    }
+
+    // Collects the edges of a filled or stroked item; whether what they
+    // enclose counts by twos.
+    fn outline(&mut self, batch: &Batch, item: &Item, b: Box4) -> bool {
+        let flatness = self.flatness();
+        match &item.shape {
+            Shape::Fill {
+                geom,
+                even_odd,
+                edges,
+            } => {
+                let m = batch.matrices[geom.matrix as usize];
+                self.gather(
+                    edges,
+                    geom,
+                    batch.verbs_of(geom),
+                    item.bounds,
+                    b,
+                    |sink, geom, shift| {
+                        let m = m.then(&Matrix::translate(shift[0], shift[1]));
+                        sink.small = true;
+                        sink.flatness = flatness;
+                        sink.fill(batch.verbs_of(geom), batch.pts_of(geom), &m, *even_odd);
+                    },
+                );
+                *even_odd
+            }
+            Shape::Stroke { geom, style, edges } => {
+                let pen = &batch.pens[*style as usize];
+                self.gather(
+                    edges,
+                    geom,
+                    batch.verbs_of(geom),
+                    item.bounds,
+                    b,
+                    |sink, geom, shift| {
+                        sink.flatness = flatness;
+                        pen_edges(batch, geom, &pen.style, sink, shift);
+                    },
+                );
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Works out the edges of an item once for all bands.
+    pub(crate) fn outline_whole(&mut self, batch: &Batch, i: u32) {
+        let item = &batch.items[i as usize];
+        let b = item.bounds;
+        let y = b[1].div_euclid(BAND_ROWS) * BAND_ROWS;
+        self.region = [b[0], y, b[2], y + BAND_ROWS];
+        self.outline(batch, item, meet(b, self.region));
+    }
+
+    const fn flatness(&self) -> f64 {
+        if self.raster.sampled {
+            4.0 * FLATNESS
+        } else {
+            FLATNESS
+        }
+    }
+
+    // Paints an item of one color that hides what is under it, where pixels
+    // are wholly inside or not at all. `false` when it is not that simple.
+    fn solid(
+        &mut self,
+        batch: &Batch,
+        item: &Item,
+        look: &Look,
+        limits: &Limits,
+        b: Box4,
+        layer: &mut Layer<'_>,
+    ) -> bool {
+        let Paint::Solid(c) = &look.paint else {
+            return false;
+        };
+        let ink = match &item.shape {
+            Shape::Stroke { style, .. } => batch.pens[*style as usize].ink,
+            _ => 1.0,
+        };
+        let plane = match &limits.planes {
+            [None, None] => None,
+            [Some(p), None] if matches!(p.cover, Cover::Spans(..)) => Some(p.clone()),
+            _ => return false,
+        };
+        if !self.raster.sampled
+            || !(layer.is_paper() || layer.simple())
+            || look.alpha < 1.0
+            || look.blend != Blend::Normal
+            || ink < 1.0
+        {
+            return false;
+        }
+        let color = c.map(|v| v.clamp(0.0, 1.0));
+        let whole = |r: [f64; 4]| r.iter().all(|v| *v == v.round() || v.abs() > 1e8);
+        if !whole(limits.rect) {
+            return false;
+        }
+        let mut b = meet(b, outward(limits.rect, b));
+        let filled = match &item.shape {
+            Shape::All => true,
+            Shape::Rect(r) => {
+                let s = self.shift;
+                let r = firm([r[0] + s[0], r[1] + s[1], r[2] + s[0], r[3] + s[1]]);
+                if !whole(r) {
+                    return false;
+                }
+                let r = [
+                    r[0].min(r[2]),
+                    r[1].min(r[3]),
+                    r[0].max(r[2]),
+                    r[1].max(r[3]),
+                ];
+                b = meet(b, outward(r, b));
+                true
+            }
+            Shape::Fill { .. } | Shape::Stroke { .. } => false,
+            _ => return false,
+        };
+        if hollow(b) {
+            return true;
+        }
+        if filled {
+            for y in b[1]..b[3] {
+                match &plane {
+                    None => layer.cover(y, b[0], b[2], color),
+                    Some(p) => {
+                        for s in p.spans(y) {
+                            layer.cover(y, s[0].max(b[0]), s[1].min(b[2]), color);
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        let even_odd = self.outline(batch, item, b);
+        let (edges, specks) = (
+            std::mem::take(&mut self.edges),
+            std::mem::take(&mut self.specks),
+        );
+        let mut both = std::mem::take(&mut self.common);
+        self.raster
+            .trace(&edges, &specks, even_odd, b, |p| match p {
+                Piece::Spans(y, s) => {
+                    let s = match &plane {
+                        None => s,
+                        Some(p) => {
+                            both.clear();
+                            common(s, p.spans(y), &mut both);
+                            &both
+                        }
+                    };
+                    for s in s {
+                        layer.cover(y, s[0], s[1], color);
+                    }
+                }
+                Piece::Row(r) => {
+                    limits.apply(r.y, r.x0, r.cov);
+                    layer.settle_row(r.y);
+                    let at = layer.at(r.x0, r.y);
+                    layer.coats = layer.coats.wrapping_add(1);
+                    if let Some(out) = layer.direct.as_deref_mut() {
+                        blend::solid_rgb(
+                            &mut out[at * 3..(at + r.cov.len()) * 3],
+                            r.cov,
+                            *c,
+                            1.0,
+                            layer.coats,
+                        );
+                    } else {
+                        blend::solid(&mut layer.buf[at..at + r.cov.len()], r.cov, *c, 1.0);
+                    }
+                }
+            });
+        self.common = both;
+        self.edges = edges;
+        self.specks = specks;
+        true
+    }
+
+    fn text(&mut self, glyphs: &[Glyph], m: &Matrix, b: Box4, emit: &mut impl FnMut(Inked<'_>)) {
+        let (size, _) = m.scales();
+        let key = [0, 1, 2, 3].map(|i| (m.0[i] as f32).to_bits());
+        let steps = glyphs::steps(size);
+        for g in glyphs {
+            let (x, y) = (g.x + self.shift[0], g.y + self.shift[1]);
+            if !(x + y).is_finite() || x.abs() > 1e8 || y.abs() > 1e8 {
+                continue;
+            }
+            if size > glyphs::SIZE_MAX {
+                let m = Matrix([m.0[0], m.0[1], m.0[2], m.0[3], x, y]);
+                let g_box = meet(outward(m.bounds(g.outline.bounds()), b), b);
+                if hollow(g_box) {
+                    continue;
+                }
+                let mut s = Sink::new(margin(g_box));
+                s.edges = std::mem::take(&mut self.edges);
+                s.edges.clear();
+                s.fill(&g.outline.verbs, &g.outline.pts, &m, false);
+                self.raster
+                    .fill(&s.edges, &[], false, g_box, |r| emit(Inked::Row(r)));
+                self.edges = s.edges;
+                continue;
+            }
+            // Snap to the nearest step.
+            let snap = |v: f64| {
+                let v = (v * steps).round();
+                let whole = (v / steps).floor();
+                (whole as i32, (v - whole * steps) as u8)
+            };
+            let ((ix, sx), (iy, sy)) = (snap(x), snap(y));
+            let k = (Arc::as_ptr(&g.outline) as usize, key, sx, sy);
+            let mask = match self.masks.get(&k) {
+                Some(g) => g,
+                None => {
+                    let m = Matrix([
+                        m.0[0],
+                        m.0[1],
+                        m.0[2],
+                        m.0[3],
+                        f64::from(sx) / steps,
+                        f64::from(sy) / steps,
+                    ]);
+                    let g = self.book.mask(k, &g.outline, &m, &mut self.pen);
+                    if self.masks.len() >= MASKS_MAX {
+                        self.masks.clear();
+                    }
+                    self.masks.entry(k).or_insert(g)
+                }
+            };
+            if mask.w == 0 {
+                continue;
+            }
+            let (x0, y0) = (mask.x0 + ix, mask.y0 + iy);
+            let h = (mask.cov.len() / mask.w) as i32;
+            let g_box = meet([x0, y0, x0 + mask.w as i32, y0 + h], b);
+            if hollow(g_box) {
+                continue;
+            }
+            let (from, to) = ((g_box[0] - x0) as usize, (g_box[2] - x0) as usize);
+            for y in g_box[1]..g_box[3] {
+                emit(Inked::Bytes {
+                    y,
+                    x0: g_box[0],
+                    cov: &mask.cov[(y - y0) as usize * mask.w..][from..to],
+                });
+            }
+        }
+    }
+
+    // ------------------------------------------------- clips and masks
+
+    fn limits(&mut self, clip: &Clip, mask: Option<&Arc<SoftMask>>, b: Box4) -> Limits {
+        let s = self.shift;
+        let r = clip.rect;
+        Limits {
+            rect: {
+                let r = [r[0] + s[0], r[1] + s[1], r[2] + s[0], r[3] + s[1]];
+                if self.raster.sampled { firm(r) } else { r }
+            },
+            planes: [
+                clip.chain.as_ref().map(|c| self.clip_plane(c, b)),
+                mask.map(|m| self.mask_plane(m, b)),
+            ],
+        }
+    }
+
+    fn key(&self, id: u64) -> (u64, [u64; 2]) {
+        (id, [self.shift[0].to_bits(), self.shift[1].to_bits()])
+    }
+
+    fn keep(&mut self, key: (u64, [u64; 2]), p: Arc<Plane>) {
+        if self.planes.insert(key, p).is_none() {
+            self.plane_order.push_back(key);
+        }
+        while self.planes.len() > PLANES_MAX {
+            let Some(old) = self.plane_order.pop_front() else {
+                break;
+            };
+            self.planes.remove(&old);
+        }
+    }
+
+    fn clip_plane(&mut self, node: &Arc<ClipNode>, _b: Box4) -> Arc<Plane> {
+        let key = self.key(node.id);
+        if let Some(p) = self.planes.get(&key) {
+            return p.clone();
+        }
+        // Down to the nearest ancestor that is known, then back up.
+        let mut todo: Vec<&Arc<ClipNode>> = vec![node];
+        let mut plane: Option<Arc<Plane>> = None;
+        let mut cur = node.parent.as_ref();
+        while let Some(n) = cur {
+            if let Some(p) = self.planes.get(&self.key(n.id)) {
+                plane = Some(p.clone());
+                break;
+            }
+            todo.push(n);
+            cur = n.parent.as_ref();
+        }
+        for n in todo.into_iter().rev() {
+            let p = Arc::new(self.clip_shape(n, plane.as_deref()));
+            self.keep(self.key(n.id), p.clone());
+            plane = Some(p);
+        }
+        plane.unwrap_or_else(|| {
+            Arc::new(Plane {
+                bounds: [0; 4],
+                cover: Cover::Shares(Vec::new()),
+                outside: 1.0,
+            })
+        })
+    }
+
+    fn clip_shape(&mut self, node: &ClipNode, parent: Option<&Plane>) -> Plane {
+        let region = parent.map_or(self.region, |p| p.bounds);
+        let s = self.shift;
+        let to = Matrix::translate(s[0], s[1]);
+        let bounds = match &node.shape {
+            ClipShape::Path { path, matrix, .. } => matrix.then(&to).bounds(path.bounds()),
+            ClipShape::Glyphs(g) => {
+                let mut b = crate::path::EMPTY;
+                for (p, m) in g {
+                    let r = m.then(&to).bounds(p.bounds());
+                    b = [
+                        b[0].min(r[0]),
+                        b[1].min(r[1]),
+                        b[2].max(r[2]),
+                        b[3].max(r[3]),
+                    ];
+                }
+                b
+            }
+        };
+        let b = meet(outward(bounds, region), region);
+        if hollow(b) {
+            return Plane {
+                bounds: [0; 4],
+                cover: Cover::Shares(Vec::new()),
+                outside: 0.0,
+            };
+        }
+        let flatness = self.flatness();
+        let even_odd = match &node.shape {
+            ClipShape::Path {
+                path,
+                matrix,
+                even_odd,
+            } => {
+                let geom = Geom {
+                    verbs: [0, path.verbs.len() as u32],
+                    pts: [0, path.pts.len() as u32],
+                    matrix: 0,
+                };
+                self.gather(
+                    &node.edges,
+                    &geom,
+                    &path.verbs,
+                    region_of(bounds),
+                    b,
+                    |sink, g, shift| {
+                        sink.flatness = flatness;
+                        let m = matrix.then(&Matrix::translate(shift[0], shift[1]));
+                        let part = |r: [u32; 2]| r[0] as usize..r[1] as usize;
+                        sink.fill(
+                            &path.verbs[part(g.verbs)],
+                            &path.pts[part(g.pts)],
+                            &m,
+                            *even_odd,
+                        );
+                    },
+                );
+                *even_odd
+            }
+            ClipShape::Glyphs(g) => {
+                let mut sink = Sink::new(margin(b));
+                sink.edges = std::mem::take(&mut self.edges);
+                sink.edges.clear();
+                self.specks.clear();
+                for (p, m) in g {
+                    sink.fill(&p.verbs, &p.pts, &m.then(&to), false);
+                }
+                self.edges = sink.edges;
+                false
+            }
+        };
+        let w = (b[2] - b[0]) as usize;
+        let rows = (b[3] - b[1]) as usize;
+        let edges = std::mem::take(&mut self.edges);
+        // Spans as long as there is nothing else.
+        let within = |p: &Plane| matches!(p.cover, Cover::Spans(..));
+        if self.raster.sampled && parent.is_none_or(within) {
+            let (mut spans, mut ends) = (Vec::with_capacity(rows), Vec::with_capacity(rows));
+            let mut only = true;
+            self.raster.trace(&edges, &[], even_odd, b, |p| match p {
+                Piece::Spans(y, s) => {
+                    ends.resize((y - b[1]) as usize, spans.len() as u32);
+                    match parent {
+                        Some(p) => common(s, p.spans(y), &mut spans),
+                        None => spans.extend_from_slice(s),
+                    }
+                    ends.push(spans.len() as u32);
+                }
+                Piece::Row(_) => only = false,
+            });
+            if only {
+                ends.resize(rows, spans.len() as u32);
+                self.edges = edges;
+                return Plane {
+                    bounds: b,
+                    cover: Cover::Spans(spans, ends),
+                    outside: 0.0,
+                };
+            }
+        }
+        let mut data = vec![0.0; w * rows];
+        let mut met = std::mem::take(&mut self.met);
+        let sampled = self.raster.sampled;
+        self.raster.fill(&edges, &[], even_odd, b, |r| {
+            if !sampled {
+                met.row(&r);
+            }
+            if let Some(p) = parent {
+                p.apply(r.y, r.x0, r.cov);
+            }
+            data[(r.y - b[1]) as usize * w..][..w].copy_from_slice(r.cov);
+        });
+        self.met = met;
+        self.edges = edges;
+        Plane {
+            bounds: b,
+            cover: Cover::Shares(data),
+            outside: 0.0,
+        }
+    }
+
+    fn mask_plane(&mut self, mask: &Arc<SoftMask>, b: Box4) -> Arc<Plane> {
+        let key = self.key(mask.id);
+        // Only as large as what asks for it. When something larger asks for
+        // the same mask, more probably will.
+        let mut bounds = meet(b, self.region);
+        if let Some(p) = self.planes.get(&key) {
+            if meet(p.bounds, bounds) == bounds {
+                return p.clone();
+            }
+            bounds = self.region;
+        }
+        let mut layers = vec![self.layer(bounds)];
+        self.list(&mask.list, &mut layers);
+        while layers.len() > 1 {
+            self.pop(&mut layers);
+        }
+        let look = |v: f32| match &mask.transfer {
+            Some(t) => {
+                let x = v.clamp(0.0, 1.0) * 256.0;
+                let i = (x as usize).min(255);
+                t[i] + (t[i + 1] - t[i]) * (x - i as f32)
+            }
+            None => v.clamp(0.0, 1.0),
+        };
+        let lum = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+        let mut data = Vec::new();
+        if let Some(mut l) = layers.pop() {
+            l.settle();
+            data.extend(l.buf.iter().map(|p| {
+                look(if mask.luminosity {
+                    let k = 1.0 - p[3];
+                    lum([0, 1, 2].map(|i| p[i] + mask.backdrop[i] * k))
+                } else {
+                    p[3]
+                })
+            }));
+            self.recycle(l);
+        }
+        let outside = look(if mask.luminosity {
+            lum(mask.backdrop)
+        } else {
+            0.0
+        });
+        let p = Arc::new(Plane {
+            bounds,
+            cover: Cover::Shares(data),
+            outside,
+        });
+        self.keep(key, p.clone());
+        p
+    }
+
+    // ---------------------------------------------------------- groups
+
+    fn push(&mut self, g: &Group, look: &Look, bounds: Box4, layers: &mut Vec<Layer<'_>>) {
+        let Some(top) = layers.last_mut() else {
+            return;
+        };
+        top.settle();
+        let b = meet(moved(bounds, self.shift), top.bounds);
+        let b = if hollow(b) { [0; 4] } else { b };
+        let shape = top.knockout || !top.shape.is_empty();
+        let mut l = self.layer(b);
+        l.look = Some(look.clone());
+        l.knockout = g.knockout;
+        if shape {
+            l.shape.resize(l.buf.len(), 0.0);
+        }
+        if !g.isolated
+            && g.sees_backdrop
+            && let Some(top) = layers.last()
+            && !hollow(b)
+        {
+            let w = l.width();
+            // Under an element of a knockout group lies what the group
+            // started with.
+            let under = match (&top.back, top.knockout) {
+                (Some(back), true) => Some(back),
+                (None, true) => None,
+                _ => Some(&top.buf),
+            };
+            if let Some(under) = under {
+                for y in b[1]..b[3] {
+                    let from = top.at(b[0], y);
+                    l.buf[(y - b[1]) as usize * w..][..w].copy_from_slice(&under[from..from + w]);
+                }
+            }
+            l.back = Some(l.buf.clone());
+            l.alpha.resize(l.buf.len(), 0.0);
+        }
+        layers.push(l);
+    }
+
+    /// Ends the topmost group.
+    pub(crate) fn pop(&mut self, layers: &mut Vec<Layer<'_>>) {
+        if layers.len() < 2 {
+            return;
+        }
+        let Some(mut l) = layers.pop() else {
+            return;
+        };
+        l.settle();
+        let (Some(look), Some(parent)) = (&l.look, layers.last_mut()) else {
+            return;
+        };
+        let b = l.bounds;
+        if hollow(b) {
+            self.recycle(l);
+            return;
+        }
+        parent.settle();
+        let limits = self.limits(&look.clip, look.mask.as_ref(), b);
+        let w = l.width();
+        let mut src: Vec<Px> = std::mem::take(&mut self.row);
+        for y in b[1]..b[3] {
+            let at = (y - b[1]) as usize * w;
+            self.cov.clear();
+            self.cov.resize(w, 1.0);
+            limits.apply(y, b[0], &mut self.cov);
+            src.clear();
+            src.extend_from_slice(&l.buf[at..at + w]);
+            if let Some(back) = &l.back {
+                // Take out of the result what the backdrop put in.
+                for ((s, k), a) in src.iter_mut().zip(&back[at..]).zip(&l.alpha[at..]) {
+                    let (n, a0) = (s[3], k[3]);
+                    for i in 0..3 {
+                        let cn = if n > 0.0 { s[i] / n } else { 0.0 };
+                        let c0 = if a0 > 0.0 { k[i] / a0 } else { 0.0 };
+                        s[i] = (cn * a + (cn - c0) * a0 * (1.0 - a)).clamp(0.0, *a);
+                    }
+                    s[3] = *a;
+                }
+            }
+            let to = parent.at(b[0], y);
+            if let Some(out) = parent.direct.as_deref_mut() {
+                blend::over_rgb(&mut out[to * 3..(to + w) * 3], &self.cov, &src, look.alpha);
+                continue;
+            }
+            if parent.simple() && look.blend == Blend::Normal {
+                blend::over(&mut parent.buf[to..to + w], &self.cov, &src, look.alpha);
+                continue;
+            }
+            for x in 0..w {
+                let c = self.cov[x];
+                let k = c * look.alpha;
+                let s = Source {
+                    px: src[x].map(|v| v * k),
+                    shape: c * l.shape.get(at + x).copied().unwrap_or(src[x][3]),
+                };
+                put(parent, to + x, s, look.blend);
+            }
+        }
+        self.row = src;
+        self.recycle(l);
+    }
+}
+
+// The whole of a box as a rectangle.
+// A box of pixels around one of numbers.
+fn region_of(b: [f64; 4]) -> Box4 {
+    let limit = [-(1 << 24), -(1 << 24), 1 << 24, 1 << 24];
+    outward(b, limit)
+}
+
+fn limits_box(b: Box4) -> [f64; 4] {
+    b.map(f64::from)
+}
+
+// A box for clipping edges: a pixel wider on every side.
+fn margin(b: Box4) -> [f64; 4] {
+    [
+        f64::from(b[0]) - 1.0,
+        f64::from(b[1]) - 1.0,
+        f64::from(b[2]) + 1.0,
+        f64::from(b[3]) + 1.0,
+    ]
+}
+
+fn pen_edges(
+    batch: &Batch,
+    geom: &Geom,
+    style: &crate::edges::StrokeStyle,
+    sink: &mut Sink,
+    shift: [f64; 2],
+) {
+    let m = batch.matrices[geom.matrix as usize].then(&Matrix::translate(shift[0], shift[1]));
+    sink.small = true;
+    stroke(sink, batch.verbs_of(geom), batch.pts_of(geom), &m, style);
+}
+
+/// The general way to put one pixel on a layer.
+fn put(l: &mut Layer<'_>, i: usize, s: Source, mode: Blend) {
+    if s.shape <= 0.0 && s.px[3] <= 0.0 {
+        return;
+    }
+    if l.knockout {
+        let back = l.back.as_ref().map_or([0.0; 4], |b| b[i]);
+        l.buf[i] = knocked(l.buf[i], back, s, mode);
+        if let Some(a) = l.alpha.get_mut(i) {
+            *a = *a * (1.0 - s.shape) + s.px[3];
+        }
+    } else {
+        l.buf[i] = blended(l.buf[i], s.px, mode);
+        if let Some(a) = l.alpha.get_mut(i) {
+            *a += s.px[3] - *a * s.px[3];
+        }
+    }
+    if let Some(f) = l.shape.get_mut(i) {
+        *f += s.shape - *f * s.shape;
+    }
+}
+
+/// Paints a row of coverage onto a layer.
+const fn is_white(c: Rgb) -> bool {
+    c[0] >= 1.0 && c[1] >= 1.0 && c[2] >= 1.0
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &mut ShadeScratch) {
+    if look.blend != Blend::Normal && l.is_paper() {
+        let at = l.at(r.x0, r.y);
+        let n = r.cov.len();
+        if let Paint::Shader(s) = &look.paint {
+            row.clear();
+            row.resize(n, [0.0; 4]);
+            s.row(r.x0, r.y, r.cov, row, scratch);
+        }
+        if let Some(out) = l.direct.as_deref_mut() {
+            let dst = &mut out[at * 3..(at + n) * 3];
+            match &look.paint {
+                Paint::Solid(c) => blend::tint_rgb(dst, r.cov, *c, look.alpha, look.blend),
+                Paint::Shader(_) => blend::tint_with(dst, r.cov, row, look.alpha, look.blend),
+            }
+        }
+        return;
+    }
+    if !r.full.is_empty()
+        && look.alpha >= 1.0
+        && let (Paint::Solid(c), true) = (&look.paint, l.is_paper())
+    {
+        let bytes = c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        l.coats = l.coats.wrapping_add(1);
+        let at = l.at(r.x0, r.y);
+        if let Some(out) = l.direct.as_deref_mut() {
+            let mut from = 0;
+            let end = [r.cov.len() as u32; 2];
+            for f in r.full.iter().chain([&end]) {
+                let (a, b) = (f[0] as usize, f[1] as usize);
+                blend::solid_rgb(
+                    &mut out[(at + from) * 3..(at + a) * 3],
+                    &r.cov[from..a],
+                    *c,
+                    1.0,
+                    l.coats,
+                );
+                blend::fill_rgb(&mut out[(at + a) * 3..(at + b) * 3], bytes);
+                from = b;
+            }
+        }
+        if is_white(*c) {
+            l.painted(r.y, r.x0, r.x0 + r.cov.len() as i32);
+        }
+        return;
+    }
+    let all = r.full == [[0, r.cov.len() as u32]];
+    if let [[a, b]] = *r.full
+        && !all
+        && look.alpha >= 1.0
+        && matches!(look.paint, Paint::Shader(_))
+        && l.direct.is_some()
+    {
+        // What is covered whole is often copied; only the ends are mixed.
+        let (left, rest) = r.cov.split_at_mut(a as usize);
+        let (inside, right) = rest.split_at_mut((b - a) as usize);
+        let whole = [[0, b - a]];
+        for (from, cov, full) in [
+            (0, left, &[][..]),
+            (a, inside, &whole[..]),
+            (b, right, &[][..]),
+        ] {
+            if !cov.is_empty() {
+                let part = Row {
+                    y: r.y,
+                    x0: r.x0 + from as i32,
+                    cov,
+                    full,
+                };
+                lay(l, part, look, row, scratch);
+            }
+        }
+        return;
+    }
+    // Trim what is not covered.
+    let (first, last) = if all {
+        (0, r.cov.len() - 1)
+    } else {
+        let Some(first) = r.cov.iter().position(|c| *c > 0.0) else {
+            return;
+        };
+        (first, r.cov.iter().rposition(|c| *c > 0.0).unwrap_or(first))
+    };
+    let cov = &r.cov[first..=last];
+    let x0 = r.x0 + first as i32;
+    let at = l.at(x0, r.y);
+    let n = cov.len();
+    if let (Paint::Shader(s), Some(out)) = (&look.paint, l.direct.as_deref_mut())
+        && look.alpha >= 1.0
+    {
+        let dst = &mut out[at * 3..(at + n) * 3];
+        let whole = all || cov.iter().all(|c| *c >= 1.0);
+        if whole && s.bytes(x0, r.y, dst, scratch) {
+            l.painted(r.y, x0, x0 + n as i32);
+            return;
+        }
+        let mut mask = std::mem::take(&mut scratch.mask);
+        mask.clear();
+        mask.resize(n, 0);
+        let color = s.mask(x0, r.y, &mut mask, scratch);
+        if let Some(c) = color {
+            if !whole {
+                for (m, c) in mask.iter_mut().zip(cov) {
+                    *m = (f32::from(*m) * c + 0.5) as u8;
+                }
+            }
+            blend::Ink::new(c).bytes(dst, &mask);
+        }
+        scratch.mask = mask;
+        if color.is_some() {
+            return;
+        }
+    }
+    if let Paint::Shader(s) = &look.paint {
+        row.clear();
+        row.resize(n, [0.0; 4]);
+        s.row(x0, r.y, cov, row, scratch);
+    }
+    if let Some(out) = l.direct.as_deref_mut() {
+        let dst = &mut out[at * 3..(at + n) * 3];
+        match &look.paint {
+            Paint::Solid(c) => {
+                l.coats = l.coats.wrapping_add(1);
+                blend::solid_rgb(dst, cov, *c, look.alpha, l.coats);
+                if is_white(*c) && look.alpha >= 1.0 {
+                    l.painted(r.y, x0, x0 + n as i32);
+                }
+            }
+            Paint::Shader(_) => blend::over_rgb(dst, cov, row, look.alpha),
+        }
+        return;
+    }
+    if l.simple() && look.blend == Blend::Normal {
+        let dst = &mut l.buf[at..at + n];
+        match &look.paint {
+            Paint::Solid(c) => blend::solid(dst, cov, *c, look.alpha),
+            Paint::Shader(_) => blend::over(dst, cov, row, look.alpha),
+        }
+        return;
+    }
+    for (i, &c) in cov.iter().enumerate() {
+        let k = c * look.alpha;
+        let px = match &look.paint {
+            Paint::Solid(s) => [s[0] * k, s[1] * k, s[2] * k, k],
+            Paint::Shader(_) => row[i].map(|v| v * k),
+        };
+        put(l, at + i, Source { px, shape: c }, look.blend);
+    }
+}
+
+/// Writes a finished layer as opaque pixels on white paper.
+fn finish(l: &Layer<'_>, out: &mut [u8]) {
+    for (p, o) in l.buf.iter().zip(out.chunks_exact_mut(3)) {
+        let k = 1.0 - p[3];
+        for i in 0..3 {
+            o[i] = ((p[i] + k) * 255.0 + 0.5) as u8;
+        }
+    }
+}
