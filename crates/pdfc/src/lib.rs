@@ -18,11 +18,14 @@
 //! | `fonts` | `font`, `shape`, `encoding` | Fonts, text shaping and character encodings |
 //! | `ocr` | `ocr` | Read printed text from images |
 //! | `office` | `office`, `pptx` | Convert DOCX, XLSX and PPTX to PDF, and write `PowerPoint` files |
-//! | `archives` | `flate`, `zip` | DEFLATE, zlib and ZIP |
+//! | `archives` | `flate`, `brotli`, `zip` | DEFLATE, zlib, Brotli and ZIP |
+//! | `brotli` | (adds to `pdf` and `read`) | PDF streams compressed with Brotli, an extension to PDF 2.0 |
 //! | `web` | `http`, `sanitize` | Small HTTP server and HTML, SVG and `MathML` sanitizer |
 //!
 //! Each module is one `pdfc-*` crate, which you can also install by itself.
 
+#[cfg(feature = "archives")]
+pub use pdfc_brotli as brotli;
 #[cfg(feature = "create")]
 pub use pdfc_build as build;
 #[cfg(feature = "images")]

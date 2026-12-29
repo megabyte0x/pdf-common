@@ -88,6 +88,26 @@ fn is_image_filter(name: &[u8]) -> bool {
     )
 }
 
+/// Brotli as PDF uses it: the bare stream of RFC 7932, with the large
+/// window of RFC 9841 that the extension requires readers to accept.
+#[cfg(feature = "brotli")]
+fn brotli_decode(input: &[u8], max_output: usize) -> Result<Vec<u8>> {
+    pdfc_brotli::decompress_large_window(input, max_output).map_err(|error| match error {
+        pdfc_brotli::BrotliError::LimitExceeded(_) => Error::Limit("decoded stream size"),
+        _ => Error::Filter {
+            filter: "BrotliDecode",
+            reason: "corrupt brotli data",
+        },
+    })
+}
+
+#[cfg(not(feature = "brotli"))]
+fn brotli_decode(_input: &[u8], _max_output: usize) -> Result<Vec<u8>> {
+    Err(Error::Unsupported(
+        "BrotliDecode stream filter (the `brotli` feature of pdfc-core is off)",
+    ))
+}
+
 /// Applies one non-image filter.
 pub(crate) fn apply(
     name: &[u8],
@@ -106,6 +126,12 @@ pub(crate) fn apply(
                 .and_then(|o| o.as_i64().ok())
                 .is_none_or(|value| value != 0);
             let raw = lzw::decode(input, early_change, max_output)?;
+            Predictor::from_params(params)?.apply(raw, max_output)
+        }
+        b"BrotliDecode" => {
+            // The same parameters as FlateDecode ("Brotli compression in
+            // PDF", PDF Association).
+            let raw = brotli_decode(input, max_output)?;
             Predictor::from_params(params)?.apply(raw, max_output)
         }
         b"ASCIIHexDecode" => ascii::hex_decode(input, max_output),

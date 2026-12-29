@@ -8,6 +8,7 @@ The libraries pdf-common rebuilds, what each crate covers, and where each one st
 | --- | --- | --- | --- | --- |
 | lopdf 0.47 | MIT | Load, page tree, xref inspection, encryption detection, `save_modern` | `pdfc-core` | Done |
 | flate2, miniz_oxide, zlib-rs, adler2, crc32fast | MIT/Apache-2.0, Zlib | FlateDecode streams, object-stream output | `pdfc-flate` | Done |
+| brotli, brotli-decompressor | BSD-3-Clause/MIT | BrotliDecode streams (PDF 2.0 extension), WOFF2 | `pdfc-brotli` | Done; the encoder is near zlib level 6 in size, not near quality 11 |
 | aes, cbc, ecb, md-5, sha2 (and RC4) | MIT/Apache-2.0 | Standard Security Handler | `pdfc-crypto` | Done |
 | weezl | MIT/Apache-2.0 | LZWDecode | `pdfc-core` (filters) | Done |
 | nom | MIT | Lexer/parser | `pdfc-core` (hand-written parser) | Done |

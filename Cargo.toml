@@ -15,6 +15,7 @@ default-members = [
     "crates/pdfc-compress",
     "crates/pdfc-build",
     "crates/pdfc-flate",
+    "crates/pdfc-brotli",
     "crates/pdfc-crypto",
     "crates/pdfc-core",
     "crates/pdfc-ops",
@@ -56,6 +57,7 @@ pdfc-office = { path = "crates/pdfc-office", version = "0.1.0" }
 pdfc-compress = { path = "crates/pdfc-compress", version = "0.1.0" }
 pdfc-build = { path = "crates/pdfc-build", version = "0.1.0" }
 pdfc-flate = { path = "crates/pdfc-flate", version = "0.1.0" }
+pdfc-brotli = { path = "crates/pdfc-brotli", version = "0.1.0" }
 pdfc-crypto = { path = "crates/pdfc-crypto", version = "0.1.0" }
 pdfc-core = { path = "crates/pdfc-core", version = "0.1.0" }
 pdfc-ops = { path = "crates/pdfc-ops", version = "0.1.0" }

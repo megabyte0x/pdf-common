@@ -1,6 +1,6 @@
 //! Least-significant-bit-first bit reader (RFC 7932 section 2).
 
-use crate::error::{FontError, Result};
+use crate::{BrotliError, Result};
 
 /// Reads bits from a byte slice, low bit of each byte first.
 pub(super) struct BitReader<'a> {
@@ -51,7 +51,7 @@ impl<'a> BitReader<'a> {
     #[inline(always)]
     pub(super) fn consume(&mut self, n: u32) -> Result<()> {
         if n > self.count {
-            return Err(FontError::Truncated);
+            return Err(BrotliError::Truncated);
         }
         self.value >>= n;
         self.count -= n;
@@ -76,7 +76,7 @@ impl<'a> BitReader<'a> {
     pub(super) fn align(&mut self) -> Result<()> {
         let n = self.count % 8;
         if self.read(n)? != 0 {
-            return Err(FontError::Invalid("brotli padding bits"));
+            return Err(BrotliError::Invalid("brotli padding bits"));
         }
         Ok(())
     }
@@ -91,8 +91,8 @@ impl<'a> BitReader<'a> {
             self.count -= 8;
             left -= 1;
         }
-        let end = self.pos.checked_add(left).ok_or(FontError::Truncated)?;
-        let bytes = self.data.get(self.pos..end).ok_or(FontError::Truncated)?;
+        let end = self.pos.checked_add(left).ok_or(BrotliError::Truncated)?;
+        let bytes = self.data.get(self.pos..end).ok_or(BrotliError::Truncated)?;
         out.extend_from_slice(bytes);
         self.pos = end;
         Ok(())
@@ -107,9 +107,9 @@ impl<'a> BitReader<'a> {
             self.count -= 8;
             left -= 1;
         }
-        let end = self.pos.checked_add(left).ok_or(FontError::Truncated)?;
+        let end = self.pos.checked_add(left).ok_or(BrotliError::Truncated)?;
         if end > self.data.len() {
-            return Err(FontError::Truncated);
+            return Err(BrotliError::Truncated);
         }
         self.pos = end;
         Ok(())

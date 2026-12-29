@@ -74,6 +74,18 @@ impl DeveloperExtension {
         }
     }
 
+    /// The PDF Association's extension to PDF 2.0 that adds the
+    /// `BrotliDecode` stream filter ("Brotli compression in PDF"), filed
+    /// under the `PDFa` prefix as that document says.
+    #[must_use]
+    pub fn brotli() -> Self {
+        Self {
+            url: Some("https://pdfa.org/resource/extension-brotli".to_owned()),
+            revision: Some("2026".to_owned()),
+            ..Self::new("PDFa", "2.0", 1)
+        }
+    }
+
     fn check(&self) -> OpsResult<()> {
         let texts = [
             Some(self.prefix.as_str()),
@@ -560,4 +572,89 @@ fn bare_standard_font(dict: &Dictionary<'_>) -> Option<BareFont> {
     } else {
         BareFont::UnknownWidths
     })
+}
+
+/// What [`compress_streams_with_brotli`] did.
+#[cfg(feature = "brotli")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BrotliReport {
+    /// Streams that now use `BrotliDecode`.
+    pub streams: usize,
+    /// Their size before, in bytes as stored.
+    pub bytes_before: usize,
+    /// Their size after.
+    pub bytes_after: usize,
+}
+
+/// Recompresses the streams of a PDF 2.0 document with Brotli where that
+/// makes them smaller, and declares the extension in the catalog.
+///
+/// Streams without a filter and streams with `FlateDecode` alone are
+/// taken; a predictor stays as it is, since `BrotliDecode` takes the same
+/// parameters. XMP metadata stays readable as text, and cross-reference
+/// and object streams are written by the saver with `FlateDecode`, so that
+/// a reader finds the catalog (and the extension in it) without Brotli.
+///
+/// `BrotliDecode` is an extension to PDF 2.0 ("Brotli compression in
+/// PDF", PDF Association). Readers without it cannot show the document.
+///
+/// # Errors
+/// [`OpsError::Invalid`] when the document is not PDF 2.0 (raise it with
+/// [`upgrade`] first) or has no catalog; [`OpsError::Unsupported`] when it
+/// is still encrypted.
+#[cfg(feature = "brotli")]
+pub fn compress_streams_with_brotli(document: &mut Document<'_>) -> OpsResult<BrotliReport> {
+    if !document.effective_version().starts_with('2') {
+        return Err(OpsError::Invalid(
+            "Brotli streams need a PDF 2.0 document".to_owned(),
+        ));
+    }
+    if document.is_encrypted() {
+        return Err(OpsError::Unsupported("recompressing an encrypted document"));
+    }
+    let inflate = pdfc_flate::InflateOptions {
+        max_output: pdfc_core::DEFAULT_MAX_DECODED_STREAM,
+        verify_checksum: false,
+        allow_truncated: false,
+    };
+    let mut report = BrotliReport::default();
+    for object in document.objects.values_mut() {
+        let Object::Stream(stream) = object else {
+            continue;
+        };
+        if [&b"XRef"[..], b"ObjStm", b"Metadata"]
+            .iter()
+            .any(|kind| stream.dict.has_type(kind))
+        {
+            continue;
+        }
+        let raw = match stream.dict.get_optional(b"Filter") {
+            None => None,
+            Some(Object::Name(name)) if name == b"FlateDecode" => Some(()),
+            Some(Object::Array(filters)) if matches!(filters.as_slice(), [Object::Name(name)] if name == b"FlateDecode") => {
+                Some(())
+            }
+            Some(_) => continue,
+        };
+        let packed = match raw {
+            None => pdfc_brotli::compress(&stream.content),
+            Some(()) => match pdfc_flate::zlib_decompress_with(&stream.content, &inflate) {
+                Ok(plain) => pdfc_brotli::compress(&plain),
+                // A stream that does not inflate cleanly is left alone.
+                Err(_) => continue,
+            },
+        };
+        if packed.len() >= stream.content.len() {
+            continue;
+        }
+        report.streams += 1;
+        report.bytes_before += stream.content.len();
+        report.bytes_after += packed.len();
+        stream.dict.set("Filter", Object::name("BrotliDecode"));
+        stream.set_content(packed);
+    }
+    if report.streams > 0 {
+        add_extension(document, &DeveloperExtension::brotli())?;
+    }
+    Ok(report)
 }

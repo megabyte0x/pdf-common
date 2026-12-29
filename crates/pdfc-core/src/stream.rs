@@ -158,4 +158,24 @@ impl<'a> Stream<'a> {
             self.set_content(compressed);
         }
     }
+
+    /// Compresses an unfiltered stream with `BrotliDecode` if that makes
+    /// it smaller. Streams that already have a filter are left untouched.
+    ///
+    /// The filter is an extension to PDF 2.0 ("Brotli compression in PDF",
+    /// PDF Association): a file that uses it should be PDF 2.0 and declare
+    /// the extension in its catalog, and readers without it cannot read
+    /// the stream. It is not allowed in inline images.
+    #[cfg(feature = "brotli")]
+    pub fn compress_brotli(&mut self) {
+        if self.dict.has(b"Filter") {
+            return;
+        }
+        let compressed = pdfc_brotli::compress(&self.content);
+        if compressed.len() < self.content.len() {
+            self.dict.set("Filter", Object::name("BrotliDecode"));
+            self.dict.remove(b"DecodeParms");
+            self.set_content(compressed);
+        }
+    }
 }
