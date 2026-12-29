@@ -148,7 +148,7 @@ pub(crate) struct SourceStructure<'a> {
     /// Replacements for objects whose kids or links changed.
     overrides: HashMap<ObjectId, Object<'a>>,
     ids: Vec<(Vec<u8>, ObjectId)>,
-    parents: HashMap<i64, Object<'a>>,
+    parents: BTreeMap<i64, Object<'a>>,
     roles: Vec<(Vec<u8>, Object<'a>)>,
     classes: Vec<(Vec<u8>, Object<'a>)>,
     namespaces: Vec<ObjectId>,
@@ -264,7 +264,7 @@ impl<'a> SourceStructure<'a> {
             dropped: Vec::new(),
             overrides: HashMap::new(),
             ids: Vec::new(),
-            parents: HashMap::new(),
+            parents: BTreeMap::new(),
             roles: read_entries(document, tree, b"RoleMap"),
             classes: read_entries(document, tree, b"ClassMap"),
             namespaces: Vec::new(),
@@ -725,8 +725,10 @@ pub(crate) struct SourceEdits {
     /// Language set on top elements that declare none.
     top_language: Option<Vec<u8>>,
     renames: Renames,
-    known_keys: HashSet<i64>,
+    /// New parent-tree keys by old key.
     keys: HashMap<i64, i64>,
+    /// Old keys that a copied object uses.
+    used: HashSet<i64>,
 }
 
 /// The combined structure of the output document.
@@ -912,13 +914,20 @@ impl<'a> StructureOutput<'a> {
             .clone()
             .filter(|language| self.common_language.as_ref() != Some(language));
         self.facts.push(source.facts.clone());
+        let keys: HashMap<i64, i64> = source
+            .parents
+            .keys()
+            .copied()
+            .zip(self.next_key..)
+            .collect();
+        self.next_key += keys.len() as i64;
         SourceEdits {
             elements: source.kept.iter().copied().collect(),
             top: source.top.iter().copied().collect(),
             top_language,
             renames,
-            known_keys: source.parents.keys().copied().collect(),
-            keys: HashMap::new(),
+            keys,
+            used: HashSet::new(),
         }
     }
 
@@ -993,13 +1002,8 @@ impl<'a> StructureOutput<'a> {
     }
 
     /// Applies `edits` to a copy whose references are already remapped.
-    pub(crate) fn edit(
-        &mut self,
-        edits: &mut SourceEdits,
-        old_id: ObjectId,
-        copy: &mut Object<'a>,
-    ) {
-        self.renumber(edits, copy);
+    pub(crate) fn edit(edits: &mut SourceEdits, old_id: ObjectId, copy: &mut Object<'a>) {
+        Self::renumber(edits, copy);
         if edits.elements.contains(&old_id)
             && let Object::Dictionary(element) = copy
         {
@@ -1009,18 +1013,14 @@ impl<'a> StructureOutput<'a> {
     }
 
     /// Moves `/StructParent` and `/StructParents` to unused keys.
-    fn renumber(&mut self, edits: &mut SourceEdits, copy: &mut Object<'a>) {
+    fn renumber(edits: &mut SourceEdits, copy: &mut Object<'a>) {
         let mut shift = |dict: &mut Dictionary<'a>| {
             for name in [b"StructParents".as_slice(), b"StructParent"] {
                 let Ok(old) = dict.get(name).and_then(Object::as_i64) else {
                     continue;
                 };
-                if edits.known_keys.contains(&old) {
-                    let key = *edits.keys.entry(old).or_insert_with(|| {
-                        let key = self.next_key;
-                        self.next_key += 1;
-                        key
-                    });
+                if let Some(&key) = edits.keys.get(&old) {
+                    edits.used.insert(old);
                     dict.set(name, key);
                 } else {
                     dict.remove(name);
@@ -1052,12 +1052,12 @@ impl<'a> StructureOutput<'a> {
     pub(crate) fn finish_source(
         &mut self,
         source: SourceStructure<'a>,
-        edits: SourceEdits,
+        edits: &SourceEdits,
         remap: impl Fn(&mut Object<'a>),
     ) {
         let mut parents = source.parents;
-        for (old, key) in edits.keys {
-            if let Some(mut value) = parents.remove(&old) {
+        for old in &edits.used {
+            if let (Some(&key), Some(mut value)) = (edits.keys.get(old), parents.remove(old)) {
                 remap(&mut value);
                 self.nums.push((key, value));
             }
@@ -1302,8 +1302,12 @@ fn rename_uses(renames: &Renames, object: &mut Object<'_>) {
     }
 }
 
-/// Stores sorted parent-tree `entries`, split into leaves when there are many.
-fn write_parent_tree<'a>(document: &mut Document<'a>, entries: Vec<(i64, Object<'a>)>) -> ObjectId {
+/// Adds a parent tree holding `entries`, which must be sorted by key, and
+/// returns its id. Long trees are split into leaves.
+pub fn write_parent_tree<'a>(
+    document: &mut Document<'a>,
+    entries: Vec<(i64, Object<'a>)>,
+) -> ObjectId {
     debug_assert!(entries.is_sorted_by(|a, b| a.0 < b.0));
     let split = entries.len() > PARENT_TREE_LEAF_ENTRIES;
     let mut kids = Vec::with_capacity(entries.len() / PARENT_TREE_LEAF_ENTRIES + 1);

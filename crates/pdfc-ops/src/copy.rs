@@ -140,7 +140,7 @@ impl<'a> OutputBuilder<'a> {
                 self.push_tagged(&plan, &mut edits, (old_id, new_id), original);
             }
         }
-        self.finish_tagged(source, edits, &plan);
+        self.finish_tagged(source, &edits, &plan);
         Ok(())
     }
 
@@ -162,7 +162,7 @@ impl<'a> OutputBuilder<'a> {
                 self.push_tagged(&plan, &mut edits, (old_id, new_id), original);
             }
         }
-        self.finish_tagged(source, edits, &plan);
+        self.finish_tagged(source, &edits, &plan);
         Ok(())
     }
 
@@ -191,12 +191,12 @@ impl<'a> OutputBuilder<'a> {
         self.push_copy(plan, old_id, new_id, object);
         let mut last = self.objects.pop();
         if let Some((_, copy)) = &mut last {
-            self.structure().edit(edits, old_id, copy);
+            StructureOutput::edit(edits, old_id, copy);
         }
         self.objects.extend(last);
     }
 
-    fn finish_tagged(&mut self, source: SourceStructure<'a>, edits: SourceEdits, plan: &CopyPlan) {
+    fn finish_tagged(&mut self, source: SourceStructure<'a>, edits: &SourceEdits, plan: &CopyPlan) {
         self.structure().finish_source(source, edits, |value| {
             remap_object_references(value, &plan.id_map);
         });

@@ -2,9 +2,10 @@
 //! Page indices are zero based. Resources belong to the builder that created them.
 mod fonts;
 mod html;
-pub use html::{html_to_pdf, wrap};
+pub use html::{HTML_BLOCK_LINKS_MAX, TaggedHtml, html_to_pdf, html_to_tagged_pdf, wrap};
 mod images;
 mod ocr;
+mod tags;
 pub use fonts::{Font, TextLayout};
 pub use ocr::{OCR_WORD_BYTES_MAX, OCR_WORDS_MAX, OcrLayerReport};
 use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
@@ -12,6 +13,10 @@ pub use pdfc_ops::{OpsError as Error, OpsResult as Result, metadata, std14::Stan
 use pdfc_ops::{doc, xobject};
 use std::sync::Arc;
 use std::{collections::HashMap, fmt::Write};
+pub use tags::{
+    Artifact, CELL_SPAN_MAX, LinkTarget, ListNumbering, PAGE_MARKS_MAX, Role, Scope, TAG_DEPTH_MAX,
+    TAG_TEXT_BYTES_MAX, TAGS_MAX, Tag, UaPart,
+};
 
 /// Normalized red, green and blue.
 pub type Color = [f64; 3];
@@ -84,6 +89,7 @@ struct Page {
     pending: String,
     shaped: Vec<fonts::ShapedSubset>,
     operands_left: usize,
+    marks: tags::Marks,
 }
 
 impl Page {
@@ -94,6 +100,7 @@ impl Page {
             shaped: Vec::new(),
             // Match pdfc-content's object budget for commands generated here.
             operands_left: 500_000,
+            marks: tags::Marks::default(),
         }
     }
 
@@ -115,6 +122,8 @@ pub struct Builder {
     last_text: Option<TextRun>,
     resources: HashMap<(ObjectId, ObjectId), String>,
     remaining: usize,
+    /// Set while the document is being tagged.
+    tags: Option<Box<tags::Tags>>,
 }
 
 fn valid(values: &[f64]) -> Result<()> {
@@ -166,6 +175,7 @@ impl Builder {
             last_text: None,
             resources: HashMap::new(),
             remaining: 128 << 20,
+            tags: None,
         }
     }
     /// Opens a PDF for editing.
@@ -230,6 +240,7 @@ impl Builder {
         self.append(id)
     }
     fn import(&mut self, bytes: &[u8], index: usize) -> Result<ObjectId> {
+        self.refuse_when_tagging("copied pages in a tagged document")?;
         self.charge(bytes.len().saturating_add(65536))?;
         let source = doc::open_bounded(bytes)?;
         if self.pdf.objects.len() + source.objects.len() > 150_000 {
@@ -298,6 +309,7 @@ impl Builder {
         metadata::set_xmp(&mut self.pdf, data)
     }
     fn draw(&mut self, i: usize, operands: usize, ops: &str) -> Result<()> {
+        self.mark(i)?;
         self.page(i)?;
         let left = self.pages[i].after_operands(operands)?;
         self.charge(ops.len() + 256)?;
@@ -460,6 +472,7 @@ impl Builder {
         let page = self.page(i)?;
         let (id, bytes) = font.encode(self, text)?;
         validate_color(color)?;
+        self.mark(i)?;
         let position = [x as i32, y as i32];
         let integral = position.map(|v| f64::from(v).to_bits()) == [x.to_bits(), y.to_bits()];
         let previous = self.last_text.filter(|run| {
@@ -601,6 +614,7 @@ impl Builder {
         if self.pages.is_empty() {
             return Err(Error::Invalid("no pages".into()));
         }
+        self.finish_tags()?;
         for Page {
             id: page,
             pending: mut ops,
