@@ -15,10 +15,10 @@ graphics-retired	Transfer functions and arrays of blend modes, retired	part	yes	
 annotations	Blend mode, opacity, language and associated files on every annotation; real paths; stamp intent	no	yes	no	5, 7
 tagged-pdf	Namespaces, pronunciation hints, references between tags, new attributes; Suspects and revision numbers retired	yes	part	part	4
 structure-destinations	Links and destinations that point at a tag	yes	yes	part	4
-associated-files	Associated files and their file specifications	no	part	part	3, 7
-document-parts	Document parts and the action that goes to one	no	part	no	3, 7
-collections	Portfolio colours, split view, folders; the Flash navigator, retired	no	part	no	3, 7
-requirements	The 24 new requirement types	no	part	no	3, 7
+associated-files	Associated files and their file specifications	yes	part	yes	3, 7
+document-parts	Document parts and the action that goes to one	yes	part	yes	3, 7
+collections	Portfolio colours, split view, folders; the Flash navigator, retired	yes	part	yes	3, 7
+requirements	The 24 new requirement types	yes	part	yes	3, 7
 geospatial	Geospatial measurement and point data	no	yes	no	7
 3d	3D views, nodes, cross sections and measurements, as data	no	yes	no	7
 rich-media	Projection and RichMedia annotations and the action that drives them	no	yes	no	7
