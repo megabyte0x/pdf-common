@@ -25,6 +25,7 @@ mod tests;
 mod truetype;
 mod type1;
 
+use crate::path::Dot;
 use crate::doc::Document;
 use crate::filter::decode_plain;
 use crate::obj::{Dict, Obj, Stream};
@@ -337,6 +338,16 @@ impl Font {
             })),
             (Kind::None, None) => {}
         }
+    }
+
+    /// A glyph as a point, in units of the em.
+    pub(crate) fn dot(&self, glyph: u32) -> Option<Dot> {
+        if let Kind::Simple(s) = &self.kind
+            && let Some(d) = s.dot(glyph)
+        {
+            return d;
+        }
+        self.outline(glyph).map(|o| o.dot())
     }
 
     /// A glyph's outline in units of the em, y up; `None` when it is blank.

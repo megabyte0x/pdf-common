@@ -5,7 +5,7 @@
 //! the winding number is not zero, and each border adds the exact area it
 //! covers. Rows with hundreds of vertices are cut evenly instead, and rows
 //! with thousands of edges are counted on a fine grid.
-use crate::edges::Edge;
+use crate::edges::{Edge, Speck};
 
 /// Rows with more distinct vertices than this are cut evenly.
 const CUTS_MAX: usize = 24;
@@ -25,10 +25,15 @@ pub(crate) struct Raster {
     cov: Vec<f32>,
     order: Vec<u32>,
     starts: Vec<u32>,
-    active: Vec<Active>,
+    // Edges that cross the last slice, from left to right, and edges of this
+    // row that have not been in one yet.
+    live: Vec<Active>,
+    pending: Vec<Active>,
     cuts: Vec<f32>,
     slice: Vec<Cross>,
     grid: Vec<i32>,
+    // Specks of the rows being filled.
+    specks: Vec<f32>,
 }
 
 /// An edge that reaches the current row.
@@ -114,21 +119,51 @@ pub(crate) fn border(acc: &mut [f32], a: f32, b: f32, h: f32) {
     acc[ri + 1] += h - c;
 }
 
+// Keeps coverage between nothing and all; whether there is any.
+fn clamp(row: &mut [f32]) -> bool {
+    let mut most = 0.0f32;
+    for c in row {
+        *c = c.max(0.0).min(1.0);
+        most = most.max(*c);
+    }
+    most > 0.000_5
+}
+
 impl Raster {
     /// Gives the coverage of every row of `y0..y1` the edges touch, within
     /// the columns `x0..x1`.
     pub(crate) fn fill(
         &mut self,
         edges: &[Edge],
+        specks: &[Speck],
         even_odd: bool,
         [x0, y0, x1, y1]: [i32; 4],
         mut emit: impl FnMut(Row<'_>),
     ) {
-        if x1 <= x0 || y1 <= y0 || edges.is_empty() {
+        if x1 <= x0 || y1 <= y0 {
             return;
         }
         let w = (x1 - x0) as usize;
         let rows = (y1 - y0) as usize;
+        if !specks.is_empty() {
+            self.specks.clear();
+            self.specks.resize(w * rows, 0.0);
+            for s in specks {
+                if s.x >= x0 && s.x < x1 && s.y >= y0 && s.y < y1 {
+                    self.specks[(s.y - y0) as usize * w + (s.x - x0) as usize] += s.share;
+                }
+            }
+        }
+        if edges.is_empty() {
+            if !specks.is_empty() {
+                for (y, row) in (y0..).zip(self.specks.chunks_exact_mut(w)) {
+                    if clamp(row) {
+                        emit(Row { y, x0, cov: row });
+                    }
+                }
+            }
+            return;
+        }
         self.acc.clear();
         self.acc.resize(w + 2, 0.0);
         self.cov.clear();
@@ -154,7 +189,7 @@ impl Raster {
             self.starts[r + 1] += self.starts[r];
         }
         let total = self.starts[rows] as usize;
-        if total == 0 {
+        if total == 0 && specks.is_empty() {
             return;
         }
         self.order.clear();
@@ -180,20 +215,22 @@ impl Raster {
                 }
             }
         }
-        self.active.clear();
+        self.live.clear();
+        self.pending.clear();
         let fx = x0 as f32;
         for r in 0..rows {
             let top = (y0 + r as i32) as f32;
             let bottom = top + 1.0;
-            self.active.extend(
+            self.pending.extend(
                 self.order[self.starts[r] as usize..self.starts[r + 1] as usize]
                     .iter()
                     .map(|i| Active::new(&edges[*i as usize], fx)),
             );
-            if self.active.is_empty() {
+            let count = self.live.len() + self.pending.len();
+            if count == 0 && specks.is_empty() {
                 continue;
             }
-            if self.active.len() >= GRID_EDGES_MIN {
+            if count >= GRID_EDGES_MIN {
                 self.grid_row(even_odd, top);
             } else {
                 self.row(even_odd, top);
@@ -209,6 +246,12 @@ impl Raster {
             }
             self.acc[w] = 0.0;
             self.acc[w + 1] = 0.0;
+            if !specks.is_empty() {
+                for (c, s) in self.cov.iter_mut().zip(&self.specks[r * w..]) {
+                    *c += s;
+                }
+                any = clamp(&mut self.cov);
+            }
             if any {
                 emit(Row {
                     y: y0 + r as i32,
@@ -216,14 +259,15 @@ impl Raster {
                     cov: &mut self.cov,
                 });
             }
-            self.active.retain(|e| e.bottom > bottom);
+            self.live.retain(|e| e.bottom > bottom);
+            self.pending.retain(|e| e.bottom > bottom);
         }
     }
 
     fn row(&mut self, even_odd: bool, top: f32) {
         let bottom = top + 1.0;
         // Two whole borders: the inside of nearly every simple shape.
-        if let [a, b] = &self.active[..] {
+        if let ([a, b], []) = (&self.live[..], &self.pending[..]) {
             let whole = |e: &Active| e.top <= top && e.bottom >= bottom;
             if whole(a) && whole(b) && a.dir != b.dir {
                 let (at, ab) = (a.at(top), a.at(bottom));
@@ -240,7 +284,7 @@ impl Raster {
         self.cuts.push(top);
         self.cuts.push(bottom);
         let mut busy = false;
-        for e in &self.active {
+        for e in self.live.iter().chain(&self.pending) {
             for y in [e.top, e.bottom] {
                 if y > top && y < bottom {
                     self.cuts.push(y);
@@ -276,9 +320,21 @@ impl Raster {
         }
     }
 
-    // Puts the active edges in the order they have at a height.
+    // Takes in the edges that cross a height, lets go of those that end
+    // above it, and puts the rest in order.
     fn order(&mut self, y: f32) {
-        let v = &mut self.active[..];
+        self.live.retain(|e| e.bottom > y);
+        let live = &mut self.live;
+        self.pending.retain(|e| {
+            if e.top > y {
+                return true;
+            }
+            if e.bottom > y {
+                live.push(*e);
+            }
+            false
+        });
+        let v = &mut live[..];
         let mut moved = 0usize;
         for i in 0..v.len() {
             let mut e = v[i];
@@ -290,8 +346,8 @@ impl Raster {
             }
             v[j] = e;
             moved += i - j;
-            // Far from sorted: new edges come in any order.
-            if moved > 8 * v.len() + 64 {
+            // Far from sorted: many edges have just come in.
+            if moved > 4 * v.len() + 32 {
                 for e in &mut v[i + 1..] {
                     e.key = e.at(y);
                 }
@@ -306,15 +362,11 @@ impl Raster {
         let mid = f32::midpoint(a, b);
         self.order(mid);
         self.slice.clear();
-        for e in &self.active {
-            if e.top <= mid && e.bottom > mid {
-                self.slice.push(Cross {
-                    top: e.at(a.max(e.top)),
-                    bottom: e.at(b.min(e.bottom)),
-                    dir: e.dir,
-                });
-            }
-        }
+        self.slice.extend(self.live.iter().map(|e| Cross {
+            top: e.at(a.max(e.top)),
+            bottom: e.at(b.min(e.bottom)),
+            dir: e.dir,
+        }));
         let s = &mut self.slice;
         // One border alone is the left one of a shape cut on the right.
         if s.is_empty() {
@@ -356,7 +408,7 @@ impl Raster {
         let unit = h / GRID as f32;
         for k in 0..EVEN_CUTS {
             let y = top + (k as f32 + 0.5) * h;
-            for e in &self.active {
+            for e in self.live.iter().chain(&self.pending) {
                 if e.top <= y && e.bottom > y {
                     let x = e.at(y) * GRID as f32 + 0.5;
                     let x = (x.max(0.0) as usize).min(cols);

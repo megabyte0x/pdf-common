@@ -1,6 +1,6 @@
 //! Paints the display list into one band of the page.
 use crate::blend::{self, Source, blended, knocked};
-use crate::edges::{Edge, Kept, Sink, stroke};
+use crate::edges::{Edge, Kept, Sink, Speck, Traced, stroke};
 use crate::glyphs;
 use crate::list::{
     BAND_ROWS, Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look, Paint, Px,
@@ -11,6 +11,7 @@ use crate::raster::{Raster, Row, overlap};
 use std::collections::{HashMap, VecDeque};
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 /// Clip and mask planes kept for the band being painted.
 const PLANES_MAX: usize = 32;
@@ -182,6 +183,7 @@ impl Limits {
 pub(crate) struct Painter {
     raster: Raster,
     edges: Vec<Edge>,
+    specks: Vec<Speck>,
     cov: Vec<f32>,
     bytes: Vec<f32>,
     row: Vec<Px>,
@@ -381,14 +383,15 @@ impl Painter {
                 edges,
             } => {
                 let m = batch.matrices[geom.matrix as usize];
-                self.path(item, b, *even_odd, edges, &mut emit, |sink, shift| {
+                self.path(batch, item, geom, b, *even_odd, edges, &mut emit, |sink, geom, shift| {
                     let m = m.then(&Matrix::translate(shift[0], shift[1]));
-                    sink.fill(batch.verbs_of(geom), batch.pts_of(geom), &m);
+                    sink.small = true;
+                    sink.fill(batch.verbs_of(geom), batch.pts_of(geom), &m, *even_odd);
                 });
             }
             Shape::Stroke { geom, style, edges } => {
                 let pen = &batch.pens[*style as usize];
-                self.path(item, b, false, edges, &mut emit, |sink, shift| {
+                self.path(batch, item, geom, b, false, edges, &mut emit, |sink, geom, shift| {
                     pen_edges(batch, geom, &pen.style, sink, shift);
                 });
             }
@@ -409,6 +412,19 @@ impl Painter {
                     Inked::Row(r) => emit(r),
                 });
                 self.bytes = cov;
+            }
+            Shape::Dots(range) => {
+                let shift = self.shift.map(|v| v.round() as i32);
+                for d in &batch.dots[range[0] as usize..range[1] as usize] {
+                    let (x, y) = (d.x + shift[0], d.y + shift[1]);
+                    if x >= b[0] && x < b[2] && y >= b[1] && y < b[3] {
+                        emit(Row {
+                            y,
+                            x0: x,
+                            cov: &mut [d.share.min(1.0)],
+                        });
+                    }
+                }
             }
             Shape::Push(_) | Shape::Pop | Shape::Copies(_) => {}
         }
@@ -446,33 +462,64 @@ impl Painter {
 
     // Rows of a filled or stroked path. Its edges are kept when other bands
     // need them too.
+    #[allow(clippy::too_many_arguments)]
     fn path(
         &mut self,
+        batch: &Batch,
         item: &Item,
+        geom: &Geom,
         b: Box4,
         even_odd: bool,
-        kept: &std::sync::OnceLock<Kept>,
+        kept: &std::sync::OnceLock<Traced>,
         emit: &mut impl FnMut(Row<'_>),
-        trace: impl Fn(&mut Sink, [f64; 2]),
+        trace: impl Fn(&mut Sink, &Geom, [f64; 2]),
     ) {
         let still = self.shift == [0.0; 2];
         let r = self.region;
         let one = r[1].div_euclid(BAND_ROWS) == (r[3] - 1).div_euclid(BAND_ROWS);
+        let mut edges = std::mem::take(&mut self.edges);
+        let mut specks = std::mem::take(&mut self.specks);
+        edges.clear();
+        specks.clear();
         if still && one && (item.bounds[1] < r[1] || item.bounds[3] > r[3]) {
-            let edges = kept.get_or_init(|| {
-                let mut s = Sink::new(margin(item.bounds));
-                trace(&mut s, [0.0; 2]);
-                Kept::new(s.edges, [item.bounds[1], item.bounds[3]])
-            });
-            self.raster.fill(edges.of([r[1], r[3]]), even_odd, b, emit);
+            let all = kept.get_or_init(|| Traced::new(geom, batch.verbs_of(geom)));
+            let part = |(g, k): &'_ (Geom, std::sync::OnceLock<Kept>)| {
+                k.get_or_init(|| {
+                    let mut s = Sink::new(margin(item.bounds));
+                    trace(&mut s, g, [0.0; 2]);
+                    Kept::new(s.edges, s.specks, [item.bounds[1], item.bounds[3]])
+                });
+            };
+            // Those nobody works on first, then wait for the others.
+            while let Some(p) = all.parts.get(all.next.fetch_add(1, Ordering::Relaxed)) {
+                part(p);
+            }
+            for p in &all.parts {
+                part(p);
+                if let Some(k) = p.1.get() {
+                    let (e, s) = k.of([r[1], r[3]]);
+                    if all.parts.len() == 1 {
+                        self.raster.fill(e, s, even_odd, b, &mut *emit);
+                    } else {
+                        edges.extend_from_slice(e);
+                        specks.extend_from_slice(s);
+                    }
+                }
+            }
+            if all.parts.len() > 1 {
+                self.raster.fill(&edges, &specks, even_odd, b, emit);
+            }
+            self.edges = edges;
+            self.specks = specks;
             return;
         }
         let mut s = Sink::new(margin(b));
-        s.edges = std::mem::take(&mut self.edges);
-        s.edges.clear();
-        trace(&mut s, self.shift);
-        self.raster.fill(&s.edges, even_odd, b, emit);
+        s.edges = edges;
+        s.specks = specks;
+        trace(&mut s, geom, self.shift);
+        self.raster.fill(&s.edges, &s.specks, even_odd, b, emit);
         self.edges = s.edges;
+        self.specks = s.specks;
     }
 
     fn text(&mut self, glyphs: &[Glyph], m: &Matrix, b: Box4, emit: &mut impl FnMut(Inked<'_>)) {
@@ -493,9 +540,9 @@ impl Painter {
                 let mut s = Sink::new(margin(g_box));
                 s.edges = std::mem::take(&mut self.edges);
                 s.edges.clear();
-                s.fill(&g.outline.verbs, &g.outline.pts, &m);
+                s.fill(&g.outline.verbs, &g.outline.pts, &m, false);
                 self.raster
-                    .fill(&s.edges, false, g_box, |r| emit(Inked::Row(r)));
+                    .fill(&s.edges, &[], false, g_box, |r| emit(Inked::Row(r)));
                 self.edges = s.edges;
                 continue;
             }
@@ -640,17 +687,17 @@ impl Painter {
                 matrix,
                 even_odd,
             } => {
-                sink.fill(&path.verbs, &path.pts, &matrix.then(&to));
+                sink.fill(&path.verbs, &path.pts, &matrix.then(&to), *even_odd);
                 *even_odd
             }
             ClipShape::Glyphs(g) => {
                 for (p, m) in g {
-                    sink.fill(&p.verbs, &p.pts, &m.then(&to));
+                    sink.fill(&p.verbs, &p.pts, &m.then(&to), false);
                 }
                 false
             }
         };
-        self.raster.fill(&sink.edges, even_odd, b, |r| {
+        self.raster.fill(&sink.edges, &[], even_odd, b, |r| {
             if let Some(p) = parent {
                 p.apply(r.y, r.x0, r.cov);
             }
@@ -831,6 +878,7 @@ fn pen_edges(
     shift: [f64; 2],
 ) {
     let m = batch.matrices[geom.matrix as usize].then(&Matrix::translate(shift[0], shift[1]));
+    sink.small = true;
     stroke(sink, batch.verbs_of(geom), batch.pts_of(geom), &m, style);
 }
 

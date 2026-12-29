@@ -1,6 +1,6 @@
 //! The display list: what a page paints, in device space and in order.
 use crate::color::Rgb;
-use crate::edges::{Kept, StrokeStyle};
+use crate::edges::{Speck, StrokeStyle, Traced};
 use crate::path::{Matrix, Path, Verb};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -144,16 +144,18 @@ pub(crate) enum Shape {
     Fill {
         geom: Geom,
         even_odd: bool,
-        edges: OnceLock<Kept>,
+        edges: OnceLock<Traced>,
     },
     Stroke {
         geom: Geom,
         style: u32,
-        edges: OnceLock<Kept>,
+        edges: OnceLock<Traced>,
     },
     /// Glyphs filled one by one; the matrix places them but for their
     /// position.
     Glyphs { range: [u32; 2], matrix: u32 },
+    /// Shapes far smaller than a pixel.
+    Dots([u32; 2]),
     Push(Box<Group>),
     Pop,
     /// Another list painted at each of these offsets.
@@ -223,7 +225,7 @@ pub(crate) struct ClipNode {
     pub(crate) id: u64,
     pub(crate) parent: Option<Arc<Self>>,
     pub(crate) shape: ClipShape,
-    pub(crate) edges: OnceLock<Kept>,
+    pub(crate) edges: OnceLock<Traced>,
 }
 
 impl Drop for ClipNode {
@@ -266,6 +268,7 @@ pub(crate) struct Batch {
     pub(crate) matrices: Vec<Matrix>,
     pub(crate) pens: Vec<Arc<Pen>>,
     pub(crate) glyphs: Vec<Glyph>,
+    pub(crate) dots: Vec<Speck>,
     pub(crate) looks: Vec<Look>,
     pub(crate) items: Vec<Item>,
     pub(crate) shaders: Vec<Arc<dyn Shade>>,

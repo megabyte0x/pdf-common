@@ -1,7 +1,7 @@
 //! Runs content streams and turns them into display lists.
 use crate::color::{BLACK, COMPONENTS_MAX, Rgb, Space};
 use crate::doc::Document;
-use crate::edges::{Cap, Join, StrokeStyle};
+use crate::edges::{Cap, Join, Speck, StrokeStyle};
 use crate::filter;
 use crate::font::{Char, Font};
 use crate::func::Function;
@@ -9,12 +9,13 @@ use crate::image::{self, Image};
 use crate::layers::Layers;
 use crate::lex::{Lexer, is_regular, number};
 use crate::list::{
+    BAND_ROWS,
     Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look, Paint,
     Pen, Shade, Shape, SoftMask, fresh_id, hollow, outward,
 };
 use crate::obj::{Data, Dict, Obj, Stream};
 use crate::path::{EMPTY, Matrix, Path, Verb, grow, intersect, is_empty};
-use crate::render::Stage;
+use crate::render::Press;
 use crate::shade::Shading;
 use crate::stamp;
 use crate::tile::{self, Tile};
@@ -35,6 +36,8 @@ const KEPT_BYTES_MAX: usize = 64 << 20;
 const OPERANDS_MAX: usize = 1 << 16;
 /// A batch is painted when it has this many path points or items.
 const BATCH_POINTS_MAX: usize = 6_000_000;
+/// Letters less than this many pixels high are painted as points.
+const TINY_TEXT: f64 = 0.3;
 const BATCH_ITEMS_MAX: usize = 400_000;
 /// Operators between two looks at the clock.
 const CLOCK_STEPS: u32 = 2048;
@@ -103,7 +106,7 @@ pub(crate) struct Shared {
 
 /// Where finished batches go.
 pub(crate) enum Output<'a, 'b> {
-    Stage(&'a mut Stage<'b>),
+    Press(Press<'a, 'b>),
     List(List),
 }
 
@@ -255,7 +258,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.flush(true);
         match self.output {
             Output::List(l) => Some(l),
-            Output::Stage(_) => None,
+            Output::Press(_) => None,
         }
     }
 
@@ -264,7 +267,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.batch_id = fresh_id();
         self.state.touch();
         match &mut self.output {
-            Output::Stage(s) => s.paint(batch, last),
+            Output::Press(s) => s.paint(batch, last),
             Output::List(l) => {
                 if !batch.items.is_empty() {
                     l.batches.push(batch);
@@ -687,6 +690,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         if self.batch.pts.len() > BATCH_POINTS_MAX
             || self.batch.items.len() > BATCH_ITEMS_MAX
             || self.batch.glyphs.len() > BATCH_POINTS_MAX
+            || self.batch.dots.len() > BATCH_POINTS_MAX
         {
             self.flush(false);
         }
@@ -1702,6 +1706,14 @@ impl<'a, 'b> Interp<'a, 'b> {
         let glyph_matrix = Matrix([size * stretch, 0.0, 0.0, size, 0.0, rise]);
         let mut first = self.batch.glyphs.len();
         let mut bounds = EMPTY;
+        if mode == 0 && font.type3.is_none() && self.hidden == 0 {
+            let m = glyph_matrix.then(&self.tm).then(&self.state.ctm);
+            if m.scales().0 < TINY_TEXT {
+                self.tiny_text(&font, &chars, &glyph_matrix);
+                self.chars = chars;
+                return;
+            }
+        }
         let fills = matches!(mode, 0 | 2 | 4 | 6);
         let strokes = matches!(mode, 1 | 2 | 5 | 6);
         for c in &chars {
@@ -1757,6 +1769,89 @@ impl<'a, 'b> Interp<'a, 'b> {
             self.glyph_run(first, bounds, &m);
         }
         self.chars = chars;
+    }
+
+    // Shows text too small to read by the ink of its letters.
+    fn tiny_text(&mut self, font: &Font, chars: &[Char], glyph: &Matrix) {
+        let s = &self.state;
+        let (size, stretch) = (s.size, s.stretch);
+        let (cs, ws) = (s.char_space, s.word_space);
+        let mut at = glyph.then(&self.tm).then(&s.ctm);
+        let det = at.det().abs();
+        // Steps along the line, in pixels.
+        let line = self.tm.then(&s.ctm);
+        let first = self.batch.dots.len();
+        let (mut done, mut bounds) = (0.0, EMPTY);
+        let mut last = [i32::MIN; 2];
+        for c in chars {
+            if let Some(d) = font.dot(c.glyph) {
+                let p = at.apply([d.at[0] - c.origin[0], d.at[1] - c.origin[1]]);
+                if p[0].abs() < 1e8 && p[1].abs() < 1e8 {
+                    let cell = p.map(|v| v.floor() as i32);
+                    let ink = (d.area * det) as f32;
+                    if cell == last {
+                        if let Some(d) = self.batch.dots.last_mut() {
+                            d.share += ink;
+                        }
+                    } else {
+                        grow(&mut bounds, cell.map(f64::from));
+                        grow(&mut bounds, cell.map(|v| f64::from(v) + 1.0));
+                        self.batch.dots.push(Speck {
+                            x: cell[0],
+                            y: cell[1],
+                            share: ink,
+                        });
+                        last = cell;
+                    }
+                }
+            }
+            let mut extra = cs;
+            if c.len == 1 && c.code == 32 {
+                extra += ws;
+            }
+            let step = if font.vertical {
+                [0.0, c.vertical * size + extra]
+            } else {
+                [(c.width * size + extra) * stretch, 0.0]
+            };
+            done += step[0] + step[1];
+            at.0[4] += step[0] * line.0[0] + step[1] * line.0[2];
+            at.0[5] += step[0] * line.0[1] + step[1] * line.0[3];
+        }
+        let step = if font.vertical { [0.0, done] } else { [done, 0.0] };
+        self.tm = Matrix::translate(step[0], step[1]).then(&self.tm);
+        let end = self.batch.dots.len();
+        if first == end {
+            return;
+        }
+        if let Some(b) = self.seen(bounds)
+            && let Some(look) = self.look(false)
+        {
+            // Labels often follow each other in one color.
+            if let Some(Item {
+                bounds,
+                look: l,
+                shape: Shape::Dots(range),
+            }) = self.batch.items.last_mut()
+                && *l == look
+                && range[1] as usize == first
+            {
+                let all = [
+                    b[0].min(bounds[0]),
+                    b[1].min(bounds[1]),
+                    b[2].max(bounds[2]),
+                    b[3].max(bounds[3]),
+                ];
+                if all[3] - all[1] <= BAND_ROWS / 2 {
+                    *bounds = all;
+                    range[1] = end as u32;
+                    return;
+                }
+            }
+            self.item(b, look, Shape::Dots([first as u32, end as u32]));
+        } else {
+            self.batch.dots.truncate(first);
+        }
     }
 
     // Paints the glyphs added since `first`.

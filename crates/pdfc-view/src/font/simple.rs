@@ -9,6 +9,7 @@ use super::{Char, Descriptor, Outline, fit};
 use crate::doc::Document;
 use crate::filter::decode_plain;
 use crate::obj::{Dict, Name, Obj};
+use crate::path::Dot;
 use pdfc_encoding::pdf::BuiltinEncoding;
 use std::sync::{Arc, OnceLock};
 
@@ -111,6 +112,7 @@ pub(super) struct Simple {
     codes: OnceLock<Box<[u16; 256]>>,
     unicode: Ranges,
     outlines: Box<[OnceLock<Outline>; 256]>,
+    dots: Box<[OnceLock<Option<Dot>>; 256]>,
 }
 
 impl Simple {
@@ -155,6 +157,7 @@ impl Simple {
             codes: OnceLock::new(),
             unicode,
             outlines: Box::new([const { OnceLock::new() }; 256]),
+            dots: Box::new([const { OnceLock::new() }; 256]),
         })
     }
 
@@ -188,6 +191,16 @@ impl Simple {
                     .unwrap_or((w * 1000.0).round() / 1000.0),
             }
         })
+    }
+
+    // Known once the outline is.
+    pub(super) fn dot(&self, code: u32) -> Option<Option<Dot>> {
+        let i = usize::from(u8::try_from(code).ok()?);
+        if let Some(d) = self.dots[i].get() {
+            return Some(*d);
+        }
+        let o = self.outlines[i].get()?;
+        Some(*self.dots[i].get_or_init(|| o.as_ref().map(|o| o.dot())))
     }
 
     pub(super) fn outline(&self, code: u32, built: impl Fn(&Outline)) -> Outline {

@@ -1,5 +1,7 @@
 //! Paths and affine matrices in double precision.
 
+use crate::edges::curve_at;
+
 /// `[a, b, c, d, e, f]`, as PDF writes matrices.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Matrix(pub(crate) [f64; 6]);
@@ -132,7 +134,55 @@ pub(crate) struct Path {
     pub(crate) pts: Vec<[f64; 2]>,
 }
 
+/// A shape far too small to see, as a point: its area and its middle.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Dot {
+    pub(crate) area: f64,
+    pub(crate) at: [f64; 2],
+}
+
 impl Path {
+    pub(crate) fn dot(&self) -> Dot {
+        let mut p = self.pts.iter().copied();
+        let mut next = || p.next().unwrap_or_default();
+        let (mut twice, mut start, mut cur) = (0.0, [0.0; 2], [0.0; 2]);
+        let mut line = |a: [f64; 2], b: [f64; 2]| twice += a[0] * b[1] - a[1] * b[0];
+        for v in &self.verbs {
+            match v {
+                Verb::Move => {
+                    line(cur, start);
+                    start = next();
+                    cur = start;
+                }
+                Verb::Line => {
+                    let q = next();
+                    line(cur, q);
+                    cur = q;
+                }
+                Verb::Curve => {
+                    let q = [next(), next(), next()];
+                    let mut prev = cur;
+                    for i in 1..=8 {
+                        let t = f64::from(i) / 8.0;
+                        let at = curve_at(cur, q[0], q[1], q[2], t);
+                        line(prev, at);
+                        prev = at;
+                    }
+                    cur = q[2];
+                }
+                Verb::Close => {
+                    line(cur, start);
+                    cur = start;
+                }
+            }
+        }
+        line(cur, start);
+        let b = self.bounds();
+        Dot {
+            area: twice.abs() / 2.0,
+            at: [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0],
+        }
+    }
     pub(crate) fn is_empty(&self) -> bool {
         self.verbs.is_empty()
     }

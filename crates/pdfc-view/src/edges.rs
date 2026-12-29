@@ -1,5 +1,8 @@
 //! From paths to device-space line segments: flattening, strokes, dashes.
-use crate::list::BAND_ROWS;
+use crate::list::{BAND_ROWS, Geom};
+use crate::raster::border;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicUsize;
 use crate::path::{Matrix, Path, Verb};
 
 /// Largest distance in pixels between a curve and its segments.
@@ -22,6 +25,17 @@ pub(crate) struct Edge {
     pub(crate) y1: f32,
 }
 
+/// The share of a pixel a small part of a shape covers; a hole takes it away.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Speck {
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) share: f32,
+}
+
+/// Side of the largest part of a shape turned into specks.
+const SPECK_SIDE: f32 = 2.0;
+
 /// The edges of one shape, ready for every band it reaches.
 #[derive(Debug, Default)]
 pub(crate) struct Kept {
@@ -29,6 +43,8 @@ pub(crate) struct Kept {
     // Where those of each band end, from the band `first` on: an edge is
     // repeated for all it reaches. Empty for few edges.
     ends: Vec<u32>,
+    specks: Vec<Speck>,
+    speck_ends: Vec<u32>,
     first: i32,
 }
 
@@ -37,10 +53,11 @@ const SORTED_EDGES_MIN: usize = 128;
 
 impl Kept {
     /// `rows` are those the shape can show in.
-    pub(crate) fn new(edges: Vec<Edge>, rows: [i32; 2]) -> Self {
-        if edges.len() < SORTED_EDGES_MIN || rows[0] >= rows[1] {
+    pub(crate) fn new(edges: Vec<Edge>, specks: Vec<Speck>, rows: [i32; 2]) -> Self {
+        if edges.len() + specks.len() < SORTED_EDGES_MIN || rows[0] >= rows[1] {
             return Self {
                 edges,
+                specks,
                 ..Self::default()
             };
         }
@@ -78,34 +95,107 @@ impl Kept {
             }
         }
         ends.truncate(n);
+        let band = |s: &Speck| {
+            let b = s.y.div_euclid(BAND_ROWS) - first;
+            (0..n as i32).contains(&b).then_some(b as usize)
+        };
+        let mut speck_ends = vec![0u32; n + 1];
+        for b in specks.iter().filter_map(band) {
+            speck_ends[b + 1] += 1;
+        }
+        for i in 0..n {
+            speck_ends[i + 1] += speck_ends[i];
+        }
+        let mut sorted_specks = vec![Speck::default(); speck_ends[n] as usize];
+        for s in &specks {
+            if let Some(b) = band(s) {
+                sorted_specks[speck_ends[b] as usize] = *s;
+                speck_ends[b] += 1;
+            }
+        }
+        speck_ends.truncate(n);
         Self {
             edges: sorted,
             ends,
+            specks: sorted_specks,
+            speck_ends,
             first,
         }
     }
 
     /// Those that matter for some rows; there may be others among them.
-    pub(crate) fn of(&self, rows: [i32; 2]) -> &[Edge] {
+    pub(crate) fn of(&self, rows: [i32; 2]) -> (&[Edge], &[Speck]) {
         if self.ends.is_empty() {
-            return &self.edges;
+            return (&self.edges, &self.specks);
         }
         let band = rows[0].div_euclid(BAND_ROWS);
         debug_assert_eq!((rows[1] - 1).div_euclid(BAND_ROWS), band);
         let Ok(i) = usize::try_from(band - self.first) else {
-            return &[];
+            return (&[], &[]);
         };
-        let Some(end) = self.ends.get(i) else {
-            return &[];
+        let range = |ends: &[u32]| {
+            let end = ends.get(i).copied().unwrap_or(0) as usize;
+            let start = if i == 0 { 0 } else { ends.get(i - 1).copied().unwrap_or(0) as usize };
+            start.min(end)..end
         };
-        let start = if i == 0 { 0 } else { self.ends[i - 1] };
-        &self.edges[start as usize..*end as usize]
+        (&self.edges[range(&self.ends)], &self.specks[range(&self.speck_ends)])
+    }
+}
+
+/// A shape traced by several threads, each a part of it.
+#[derive(Debug)]
+pub(crate) struct Traced {
+    pub(crate) parts: Vec<(Geom, OnceLock<Kept>)>,
+    /// The next part nobody has begun.
+    pub(crate) next: AtomicUsize,
+}
+
+/// Path operators in one part.
+const PART_VERBS: usize = 1 << 14;
+
+impl Traced {
+    pub(crate) fn new(g: &Geom, verbs: &[Verb]) -> Self {
+        let mut parts = Vec::new();
+        let mut from = (0u32, 0u32);
+        let mut pts = 0u32;
+        let part = |a: (u32, u32), b: (u32, u32)| {
+            let geom = Geom {
+                verbs: [g.verbs[0] + a.0, g.verbs[0] + b.0],
+                pts: [g.pts[0] + a.1, g.pts[0] + b.1],
+                matrix: g.matrix,
+            };
+            (geom, OnceLock::new())
+        };
+        if verbs.len() > PART_VERBS * 2 {
+            for (i, v) in (0u32..).zip(verbs) {
+                if *v == Verb::Move && (i - from.0) as usize >= PART_VERBS {
+                    parts.push(part(from, (i, pts)));
+                    from = (i, pts);
+                }
+                pts += match v {
+                    Verb::Move | Verb::Line => 1,
+                    Verb::Curve => 3,
+                    Verb::Close => 0,
+                };
+            }
+        }
+        parts.push(part(from, (g.verbs[1] - g.verbs[0], g.pts[1] - g.pts[0])));
+        Self {
+            parts,
+            next: AtomicUsize::new(0),
+        }
     }
 }
 
 /// Collects edges, cut to the part of the page that can show.
 pub(crate) struct Sink {
     pub(crate) edges: Vec<Edge>,
+    /// Coverage of parts of a shape that are hardly larger than a pixel,
+    /// worked out at once instead of through their edges.
+    pub(crate) specks: Vec<Speck>,
+    // Whether to look for them; and the last one's box and direction.
+    pub(crate) small: bool,
+    last: ([f32; 4], f32),
     // The visible box, with a margin.
     clip: [f64; 4],
 }
@@ -114,6 +204,9 @@ impl Sink {
     pub(crate) fn new(clip: [f64; 4]) -> Self {
         Self {
             edges: Vec::new(),
+            specks: Vec::new(),
+            small: false,
+            last: ([0.0; 4], 0.0),
             clip,
         }
     }
@@ -225,10 +318,11 @@ impl Sink {
     }
 
     /// Adds a fill: every contour is closed.
-    pub(crate) fn fill(&mut self, verbs: &[Verb], pts: &[[f64; 2]], m: &Matrix) {
+    pub(crate) fn fill(&mut self, verbs: &[Verb], pts: &[[f64; 2]], m: &Matrix, even_odd: bool) {
         let mut start = [0.0; 2];
         let mut cur = [0.0; 2];
         let mut open = false;
+        let mut mark = self.edges.len();
         let mut p = pts.iter();
         let mut next = || p.next().map_or([f64::NAN; 2], |q| m.apply(*q));
         for v in verbs {
@@ -236,6 +330,10 @@ impl Sink {
                 Verb::Move => {
                     if open {
                         self.line(cur, start);
+                    }
+                    if self.small {
+                        self.speck(mark, even_odd);
+                        mark = self.edges.len();
                     }
                     start = next();
                     cur = start;
@@ -263,6 +361,83 @@ impl Sink {
         if open {
             self.line(cur, start);
         }
+        if self.small {
+            self.speck(mark, even_odd);
+        }
+    }
+
+    // Turns the edges from `mark` on into specks if they are close together.
+    fn speck(&mut self, mark: usize, even_odd: bool) {
+        let edges = &self.edges[mark..];
+        if edges.is_empty() || edges.len() > 64 {
+            return;
+        }
+        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for e in edges {
+            b[0] = b[0].min(e.x0.min(e.x1));
+            b[1] = b[1].min(e.y0.min(e.y1));
+            b[2] = b[2].max(e.x0.max(e.x1));
+            b[3] = b[3].max(e.y0.max(e.y1));
+        }
+        if !(b[2] - b[0] <= SPECK_SIDE && b[3] - b[1] <= SPECK_SIDE) {
+            return;
+        }
+        const ROWS: usize = SPECK_SIDE as usize + 1;
+        const PITCH: usize = ROWS + 2;
+        let (ox, oy) = (b[0].floor(), b[1].floor());
+        let mut acc = [[0.0f32; PITCH]; ROWS];
+        let mut area = 0.0;
+        for e in edges {
+            let down = e.y0 < e.y1;
+            let (xa, ya, xb, yb) = if down {
+                (e.x0 - ox, e.y0 - oy, e.x1 - ox, e.y1 - oy)
+            } else {
+                (e.x1 - ox, e.y1 - oy, e.x0 - ox, e.y0 - oy)
+            };
+            let sign = if down { 1.0 } else { -1.0 };
+            area -= (yb - ya) * (xa + xb) * sign;
+            let slope = (xb - xa) / (yb - ya);
+            let last = (yb.ceil() as usize).min(ROWS);
+            for (y, row) in acc.iter_mut().enumerate().take(last).skip(ya as usize) {
+                let top = ya.max(y as f32);
+                let bottom = yb.min((y + 1) as f32);
+                if bottom > top {
+                    border(
+                        row,
+                        xa + (top - ya) * slope,
+                        xa + (bottom - ya) * slope,
+                        (bottom - top) * sign,
+                    );
+                }
+            }
+        }
+        // A part within the last one is a hole in it, or changes nothing.
+        let (l, turn) = self.last;
+        let inside = b[0] >= l[0] && b[1] >= l[1] && b[2] <= l[2] && b[3] <= l[3];
+        let mut k = if area < 0.0 { -1.0 } else { 1.0 };
+        if inside {
+            if even_odd || turn * area < 0.0 {
+                k = -k;
+            } else {
+                k = 0.0;
+            }
+        } else {
+            self.last = (b, area);
+        }
+        for (y, row) in acc.iter().enumerate() {
+            let mut sum = 0.0;
+            for (x, a) in row[..ROWS].iter().enumerate() {
+                sum += a;
+                if sum != 0.0 {
+                    self.specks.push(Speck {
+                        x: ox as i32 + x as i32,
+                        y: oy as i32 + y as i32,
+                        share: (sum * k).clamp(-1.0, 1.0),
+                    });
+                }
+            }
+        }
+        self.edges.truncate(mark);
     }
 
     fn curve(&mut self, a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) {
@@ -639,6 +814,110 @@ impl Stroker<'_> {
     }
 }
 
+/// Lines up to this many pixels wide are counted by their ink alone.
+const THIN_MAX: f64 = 0.125;
+
+impl Sink {
+    // Shares the ink of a very thin line among the pixels it runs through.
+    fn thin(&mut self, mut a: [f64; 2], mut b: [f64; 2], mut ink: f64) {
+        let c = self.clip;
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let (mut t0, mut t1) = (0.0f64, 1.0f64);
+        for k in 0..2 {
+            let (lo, hi) = (c[k] - a[k], c[k + 2] - a[k]);
+            if d[k] == 0.0 {
+                if lo > 0.0 || hi < 0.0 {
+                    return;
+                }
+                continue;
+            }
+            let (x, y) = (lo / d[k], hi / d[k]);
+            t0 = t0.max(x.min(y));
+            t1 = t1.min(x.max(y));
+        }
+        if !(t0 < t1) {
+            return;
+        }
+        if t0 > 0.0 || t1 < 1.0 {
+            b = [a[0] + d[0] * t1, a[1] + d[1] * t1];
+            a = [a[0] + d[0] * t0, a[1] + d[1] * t0];
+            ink *= t1 - t0;
+        }
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let mut cell = a.map(|v| v.floor() as i32);
+        // Where the line leaves the cell, along each axis.
+        let mut next = [f64::INFINITY; 2];
+        let mut step = [0.0; 2];
+        for k in 0..2 {
+            if d[k] != 0.0 {
+                let edge = f64::from(cell[k]) + if d[k] > 0.0 { 1.0 } else { 0.0 };
+                next[k] = (edge - a[k]) / d[k];
+                step[k] = (1.0 / d[k]).abs();
+            }
+        }
+        let mut t = 0.0;
+        while t < 1.0 {
+            let k = usize::from(next[1] < next[0]);
+            let to = next[k].min(1.0);
+            if to > t {
+                self.specks.push(Speck {
+                    x: cell[0],
+                    y: cell[1],
+                    share: ((to - t) * ink) as f32,
+                });
+            }
+            t = to.max(t);
+            next[k] += step[k];
+            cell[k] += if d[k] > 0.0 { 1 } else { -1 };
+        }
+    }
+
+    fn thin_path(&mut self, verbs: &[Verb], pts: &[[f64; 2]], m: &Matrix, width: f64) {
+        let det = m.det().abs();
+        let Some(back) = Matrix([m.0[0], m.0[1], m.0[2], m.0[3], 0.0, 0.0]).invert() else {
+            return;
+        };
+        let mut p = pts.iter();
+        let mut next = || p.next().map_or([f64::NAN; 2], |q| m.apply(*q));
+        let (mut start, mut cur) = ([0.0; 2], [0.0; 2]);
+        let mut line = |s: &mut Self, a: [f64; 2], b: [f64; 2]| {
+            let u = back.apply([b[0] - a[0], b[1] - a[1]]);
+            let ink = u[0].hypot(u[1]) * width * det;
+            if ink > 0.0 && ink.is_finite() && s.specks.len() < SEGMENTS_MAX {
+                s.thin(a, b, ink);
+            }
+        };
+        for v in verbs {
+            match v {
+                Verb::Move => {
+                    start = next();
+                    cur = start;
+                }
+                Verb::Line => {
+                    let q = next();
+                    line(self, cur, q);
+                    cur = q;
+                }
+                Verb::Curve => {
+                    let (b, c, d) = (next(), next(), next());
+                    let n = curve_steps(cur, b, c, d, FLATNESS);
+                    let mut prev = cur;
+                    for i in 1..=n {
+                        let q = curve_at(cur, b, c, d, f64::from(i) / f64::from(n));
+                        line(self, prev, q);
+                        prev = q;
+                    }
+                    cur = d;
+                }
+                Verb::Close => {
+                    line(self, cur, start);
+                    cur = start;
+                }
+            }
+        }
+    }
+}
+
 /// Adds the outline of a stroke. The path is in user space.
 pub(crate) fn stroke(
     sink: &mut Sink,
@@ -662,6 +941,11 @@ pub(crate) fn stroke(
     if !r.is_finite() {
         return;
     }
+    let dash = style.dash_ink(m).is_none() && !style.dash.is_empty();
+    if sink.small && !dash && r * 2.0 <= THIN_MAX {
+        sink.thin_path(verbs, pts, m, half * 2.0);
+        return;
+    }
     let step = 2.0 * (1.0 - (FLATNESS / r.max(FLATNESS)).min(1.0)).acos();
     let mut s = Stroker {
         sink,
@@ -673,7 +957,6 @@ pub(crate) fn stroke(
         step: step.clamp(0.02, 0.8),
         poly: Vec::new(),
     };
-    let dash = style.dash_ink(m).is_none() && !style.dash.is_empty();
     let mut line: Vec<[f64; 2]> = Vec::new();
     let mut smooth: Vec<bool> = Vec::new();
     let mut p = pts.iter().copied();
@@ -917,6 +1200,6 @@ fn dashed(
 /// Edges of a whole path, for callers that keep one.
 pub(crate) fn fill_edges(p: &Path, m: &Matrix, clip: [f64; 4]) -> Vec<Edge> {
     let mut s = Sink::new(clip);
-    s.fill(&p.verbs, &p.pts, m);
+    s.fill(&p.verbs, &p.pts, m, false);
     s.edges
 }

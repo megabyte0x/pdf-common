@@ -99,7 +99,7 @@ impl Pen {
         ]);
         s.edges = std::mem::take(&mut self.edges);
         s.edges.clear();
-        s.fill(&outline.verbs, &outline.pts, m);
+        s.fill(&outline.verbs, &outline.pts, m, false);
         let pitch = w + 2;
         self.acc.clear();
         self.acc.resize(pitch * h, 0.0);

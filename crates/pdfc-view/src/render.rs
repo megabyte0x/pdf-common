@@ -9,13 +9,16 @@ use crate::paint::{Layer, Painter, finish};
 use crate::path::Matrix;
 use crate::sync::lock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Pixels along a side of the result.
 const SIDE_MAX: u32 = 1 << 15;
 /// Threads that paint.
 const THREADS_MAX: usize = 64;
+/// Batches read before the first of them is painted.
+const BATCHES_AHEAD: usize = 2;
 /// Stack of the threads: contents nest inside one another.
 const STACK_BYTES: usize = 256 << 20;
 
@@ -45,35 +48,71 @@ struct Band<'b> {
     layers: Vec<Layer<'b>>,
     // The bytes of the result, unless the first layer holds them.
     out: Option<&'b mut [u8]>,
+    // Batches painted here so far.
+    batches: usize,
 }
 
-/// The page being painted, cut into bands.
-pub(crate) struct Stage<'b> {
+/// A batch on its way to the page.
+struct Job {
+    batch: Batch,
+    // For each band, its items and whether they need its alpha.
+    bins: Vec<(Vec<u32>, bool)>,
+    number: usize,
+    last: bool,
+    next_shader: AtomicUsize,
+    next_band: AtomicUsize,
+    done_bands: AtomicUsize,
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: VecDeque<Arc<Job>>,
+    // Jobs that are painted, all of them before the ones in `jobs`.
+    done: usize,
+    closed: bool,
+}
+
+/// The page being painted, cut into bands. While the page is read, other
+/// threads paint what has been read so far.
+struct Stage<'b> {
     view: Box4,
-    bands: Vec<Mutex<Band<'b>>>,
-    painters: Vec<Mutex<Painter>>,
-    // The bands of the groups that are open.
-    open: Vec<[usize; 2]>,
+    bands: Vec<(Mutex<Band<'b>>, Condvar)>,
+    queue: Mutex<Queue>,
+    changed: Condvar,
+}
+
+/// Lets the painters go home, also when reading the page fails.
+struct Closer<'a, 'b>(&'a Stage<'b>);
+
+impl Drop for Closer<'_, '_> {
+    fn drop(&mut self) {
+        lock(&self.0.queue).closed = true;
+        self.0.changed.notify_all();
+    }
+}
+
+fn wait<'a, T>(c: &Condvar, g: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
+    c.wait(g).unwrap_or_else(PoisonError::into_inner)
 }
 
 impl<'b> Stage<'b> {
-    fn new(width: u32, height: u32, out: &'b mut [u8], threads: usize, book: &Arc<Book>) -> Self {
+    fn new(width: u32, height: u32, out: &'b mut [u8]) -> Self {
         let row = width as usize * 3;
         Self {
             view: [0, 0, width as i32, height as i32],
             bands: out
                 .chunks_mut(row * BAND_ROWS as usize)
                 .map(|out| {
-                    Mutex::new(Band {
+                    let band = Band {
                         layers: Vec::new(),
                         out: Some(out),
-                    })
+                        batches: 0,
+                    };
+                    (Mutex::new(band), Condvar::new())
                 })
                 .collect(),
-            painters: (0..threads)
-                .map(|_| Mutex::new(Painter::with(book.clone())))
-                .collect(),
-            open: Vec::new(),
+            queue: Mutex::default(),
+            changed: Condvar::new(),
         }
     }
 
@@ -82,10 +121,103 @@ impl<'b> Stage<'b> {
         [0, y0, self.view[2], (y0 + BAND_ROWS).min(self.view[3])]
     }
 
+    /// Paints until there is nothing more to come.
+    fn serve(&self, painter: &mut Painter) {
+        let mut number = 0;
+        let mut queue = lock(&self.queue);
+        loop {
+            number = number.max(queue.done);
+            if let Some(job) = queue.jobs.get(number - queue.done).cloned() {
+                drop(queue);
+                self.work(&job, painter);
+                drop(job);
+                number += 1;
+                queue = lock(&self.queue);
+            } else if queue.closed {
+                return;
+            } else {
+                queue = wait(&self.changed, queue);
+            }
+        }
+    }
+
+    // Takes part in painting a batch, as long as it has bands nobody has
+    // taken.
+    fn work(&self, job: &Job, painter: &mut Painter) {
+        let batch = &job.batch;
+        while let Some(s) = batch.shaders.get(job.next_shader.fetch_add(1, Ordering::Relaxed)) {
+            s.prepare();
+        }
+        loop {
+            let k = job.next_band.fetch_add(1, Ordering::Relaxed);
+            let Some((band, painted)) = self.bands.get(k) else {
+                return;
+            };
+            let mut band = lock(band);
+            // Another thread may still be painting an earlier batch here.
+            while band.batches < job.number {
+                band = wait(painted, band);
+            }
+            self.band(k, job, &mut band, painter);
+            band.batches += 1;
+            drop(band);
+            painted.notify_all();
+            if job.done_bands.fetch_add(1, Ordering::AcqRel) + 1 == self.bands.len() {
+                let mut queue = lock(&self.queue);
+                queue.done += 1;
+                queue.jobs.pop_front();
+                drop(queue);
+                self.changed.notify_all();
+            }
+        }
+    }
+
+    fn band(&self, k: usize, job: &Job, band: &mut Band<'b>, painter: &mut Painter) {
+        let (items, alpha) = &job.bins[k];
+        if items.is_empty() && !job.last {
+            return;
+        }
+        let Band { layers, out, .. } = band;
+        let b = self.box_of(k);
+        painter.enter(b);
+        if layers.is_empty() {
+            if *alpha {
+                layers.push(painter.layer(b));
+            } else if let Some(out) = out.take() {
+                layers.push(Layer::paper(b, out));
+            }
+        } else if *alpha && layers[0].is_paper() {
+            *out = layers[0].lift();
+        }
+        painter.batch(&job.batch, items, layers);
+        if job.last {
+            while layers.len() > 1 {
+                painter.pop(layers);
+            }
+            if let (Some(l), Some(out)) = (layers.pop(), out) {
+                finish(&l, out);
+                painter.recycle(l);
+            }
+        }
+    }
+}
+
+/// Hands the batches of a page to the stage, in order.
+pub(crate) struct Press<'a, 'b> {
+    stage: &'a Stage<'b>,
+    painter: Painter,
+    // The bands of the groups that are open.
+    open: Vec<[usize; 2]>,
+    sent: usize,
+    // How many batches may wait to be painted.
+    ahead: usize,
+}
+
+impl Press<'_, '_> {
     // Which items each band has to paint, and whether any of them needs to
     // know what of the page is painted already.
     fn sort(&mut self, batch: &Batch) -> Vec<(Vec<u32>, bool)> {
-        let n = self.bands.len();
+        let n = self.stage.bands.len();
         let mut bins: Vec<(Vec<u32>, bool)> = vec![(Vec::new(), false); n];
         for (i, item) in batch.items.iter().enumerate() {
             let b = item.bounds;
@@ -116,60 +248,37 @@ impl<'b> Stage<'b> {
         bins
     }
 
-    /// Paints a batch over what is there. After the last one the pixels are
-    /// written out.
+    /// Has a batch painted over what is there. After the last one the pixels
+    /// are written out.
     pub(crate) fn paint(&mut self, batch: Batch, last: bool) {
         let bins = self.sort(&batch);
-        let this = &*self;
-        let next_shader = AtomicUsize::new(0);
-        let next_band = AtomicUsize::new(0);
-        let work = |painter: &Mutex<Painter>| {
-            let mut painter = lock(painter);
-            while let Some(s) = batch.shaders.get(next_shader.fetch_add(1, Ordering::Relaxed)) {
-                s.prepare();
-            }
-            loop {
-                let k = next_band.fetch_add(1, Ordering::Relaxed);
-                let Some(band) = this.bands.get(k) else {
-                    break;
-                };
-                let (items, alpha) = &bins[k];
-                if items.is_empty() && !last {
-                    continue;
-                }
-                let mut band = lock(band);
-                let Band { layers, out } = &mut *band;
-                let b = this.box_of(k);
-                painter.enter(b);
-                if layers.is_empty() {
-                    if *alpha {
-                        layers.push(painter.layer(b));
-                    } else if let Some(out) = out.take() {
-                        layers.push(Layer::paper(b, out));
-                    }
-                } else if *alpha && layers[0].is_paper() {
-                    *out = layers[0].lift();
-                }
-                painter.batch(&batch, items, layers);
-                if last {
-                    while layers.len() > 1 {
-                        painter.pop(layers);
-                    }
-                    if let (Some(l), Some(out)) = (layers.pop(), out) {
-                        finish(&l, out);
-                        painter.recycle(l);
-                    }
-                }
-            }
+        let job = Job {
+            batch,
+            bins,
+            number: self.sent,
+            last,
+            next_shader: AtomicUsize::new(0),
+            next_band: AtomicUsize::new(0),
+            done_bands: AtomicUsize::new(0),
         };
-        std::thread::scope(|s| {
-            for p in &this.painters[1..] {
-                let _ = std::thread::Builder::new()
-                    .stack_size(STACK_BYTES)
-                    .spawn_scoped(s, || work(p));
+        self.sent += 1;
+        let stage = self.stage;
+        let ahead = if last { 0 } else { self.ahead };
+        let mut queue = lock(&stage.queue);
+        queue.jobs.push_back(Arc::new(job));
+        stage.changed.notify_all();
+        // Rather than wait for the painters, help them.
+        while self.sent - queue.done > ahead {
+            let n = stage.bands.len();
+            let open = |j: &&Arc<Job>| j.next_band.load(Ordering::Relaxed) < n;
+            if let Some(job) = queue.jobs.iter().find(open).cloned() {
+                drop(queue);
+                stage.work(&job, &mut self.painter);
+                queue = lock(&stage.queue);
+            } else {
+                queue = wait(&stage.changed, queue);
             }
-            work(&this.painters[0]);
-        });
+        }
     }
 }
 
@@ -197,11 +306,33 @@ impl Document {
         .min(THREADS_MAX);
         // White comes later, from the threads that touch the memory first.
         let mut rgb = vec![0; width as usize * height as usize * 3];
-        let mut stage = Stage::new(width, height, &mut rgb, threads, &self.glyphs);
-        std::thread::scope(|s| {
-            let _ = std::thread::Builder::new()
+        let stage = Stage::new(width, height, &mut rgb);
+        let painter = || Painter::with(self.glyphs.clone());
+        let start = |name: &str| {
+            std::thread::Builder::new()
+                .name(name.into())
                 .stack_size(STACK_BYTES)
-                .spawn_scoped(s, || self.draw(page, width, height, options, &mut stage));
+        };
+        std::thread::scope(|s| {
+            let _closer = Closer(&stage);
+            let mut painters = 0;
+            for _ in 1..threads {
+                painters += usize::from(
+                    start("paint")
+                        .spawn_scoped(s, || stage.serve(&mut painter()))
+                        .is_ok(),
+                );
+            }
+            let press = Press {
+                stage: &stage,
+                painter: painter(),
+                open: Vec::new(),
+                sent: 0,
+                ahead: if painters > 0 { BATCHES_AHEAD } else { 0 },
+            };
+            if let Ok(reader) = start("read").spawn_scoped(s, || self.draw(page, width, height, options, press)) {
+                let _ = reader.join();
+            }
         });
         drop(stage);
         Ok(Bitmap { width, height, rgb })
@@ -213,7 +344,7 @@ impl Document {
         width: u32,
         height: u32,
         options: &RenderOptions,
-        stage: &mut Stage<'_>,
+        press: Press<'_, '_>,
     ) {
         let mut shared = Shared::default();
         shared.deadline = options.time_limit.map(|t| Instant::now() + t);
@@ -234,7 +365,7 @@ impl Document {
             self.clone(),
             &mut shared,
             Arc::new(Layers::read(self)),
-            Output::Stage(stage),
+            Output::Press(press),
             ctm,
             view,
             view.map(f64::from),
