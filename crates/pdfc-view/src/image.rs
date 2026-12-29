@@ -68,6 +68,44 @@ struct Plate {
     data: Vec<u8>,
 }
 
+impl Plate {
+    /// The plate with every `by[0]` by `by[1]` pixels averaged.
+    fn reduced(self: &Arc<Self>, by: [usize; 2]) -> Arc<Self> {
+        if by == [1, 1] {
+            return self.clone();
+        }
+        let n = self.channels;
+        let (w, h) = (self.w / by[0], self.h / by[1]);
+        let mut data = Vec::with_capacity(w * h * n);
+        let mut sums = vec![0u32; self.w * n];
+        let k = 1.0 / (by[0] * by[1]) as f32;
+        for rows in self
+            .data
+            .chunks_exact(self.w * n * by[1])
+            .take(h)
+        {
+            sums.fill(0);
+            for r in rows.chunks_exact(self.w * n) {
+                for (s, v) in sums.iter_mut().zip(r) {
+                    *s += u32::from(*v);
+                }
+            }
+            for p in sums.chunks_exact(by[0] * n).take(w) {
+                for c in 0..n {
+                    let s: u32 = p.iter().skip(c).step_by(n).sum();
+                    data.push((s as f32 * k + 0.5) as u8);
+                }
+            }
+        }
+        Arc::new(Self {
+            w,
+            h,
+            channels: n,
+            data,
+        })
+    }
+}
+
 impl Image {
     /// Reads the dictionary of an image; `None` when it cannot be drawn.
     pub(crate) fn load(
@@ -1458,25 +1496,31 @@ impl Placed {
             m[0].hypot(m[1]).max(1.0) as usize,
             m[2].hypot(m[3]).max(1.0) as usize,
         ];
-        // Shrink the image upright to about two samples per pixel first.
+        // Shrink the image upright to one or two samples per pixel first.
         let img = &self.image;
         let [w, h] = img.size(want)?;
-        let fine = |n: usize, want: usize| {
-            if n > want.saturating_mul(2) { (want * 2).clamp(1, 1 << 13) } else { n }
+        let near = |i: &Image| {
+            let p = i.whole_plate(want)?;
+            let by = [(p.w / want[0]).max(1), (p.h / want[1]).max(1)];
+            Some(p.reduced(by))
         };
-        let (tw, th) = (fine(w, want[0]), fine(h, want[1]));
-        if tw.checked_mul(th)? > 1 << 28 {
-            return None;
-        }
-        let whole = (w, h) == (tw, th) && w * h <= KEPT_PIXELS_MAX as usize;
-        let (color, alpha, keyed) = match (&img.mask, whole) {
-            (MaskKind::None, true) => (img.whole_plate(want)?, None, false),
+        let plain = w * h <= KEPT_PIXELS_MAX as usize;
+        let (color, alpha, keyed) = match &img.mask {
+            MaskKind::None if plain => (near(img)?, None, false),
+            MaskKind::Soft(m, None) if plain => (near(img)?, near(m).filter(|m| m.channels == 1), false),
             _ => {
-                let c = img.fitted([tw, th], [tw, th], [0.0, tw as f64], [0.0, th as f64])?;
+                let fine = |n: usize, want: usize| {
+                    if n > want.saturating_mul(2) { (want * 2).clamp(1, 1 << 13) } else { n }
+                };
+                let (w, h) = (fine(w, want[0]), fine(h, want[1]));
+                if w.checked_mul(h)? > 1 << 28 {
+                    return None;
+                }
+                let c = img.fitted([w, h], [w, h], [0.0, w as f64], [0.0, h as f64])?;
                 let plate = |v: Vec<f32>, channels: usize| {
                     Arc::new(Plate {
-                        w: tw,
-                        h: th,
+                        w,
+                        h,
                         channels,
                         data: v.iter().map(|v| (v + 0.5) as u8).collect(),
                     })
@@ -1510,28 +1554,40 @@ struct Turned {
     keyed: bool,
 }
 
-/// Samples along each side of a pixel of a turned image.
-const TURNED_SAMPLES: usize = 3;
 
 impl Turned {
     fn row(&self, x: f64, y: f64, cov: &[f32], out: &mut [Px]) {
-        match self.color.channels {
-            1 => self.fill::<1>(x, y, cov, out),
-            _ => self.fill::<3>(x, y, cov, out),
+        // More samples along a side where a pixel covers more of the image.
+        let m = &self.back.0;
+        let step = m.iter().take(4).fold(0.0f64, |a, v| a.max(v.abs()));
+        match (self.color.channels, step <= 1.25) {
+            (1, true) => self.fill::<1, 2>(x, y, cov, out),
+            (1, false) => self.fill::<1, 3>(x, y, cov, out),
+            (_, true) => self.fill::<3, 2>(x, y, cov, out),
+            (_, false) => self.fill::<3, 3>(x, y, cov, out),
         }
     }
 
-    fn fill<const C: usize>(&self, x: f64, y: f64, cov: &[f32], out: &mut [Px]) {
-        const N: usize = TURNED_SAMPLES * TURNED_SAMPLES;
+    fn fill<const C: usize, const S: usize>(&self, x: f64, y: f64, cov: &[f32], out: &mut [Px]) {
         let m = &self.back.0;
-        let mut offset = [[0.0f32; 2]; N];
+        let mut offset = [[0.0f32; 2]; 9];
+        let offset = &mut offset[..S * S];
         for (k, o) in offset.iter_mut().enumerate() {
-            let at = |k: usize| (k as f64 + 0.5) / TURNED_SAMPLES as f64;
-            let (a, b) = (at(k % TURNED_SAMPLES), at(k / TURNED_SAMPLES));
+            let at = |k: usize| (k as f64 + 0.5) / S as f64;
+            let (a, b) = (at(k % S), at(k / S));
             *o = [(a * m[0] + b * m[2]) as f32, (a * m[1] + b * m[3]) as f32];
         }
         let (w, h) = (self.color.w, self.color.h);
         let (fw, fh) = (w as f32, h as f32);
+        // The opacity can have a size of its own.
+        let ratio = self
+            .alpha
+            .as_ref()
+            .map_or([1.0; 2], |a| [a.w as f32 / fw, a.h as f32 / fh]);
+        let opacity = |p: &Plate, u: f32, v: f32| {
+            let (u, v) = ((u * ratio[0]) as usize, (v * ratio[1]) as usize);
+            u32::from(p.data[v.min(p.h - 1) * p.w + u.min(p.w - 1)])
+        };
         for (i, (o, c)) in out.iter_mut().zip(cov).enumerate() {
             if *c <= 0.0 {
                 continue;
@@ -1541,7 +1597,7 @@ impl Turned {
             let mut sum = [0u32; C];
             let mut a = 0u32;
             let mut n = 0u32;
-            for [dx, dy] in offset {
+            for [dx, dy] in &*offset {
                 let (u, v) = (p[0] + dx, p[1] + dy);
                 if !(u >= 0.0 && u < fw && v >= 0.0 && v < fh) {
                     continue;
@@ -1552,19 +1608,18 @@ impl Turned {
                     *s += u32::from(*v);
                 }
                 if let Some(alpha) = &self.alpha {
-                    a += u32::from(alpha.data[at]);
+                    a += opacity(alpha, u, v);
                 }
                 n += 1;
             }
             // At the rim, where no sample falls inside: the nearest one.
             if n == 0 {
-                let u = p[0].clamp(0.0, fw - 1.0) as usize;
-                let v = p[1].clamp(0.0, fh - 1.0) as usize;
-                let at = v * w + u;
+                let (u, v) = (p[0].clamp(0.0, fw - 1.0), p[1].clamp(0.0, fh - 1.0));
+                let at = v as usize * w + u as usize;
                 for (s, v) in sum.iter_mut().zip(&self.color.data[at * C..]) {
                     *s = u32::from(*v);
                 }
-                a = self.alpha.as_ref().map_or(0, |p| u32::from(p.data[at]));
+                a = self.alpha.as_ref().map_or(0, |p| opacity(p, u, v));
                 n = 1;
             }
             let k = 1.0 / (255.0 * n as f32);
