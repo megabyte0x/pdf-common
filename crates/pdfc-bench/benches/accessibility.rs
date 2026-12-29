@@ -16,6 +16,7 @@ use pdfc_bench::harness::Harness;
 use pdfc_bench::tagged::{element_count, font_bytes, krilla_report, pdfc_report};
 use pdfc_build::UaPart;
 use pdfc_core::Document;
+use pdfc_ops::subset::split_single_pages;
 use pdfc_ua::{Standard, StructureTree, check};
 
 const HELPERS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/helpers/accessibility");
@@ -36,10 +37,9 @@ fn external(mut command: Command, inputs: &[&[u8]]) -> Option<(f64, Vec<u8>)> {
         "{command:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let seconds = String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .parse()
-        .ok()?;
+    // iText prints its license terms first when it opens many files.
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let seconds = printed.lines().last()?.trim().parse().ok()?;
     let bytes = fs::read(&result).ok()?;
     let _ = fs::remove_dir_all(&directory);
     Some((seconds, bytes))
@@ -190,6 +190,27 @@ fn extract(h: &mut Harness, report: &[u8], pages: usize) {
         });
 }
 
+/// One file per page.
+fn split(h: &mut Harness, report: &[u8], pages: usize) {
+    let expected = element_count(1);
+    let parts = split_single_pages(report).expect("split");
+    assert_eq!(parts.len(), pages);
+    assert!(parts.iter().all(|part| elements(part) == expected));
+    let mut group = h.group(format!("ua-split/{pages}p"));
+    let quick = group.is_quick();
+    group
+        .sample_size(20)
+        .ours("pdfc-ops", || {
+            split_single_pages(black_box(report)).expect("split")
+        })
+        .reference_external("pdfbox", || {
+            kept(java("split-pdfbox", quick, &[report]), expected)
+        })
+        .context_external("itext", || {
+            kept(java("split-itext", quick, &[report]), expected)
+        });
+}
+
 fn validate(h: &mut Harness, name: &str, pdf: &[u8], standard: Standard) {
     let passed = |pdf: &[u8]| check(&Document::load(pdf).expect("load"), standard).passed();
     assert!(passed(pdf));
@@ -240,6 +261,8 @@ fn main() {
     let large = pdfc_report(&font, 200, Some(UaPart::Ua1));
     merge(&mut h, &report, 20);
     extract(&mut h, &large, 200);
+    split(&mut h, &report, 20);
+    split(&mut h, &large, 200);
     validate(&mut h, "report-20p", &report, Standard::Ua1);
     validate(&mut h, "report-200p", &large, Standard::Ua1);
     validate(

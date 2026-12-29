@@ -10,6 +10,7 @@ use crate::Checker;
 use crate::kind::Kind;
 use crate::report::Place;
 use crate::rules::Rule;
+use crate::structure::is_empty_text;
 use crate::tree::Element;
 
 /// Deepest form field nesting followed.
@@ -238,10 +239,10 @@ impl<'a> Checker<'a> {
     fn check_annotation_ua1(&mut self, annotation: &Annotation<'_, 'a>) {
         let place = annotation.place;
         let contents = self.text(annotation.dict, b"Contents");
-        let described = contents.is_some_and(|text| !text.is_empty());
+        let described = contents.is_some_and(|text| !is_empty_text(text));
         let alt = annotation.element.is_some_and(|element| {
             self.text(element.dict, b"Alt")
-                .is_some_and(|text| !text.is_empty())
+                .is_some_and(|text| !is_empty_text(text))
         });
         // The language of an element further out does not count: it speaks
         // of page content.
@@ -269,7 +270,7 @@ impl<'a> Checker<'a> {
                     self.report.add(Rule::WidgetParent, place);
                 }
                 let named = field.is_some_and(|field| {
-                    !field.is_field || field.description.is_some_and(|text| !text.is_empty())
+                    !field.is_field || field.description.is_some_and(|text| !is_empty_text(text))
                 });
                 if !named && !alt {
                     self.report.add(Rule::WidgetAlt, place);

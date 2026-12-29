@@ -41,6 +41,12 @@ ua1-mapped-to-nothing: 7.1-5
 ua1-mapped-in-a-circle: 7.1-6
 ua1-mapped-to-itself: 7.1-6
 ua1-standard-remapped: 7.1-7
+ua1-standard-mapped-to-itself: 7.1-6
+ua1-mapped-to-standard-mapped-to-itself: 7.1-6
+ua1-standard-mapped-in-a-circle: 7.1-6, 7.1-7
+ua1-standard-mapped-to-a-circle: 7.1-6, 7.1-7
+ua1-standard-mapped-to-own-circle: 7.1-6, 7.1-7
+ua1-element-without-type: 7.1-5
 ua1-standard-remapped-unused:
 ua1-own-namespace: 7.1-5
 ua1-mapped-within-namespace: 7.1-5
@@ -49,6 +55,9 @@ ua1-math-in-formula: 7.1-5
 ua1-two-documents:
 ua1-top-is-a-section:
 ua1-figure-without-alt: 7.3-1
+ua1-figure-alt-only-mark: 7.3-1
+ua1-widget-name-only-mark: 7.18.1-3
+ua1-link-contents-only-mark: 7.18.1-2, 7.18.5-2
 ua1-figure-empty-alt: 7.3-1
 ua1-figure-actual-text:
 ua1-formula-without-alt: 7.7-1
@@ -119,6 +128,8 @@ ua1-span-overlap-reversed: 7.2-15
 ua1-span-leaves-head:
 ua1-span-zero: 7.2-43
 ua1-no-scope: 7.5-1
+ua1-no-scope-in-wide-header: 7.5-1
+ua1-no-scope-in-high-header: 7.5-1
 ua1-no-scope-in-columns: 7.5-1
 ua1-no-scope-in-rows: 7.5-1
 ua1-no-scope-in-one-column: 7.5-1
@@ -127,12 +138,19 @@ ua1-headers-named:
 ua1-headers-unknown:
 ua1-headers-empty: 7.5-1
 ua1-rows-without-groups:
+ua1-list-item-plain-group:
+ua1-list-item-nested-group:
+ua1-list-item-division:
+ua1-list-item-link: 7.2-20
 ua1-table-empty:
 ua1-untagged-text: 7.1-3
 ua1-untagged-path: 7.1-3
 ua1-untagged-clip:
 ua1-untagged-in-plain-mark: 7.1-3
 ua1-unknown-mcid: 7.1-3
+ua1-parent-tree-in-place:
+ua1-content-outside-tree:
+ua1-artifact-outside-tree: 7.1-2, 7.4.2-1
 ua1-artifact-in-content: 7.1-1, 7.1-2
 ua1-content-in-artifact: 7.1-2
 ua1-span-language: 7.2-2, 7.2-22, 7.2-24, 7.2-30, 7.2-31, 7.2-32, 7.2-33, 7.2-34
@@ -401,6 +419,12 @@ ua2-mapped-to-nothing: 8.2.4-1
 ua2-mapped-in-a-circle: 8.2.4-2
 ua2-mapped-to-itself: 8.2.4-2
 ua2-standard-remapped: Table 5
+ua2-standard-mapped-to-itself: 8.2.4-2, Table 5
+ua2-mapped-to-standard-mapped-to-itself: 8.2.4-2, Table 5
+ua2-standard-mapped-in-a-circle: 8.2.4-2, Table 5
+ua2-standard-mapped-to-a-circle: 8.2.4-2
+ua2-standard-mapped-to-own-circle: 8.2.4-2, 8.2.4-4
+ua2-element-without-type: 8.2.4-1
 ua2-standard-remapped-unused:
 ua2-own-namespace:
 ua2-mapped-within-namespace: 8.2.4-3
@@ -409,6 +433,9 @@ ua2-math-in-formula:
 ua2-two-documents: 8.2.5.2-1, Table 5
 ua2-top-is-a-section: 8.2.5.2-1, Table 5
 ua2-figure-without-alt: 8.2.5.28.2-1
+ua2-figure-alt-only-mark:
+ua2-widget-name-only-mark:
+ua2-link-contents-only-mark:
 ua2-figure-empty-alt:
 ua2-figure-actual-text:
 ua2-formula-without-alt:
@@ -479,6 +506,8 @@ ua2-span-overlap-reversed: 8.2.5.26-1
 ua2-span-leaves-head: 8.2.5.26-2
 ua2-span-zero: 8.2.5.26-4
 ua2-no-scope:
+ua2-no-scope-in-wide-header:
+ua2-no-scope-in-high-header: 8.2.5.26-5
 ua2-no-scope-in-columns:
 ua2-no-scope-in-rows:
 ua2-no-scope-in-one-column:
@@ -487,12 +516,19 @@ ua2-headers-named:
 ua2-headers-unknown:
 ua2-headers-empty:
 ua2-rows-without-groups:
+ua2-list-item-plain-group: 8.2.5.25-2
+ua2-list-item-nested-group: 8.2.5.25-2
+ua2-list-item-division: 8.2.5.25-2
+ua2-list-item-link: Table 5
 ua2-table-empty:
 ua2-untagged-text: 8.2.2-1
 ua2-untagged-path: 8.2.2-1
 ua2-untagged-clip:
 ua2-untagged-in-plain-mark: 8.2.2-1
 ua2-unknown-mcid: 8.2.2-1
+ua2-parent-tree-in-place:
+ua2-content-outside-tree: 8.2.5.14-3
+ua2-artifact-outside-tree:
 ua2-artifact-in-content:
 ua2-content-in-artifact:
 ua2-span-language: 8.4.4-1

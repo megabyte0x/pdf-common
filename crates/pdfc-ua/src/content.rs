@@ -227,15 +227,12 @@ impl<'a> Walk<'_, 'a> {
                     let list = ctx.doc.dereference(parents).as_array().ok()?;
                     list.get(usize::try_from(mcid).ok()?)
                 })
-                && ctx.doc.dereference(element).as_dict().is_ok()
+                && let Ok(id) = element.as_reference()
+                && checker.belongs_to_tree(id)
             {
                 own = true;
                 mark.tagged = true;
-                if let Some(index) = element
-                    .as_reference()
-                    .ok()
-                    .and_then(|id| checker.tree.position(id))
-                {
+                if let Some(index) = checker.tree.position(id) {
                     let inherited = checker.inherited[index];
                     mark.language |= inherited.language;
                     mark.replaced |= inherited.replaced;

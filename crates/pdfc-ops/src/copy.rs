@@ -149,39 +149,6 @@ impl<'a> OutputBuilder<'a> {
         Ok(())
     }
 
-    /// Copies the tagged pages in `selected`, each at most once, with the
-    /// structure elements and bookmarks in `source`. Objects are cloned.
-    pub(crate) fn append_tagged(
-        &mut self,
-        document: &Document<'a>,
-        all_pages: &[ObjectId],
-        selected: &[ObjectId],
-        mut source: SourceStructure<'a>,
-    ) -> Result<(), MergeError> {
-        assert_ne!(selected, []);
-        let named = NamedDestinations::Carried;
-        let plan = self.plan(document, all_pages, selected, Some(&source), named, None)?;
-        if !plan.repeats.is_empty() {
-            return Err(MergeError::Unsupported(
-                "repeating a page of a tagged PDF is not supported by the Rust PDF merger",
-            ));
-        }
-        let mut edits = self.begin_tagged(document, &source, &plan);
-        for (&old_id, &new_id) in &plan.id_map {
-            if plan.shared.contains(&old_id) {
-                continue;
-            }
-            let original = source
-                .take_override(old_id)
-                .or_else(|| document.objects.get(&old_id).cloned());
-            if let Some(original) = original {
-                self.push_tagged(&plan, &mut edits, (old_id, new_id), original);
-            }
-        }
-        self.finish_tagged(source, &edits, &plan);
-        Ok(())
-    }
-
     /// Copies a whole document of a merge, moving its objects: `selected`
     /// pages in that order (a page may repeat in an untagged document),
     /// the tags in `structure` when it is tagged, and the document-level
@@ -287,21 +254,6 @@ impl<'a> OutputBuilder<'a> {
             .begin_source(document, source, |id| plan.id_map.get(&id).copied())
     }
 
-    fn push_tagged(
-        &mut self,
-        plan: &CopyPlan,
-        edits: &mut SourceEdits,
-        (old_id, new_id): (ObjectId, ObjectId),
-        object: Object<'a>,
-    ) {
-        self.push_copy(plan, old_id, new_id, object);
-        let mut last = self.objects.pop();
-        if let Some((_, copy)) = &mut last {
-            StructureOutput::edit(edits, old_id, copy);
-        }
-        self.objects.extend(last);
-    }
-
     fn finish_tagged(&mut self, source: SourceStructure<'a>, edits: &SourceEdits, plan: &CopyPlan) {
         self.structure().finish_source(source, edits, |value| {
             remap_object_references(value, &plan.id_map);
@@ -363,7 +315,6 @@ impl<'a> OutputBuilder<'a> {
         let mut referenced = Vec::new();
         let mut pending = Vec::new();
         if let Some(source) = structure {
-            excluded.extend(source.dropped.iter().copied());
             if let Some(output) = &self.structure {
                 for (old_id, new_id) in output.shared_ids(document, source) {
                     excluded.insert(old_id);
@@ -374,7 +325,7 @@ impl<'a> OutputBuilder<'a> {
             referenced.extend(source.extra_roots());
             for value in source.extra_values() {
                 if checked {
-                    crate::merge::validate_supported_object(document, value, named, &mut pending)?;
+                    crate::merge::validate_supported_object(document, value, &mut pending)?;
                 }
                 collect_object_references(value, false, &mut pending, &mut referenced);
             }
@@ -392,12 +343,11 @@ impl<'a> OutputBuilder<'a> {
         // Each id is queued at most once (on its first insertion into
         // `id_map`), so the loop runs at most once per source object.
         while let Some(old_id) = queue.pop_front() {
-            let changed = structure.and_then(|source| source.peek_override(old_id));
-            let Some(object) = changed.or_else(|| document.objects.get(&old_id)) else {
+            let Some(object) = document.objects.get(&old_id) else {
                 continue;
             };
             if checked {
-                crate::merge::validate_supported_object(document, object, named, &mut pending)?;
+                crate::merge::validate_supported_object(document, object, &mut pending)?;
             }
             if let Some((_, uses)) = &mut level {
                 collect_named_uses(document, object, uses, &mut pending);

@@ -81,7 +81,7 @@ use crate::copy::{OutputBuilder, push_reversed};
 use crate::doc::{SignaturePolicy, catalog_id, is_signed, remove_signatures};
 pub use crate::level::{MERGE_FORM_FIELDS_MAX, MERGE_LAYERS_MAX, MERGE_OUTLINE_ITEMS_MAX};
 use crate::level::{SourceLevel, has_document_level};
-use crate::structure::{Selection, SourceStructure, is_tagged};
+use crate::structure::{SourceStructure, is_tagged};
 use crate::support::{
     PageTreeError, StructuralProblem, collect_ordered_pages, collect_pages_leniently,
     object_accounting_is_complete, resolve,
@@ -270,7 +270,7 @@ fn merge_documents(
     let mut structures = Vec::with_capacity(documents.len());
     for document in &documents {
         let tagged = is_tagged(document);
-        let structure = tagged.then(|| SourceStructure::read(document, &Selection::All));
+        let structure = tagged.then(|| SourceStructure::read(document));
         structures.push(structure.transpose()?);
     }
     let languages: Vec<_> = structures
@@ -399,7 +399,7 @@ fn load_for_merge<'b>(
 /// Makes the structure tree root an indirect object, which the tag merger
 /// needs, and drops a root that is not a dictionary: such a document has
 /// no tags to keep.
-fn settle_structure_root(document: &mut Document<'_>) {
+pub(crate) fn settle_structure_root(document: &mut Document<'_>) {
     let Ok(catalog) = document.catalog() else {
         return;
     };
@@ -493,8 +493,6 @@ fn names_only_destinations(document: &Document<'_>) -> bool {
 pub(crate) enum NamedDestinations {
     /// The output has no name tree to look them up in.
     Refused,
-    /// The name tree is copied along (tagged documents).
-    Carried,
     /// Nothing is checked: a merge carries the destinations, or no input
     /// defines any.
     Ignored,
@@ -507,7 +505,6 @@ pub(crate) enum NamedDestinations {
 pub(crate) fn validate_supported_object<'o, 'a: 'o>(
     document: &Document<'_>,
     object: &'o Object<'a>,
-    named: NamedDestinations,
     pending: &mut Vec<&'o Object<'a>>,
 ) -> Result<(), MergeError> {
     assert_eq!(pending.len(), 0);
@@ -524,7 +521,7 @@ pub(crate) fn validate_supported_object<'o, 'a: 'o>(
         match node {
             Object::Array(items) => push_reversed(pending, items.iter().filter(is_container)),
             Object::Dictionary(dict) => {
-                if let Err(error) = validate_destination(document, dict, named) {
+                if let Err(error) = validate_destination(document, dict) {
                     pending.clear();
                     return Err(error);
                 }
@@ -544,15 +541,12 @@ pub(crate) fn validate_supported_object<'o, 'a: 'o>(
 }
 
 /// Refuses one dictionary that is a named destination or a named `/GoTo`.
-fn validate_destination(
-    document: &Document<'_>,
-    dict: &Dictionary<'_>,
-    named: NamedDestinations,
-) -> Result<(), MergeError> {
-    let refused = |dest: &Object<'_>| match resolve(document, dest) {
-        Object::Name(_) => named != NamedDestinations::Ignored,
-        Object::String(..) => named == NamedDestinations::Refused,
-        _ => false,
+fn validate_destination(document: &Document<'_>, dict: &Dictionary<'_>) -> Result<(), MergeError> {
+    let refused = |dest: &Object<'_>| {
+        matches!(
+            resolve(document, dest),
+            Object::Name(_) | Object::String(..)
+        )
     };
     if let Ok(dest) = dict.get(b"Dest")
         && refused(dest)

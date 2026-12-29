@@ -187,6 +187,11 @@ pub(crate) struct Case {
     pub(crate) part: UaPart,
 }
 
+/// A text string of no characters in UTF-16.
+fn only_mark() -> Object<'static> {
+    Object::String(vec![0xFE, 0xFF], StringFormat::Hexadecimal)
+}
+
 fn text(value: &str) -> Object<'static> {
     Object::String(value.as_bytes().to_vec(), StringFormat::Literal)
 }
@@ -866,6 +871,27 @@ pub(crate) const CHANGES: &[(&str, Change)] = &[
         let root = c.root();
         c.set(root, "RoleMap", dict([("Quote", name("Span"))]));
     }),
+    ("standard-mapped-to-itself", |c| {
+        standard_mapped(c, &[("Quote", "Quote")]);
+    }),
+    ("mapped-to-standard-mapped-to-itself", |c| {
+        standard_mapped(c, &[("Chapter", "Quote"), ("Quote", "Quote")]);
+        let id = c.first("Quote");
+        c.set(id, "S", name("Chapter"));
+    }),
+    ("standard-mapped-in-a-circle", |c| {
+        standard_mapped(c, &[("Quote", "Span"), ("Span", "Quote")]);
+    }),
+    ("standard-mapped-to-a-circle", |c| {
+        standard_mapped(c, &[("Quote", "Code"), ("Code", "Code")]);
+    }),
+    ("standard-mapped-to-own-circle", |c| {
+        standard_mapped(c, &[("Quote", "One"), ("One", "Two"), ("Two", "One")]);
+    }),
+    ("element-without-type", |c| {
+        let id = c.first("P");
+        c.remove(id, "S");
+    }),
     ("standard-remapped-unused", |c| {
         let root = c.root();
         c.set(root, "RoleMap", dict([("Quote", name("Span"))]));
@@ -937,6 +963,21 @@ pub(crate) const CHANGES: &[(&str, Change)] = &[
     ("figure-without-alt", |c| {
         let id = c.first("Figure");
         c.remove(id, "Alt");
+    }),
+    ("figure-alt-only-mark", |c| {
+        let id = c.first("Figure");
+        c.set(id, "Alt", only_mark());
+    }),
+    ("widget-name-only-mark", |c| {
+        widget(
+            c,
+            Some("Form"),
+            dict([("TU", only_mark()), ("Contents", text("Name"))]),
+        );
+    }),
+    ("link-contents-only-mark", |c| {
+        let id = annotation_of(c, 0);
+        c.set(id, "Contents", only_mark());
     }),
     ("figure-empty-alt", |c| {
         let id = c.first("Figure");
@@ -1335,6 +1376,28 @@ pub(crate) const CHANGES: &[(&str, Change)] = &[
             c.remove(id, "A");
         }
     }),
+    ("no-scope-in-wide-header", |c| {
+        let heads = c.all("TH");
+        for id in &heads[3..] {
+            c.set(*id, "S", name("TD"));
+        }
+        for id in &heads {
+            c.remove(*id, "A");
+        }
+        c.attributes(heads[0], "Table", [("ColSpan", Object::Integer(2))]);
+        c.detach(heads[1]);
+    }),
+    ("no-scope-in-high-header", |c| {
+        let heads = c.all("TH");
+        for id in &heads[..3] {
+            c.set(*id, "S", name("TD"));
+        }
+        for id in &heads {
+            c.remove(*id, "A");
+        }
+        c.attributes(heads[3], "Table", [("RowSpan", Object::Integer(2))]);
+        c.detach(heads[4]);
+    }),
     ("no-scope-in-columns", |c| {
         for id in &c.all("TH")[..3] {
             c.remove(*id, "A");
@@ -1392,6 +1455,29 @@ pub(crate) const CHANGES: &[(&str, Change)] = &[
             c.adopt(table, row);
         }
     }),
+    ("list-item-plain-group", |c| {
+        for id in c.all("LBody") {
+            c.set(id, "S", name("NonStruct"));
+        }
+    }),
+    ("list-item-nested-group", |c| {
+        let id = c.first("LBody");
+        c.set(id, "S", name("NonStruct"));
+        let parent = c.detach(id);
+        let group = c.tag(parent, "NonStruct");
+        c.adopt(group, id);
+    }),
+    ("list-item-division", |c| {
+        let id = c.first("LBody");
+        c.set(id, "S", name("Div"));
+    }),
+    ("list-item-link", |c| {
+        let id = c.first("LBody");
+        c.set(id, "S", name("NonStruct"));
+        let parent = c.detach(id);
+        let group = c.tag(parent, "Span");
+        c.adopt(group, id);
+    }),
     ("table-empty", |c| {
         let parent = c.first("Document");
         c.tag(parent, "Table");
@@ -1413,6 +1499,22 @@ pub(crate) const CHANGES: &[(&str, Change)] = &[
         c.content(1, |content| {
             content + "\n/P <</MCID 900>> BDC 0 0 10 10 re f EMC"
         });
+    }),
+    ("parent-tree-in-place", |c| {
+        let root = c.root();
+        let tree = c.document.get_dictionary(root).unwrap();
+        let tree = tree.get_deref(b"ParentTree", &c.document).unwrap().clone();
+        let kids = Object::Array(vec![tree]);
+        c.set(root, "ParentTree", dict([("Kids", kids)]));
+    }),
+    ("content-outside-tree", |c| {
+        let id = c.first("P");
+        c.detach(id);
+    }),
+    ("artifact-outside-tree", |c| {
+        let id = c.first("H1");
+        c.detach(id);
+        c.content(0, |content| format!("/Artifact BMC {content} EMC"));
     }),
     ("artifact-in-content", |c| {
         c.content(0, |content| {
@@ -2830,6 +2932,16 @@ pub(crate) const CHANGES: &[(&str, Change)] = &[
 ];
 
 /// Uses the PDF 1.7 namespace for types that PDF 2.0 leaves out.
+/// A quote, with a role map for standard types.
+fn standard_mapped(c: &mut Case, pairs: &[(&'static str, &'static str)]) {
+    let parent = c.first("Document");
+    let id = c.tag(parent, "Quote");
+    c.remove(id, "NS");
+    let root = c.root();
+    let map: Dictionary<'static> = pairs.iter().map(|&(from, to)| (from, name(to))).collect();
+    c.set(root, "RoleMap", map);
+}
+
 fn seven(c: &mut Case, id: ObjectId, kind: &str) {
     if matches!(
         kind,
