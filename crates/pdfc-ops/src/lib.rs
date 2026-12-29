@@ -27,9 +27,12 @@
 //! passwords and permissions) is `pdfc_core::Document::save_encrypted`;
 //! decryption is [`doc::open_with_password`].
 //!
-//! The older entry points ([`merge_pdfs`], [`rotate_pdf_right_angle`],
-//! [`analyze_pdf`], [`extract_pages`]) keep their results, rejection rules
-//! and error categories. The newer modules edit a loaded
+//! The older entry points ([`rotate_pdf_right_angle`], [`analyze_pdf`],
+//! [`extract_pages`]) keep their results, rejection rules and error
+//! categories. [`merge_pdfs`] keeps its error categories and carries
+//! bookmarks, named destinations, forms, attachments, layers, page labels
+//! and tags from every input (see [`merge`]); [`merge_pdfs_with`] also
+//! reports what it repaired or changed. The newer modules edit a loaded
 //! [`pdfc_core::Document`] in place and return [`OpsError`].
 //!
 //! Standard 14 font metrics in [`std14`] are Adobe's Core 14 AFM data
@@ -61,6 +64,7 @@ mod glyphs;
 pub mod impose;
 pub mod inventory;
 pub mod labels;
+mod level;
 pub mod merge;
 pub mod metadata;
 pub mod nametree;
@@ -82,7 +86,7 @@ pub mod xmp;
 pub mod xobject;
 
 pub use error::{OpsError, OpsResult};
-pub use merge::{MergeError, merge_pdfs, unpack_inputs};
+pub use merge::{MergeError, merge_pdfs, merge_pdfs_with, unpack_inputs};
 pub use rotate::{RotateError, rotate_pdf_right_angle, rotate_pdf_right_angle_with};
 pub use size::{SizeAnalysis, SizeError, analyze_pdf};
 pub use split::{PageExtractor, extract_pages, split_ranges};

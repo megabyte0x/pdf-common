@@ -66,7 +66,7 @@ Not available: embedded pages, and tagging a file that already exists. A builder
 
 `merge_pdfs` and `extract_pages` in `pdfc-ops` keep the tags, bookmarks, named destinations and languages of tagged files. Nothing needs to be switched on. When only some of the pages are taken, elements without content left are dropped, and links to missing pages go with them.
 
-- Merging tagged with untagged files is refused, because the result would pretend to be tagged throughout.
+- Merging tagged with untagged files keeps the tags, but the result doesn't pretend to be tagged throughout: `/Marked` is `false`, there is no PDF/UA claim, and `merge_pdfs_with` names the untagged inputs in its notes.
 - A merged file claims PDF/UA only when every input does, for the same part. An extract never claims it, because a part of a document can break rules that the whole keeps, such as the order of heading levels. Run `check` on it.
 - `split_ranges` and `PageExtractor` keep the tags as well. The other split functions (`PageSubsetter`, `split_every`, `split_by_ranges`, `extract_range`, `split_by_bookmarks`) still drop them.
 

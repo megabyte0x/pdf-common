@@ -849,11 +849,10 @@ impl<'a, 'o> Loader<'a, 'o> {
             Err(Error::Limit(_)) if parser.objects_left == 0 => {
                 Err(Error::Limit("object stream allocation"))
             }
-            Ok(object)
-                if crate::lexer::skip_whitespace(bytes, parser.position()) == bytes.len() =>
-            {
-                Ok(Some(object))
-            }
+            // Bytes left between the end of the object and the start of the
+            // next member are ignored, as other readers do: some writers
+            // leave a stale object there.
+            Ok(object) => Ok(Some(object)),
             _ => Ok(None),
         }
     }
