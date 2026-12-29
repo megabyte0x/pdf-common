@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicUsize;
 use crate::path::{Matrix, Path, Verb};
 
 /// Largest distance in pixels between a curve and its segments.
-pub(crate) const FLATNESS: f64 = 0.04;
+pub(crate) const FLATNESS: f64 = 0.08;
 /// Segments one curve is cut into.
 const CURVE_SEGMENTS_MAX: f64 = 1024.0;
 /// Dashes drawn one by one along one path; more are drawn by their mean ink.

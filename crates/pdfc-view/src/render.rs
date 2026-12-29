@@ -5,7 +5,7 @@ use crate::interp::{Interp, Output, Shared};
 use crate::layers::Layers;
 use crate::list::{BAND_ROWS, Batch, Blend, Box4, Shape};
 use crate::obj::Obj;
-use crate::paint::{Layer, Painter, finish};
+use crate::paint::{Layer, Painter};
 use crate::path::{Back, Matrix};
 use crate::sync::lock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -98,7 +98,7 @@ fn average(from: &[u8], fine: usize, width: usize, to: &mut [u8], threads: usize
 
 struct Band<'b> {
     layers: Vec<Layer<'b>>,
-    // The bytes of the result, unless the first layer holds them.
+    // The bytes of the result, until there is a layer.
     out: Option<&'b mut [u8]>,
     // Batches painted here so far.
     batches: usize,
@@ -107,8 +107,11 @@ struct Band<'b> {
 /// A batch on its way to the page.
 struct Job {
     batch: Batch,
-    // For each band, its items and whether they need its alpha.
-    bins: Vec<(Vec<u32>, bool)>,
+    // For each band, its items.
+    bins: Vec<Vec<u32>>,
+    // Items whose edges several bands need.
+    wide: Vec<u32>,
+    next_wide: AtomicUsize,
     number: usize,
     last: bool,
     next_shader: AtomicUsize,
@@ -133,6 +136,8 @@ struct Stage<'b> {
     partly: AtomicU64,
     // The time was up before everything was painted.
     late: AtomicBool,
+    // Painters that have nothing to do.
+    idle: AtomicUsize,
     // With more of them than this, what is painted is of no use.
     enough: u64,
     queue: Mutex<Queue>,
@@ -171,6 +176,7 @@ impl<'b> Stage<'b> {
                 .collect(),
             partly: AtomicU64::new(0),
             late: AtomicBool::new(false),
+            idle: AtomicUsize::new(0),
             enough,
             queue: Mutex::default(),
             changed: Condvar::new(),
@@ -197,7 +203,9 @@ impl<'b> Stage<'b> {
             } else if queue.closed {
                 return;
             } else {
+                self.idle.fetch_add(1, Ordering::Relaxed);
                 queue = wait(&self.changed, queue);
+                self.idle.fetch_sub(1, Ordering::Relaxed);
             }
         }
     }
@@ -208,6 +216,9 @@ impl<'b> Stage<'b> {
         let batch = &job.batch;
         while let Some(s) = batch.shaders.get(job.next_shader.fetch_add(1, Ordering::Relaxed)) {
             s.prepare();
+        }
+        while let Some(i) = job.wide.get(job.next_wide.fetch_add(1, Ordering::Relaxed)) {
+            painter.outline_whole(batch, *i);
         }
         loop {
             let k = job.next_band.fetch_add(1, Ordering::Relaxed);
@@ -238,7 +249,7 @@ impl<'b> Stage<'b> {
     }
 
     fn band(&self, k: usize, job: &Job, band: &mut Band<'b>, painter: &mut Painter) {
-        let (items, alpha) = &job.bins[k];
+        let items = &job.bins[k];
         if items.is_empty() && !job.last || self.partly.load(Ordering::Relaxed) > self.enough
             || self.late.load(Ordering::Relaxed)
         {
@@ -248,21 +259,17 @@ impl<'b> Stage<'b> {
         let b = self.box_of(k);
         painter.enter(b);
         if layers.is_empty() {
-            if *alpha {
-                layers.push(painter.layer(b));
-            } else if let Some(out) = out.take() {
+            if let Some(out) = out.take() {
                 layers.push(Layer::paper(b, out));
             }
-        } else if *alpha && layers[0].is_paper() {
-            *out = layers[0].lift();
         }
         painter.batch(&job.batch, items, layers);
         if job.last {
             while layers.len() > 1 {
                 painter.pop(layers);
             }
-            if let (Some(l), Some(out)) = (layers.pop(), out) {
-                finish(&l, out);
+            if let Some(mut l) = layers.pop() {
+                l.finish();
                 painter.recycle(l);
             }
         }
@@ -281,11 +288,16 @@ pub(crate) struct Press<'a, 'b> {
 }
 
 impl Press<'_, '_> {
-    // Which items each band has to paint, and whether any of them needs to
-    // know what of the page is painted already.
-    fn sort(&mut self, batch: &Batch) -> Vec<(Vec<u32>, bool)> {
+    /// Whether nobody has anything to paint.
+    pub(crate) fn hungry(&self) -> bool {
+        self.ahead > 0 && self.stage.idle.load(Ordering::Relaxed) >= self.ahead
+    }
+
+    // Which items each band has to paint.
+    fn sort(&mut self, batch: &Batch) -> (Vec<Vec<u32>>, Vec<u32>) {
         let n = self.stage.bands.len();
-        let mut bins: Vec<(Vec<u32>, bool)> = vec![(Vec::new(), false); n];
+        let mut bins: Vec<Vec<u32>> = vec![Vec::new(); n];
+        let mut wide = Vec::new();
         for (i, item) in batch.items.iter().enumerate() {
             let b = item.bounds;
             let mut r = if b[1] >= b[3] || b[0] >= b[2] {
@@ -296,32 +308,30 @@ impl Press<'_, '_> {
                     (((b[3] - 1).max(0) / BAND_ROWS) as usize + 1).min(n),
                 ]
             };
-            let mut alpha = self.open.is_empty()
-                && !matches!(item.shape, Shape::Pop)
-                && batch.looks[item.look as usize].blend != Blend::Normal;
             match &item.shape {
-                Shape::Push(g) => {
-                    alpha |= self.open.is_empty() && !g.isolated && g.sees_backdrop;
-                    self.open.push(r);
-                }
+                Shape::Push(_) => self.open.push(r),
                 Shape::Pop => r = self.open.pop().unwrap_or([0, 0]),
                 _ => {}
             }
+            if r[1] > r[0] + 1 && matches!(item.shape, Shape::Fill { .. } | Shape::Stroke { .. }) {
+                wide.push(i as u32);
+            }
             for bin in bins.iter_mut().take(r[1]).skip(r[0]) {
-                bin.0.push(i as u32);
-                bin.1 |= alpha;
+                bin.push(i as u32);
             }
         }
-        bins
+        (bins, wide)
     }
 
     /// Has a batch painted over what is there. After the last one the pixels
     /// are written out.
     pub(crate) fn paint(&mut self, batch: Batch, last: bool) {
-        let bins = self.sort(&batch);
+        let (bins, wide) = self.sort(&batch);
         let job = Job {
             batch,
             bins,
+            wide,
+            next_wide: AtomicUsize::new(0),
             number: self.sent,
             last,
             next_shader: AtomicUsize::new(0),
@@ -374,7 +384,7 @@ impl Document {
         if width == 0 || height == 0 || width > SIDE_MAX || height > SIDE_MAX {
             return Err(Error::PageSize);
         }
-        let begun = Instant::now();
+        let begun = Instant::now(); if std::env::var_os("TT").is_some() {eprintln!("begin");}
         let limit = options.time_limit.map(|t| begun + t);
         let mut first = {
             // A page that is mostly edges need not be finished before it is
@@ -417,6 +427,7 @@ impl Document {
         if !first.useful && !finer {
             rgb = self.pass(page, [width, height], 1, limit, u64::MAX, options).rgb;
         }
+        if std::env::var_os("TT").is_some() {eprintln!("all {:?}", begun.elapsed());}
         Ok(Bitmap { width, height, rgb })
     }
 
@@ -522,7 +533,7 @@ impl Document {
         });
         let res = page.resources.dict().cloned();
         let contents = page.dict.raw(b"Contents").cloned().unwrap_or(Obj::Null);
-        run.page(&contents, &res);
+        let t0=Instant::now(); run.page(&contents, &res); if std::env::var_os("TT").is_some() {eprintln!("read {:?}", t0.elapsed());}
         if !options.without_annotations
             && let Obj::Arr(list) = self.get(&page.dict, b"Annots")
         {
@@ -533,7 +544,7 @@ impl Document {
             }
         }
         let complete = !run.stopped;
-        let _ = run.finish();
+        let t1=Instant::now(); let _ = run.finish(); if std::env::var_os("TT").is_some() {eprintln!("finish {:?}", t1.elapsed());}
         complete
     }
 }

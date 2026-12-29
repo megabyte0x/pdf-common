@@ -45,6 +45,9 @@ const OPERANDS_MAX: usize = 1 << 16;
 const BATCH_POINTS_MAX: usize = 6_000_000;
 /// Letters less than this many pixels high are painted as points.
 const TINY_TEXT: f64 = 0.3;
+/// Work worth handing over when nobody has any: points, with more for each
+/// glyph and item.
+const BATCH_WORK_MIN: usize = 1500;
 const BATCH_ITEMS_MAX: usize = 400_000;
 /// Operators between two looks at the clock.
 const CLOCK_STEPS: u32 = 2048;
@@ -788,6 +791,8 @@ impl<'a, 'b> Interp<'a, 'b> {
             || self.batch.items.len() > BATCH_ITEMS_MAX
             || self.batch.glyphs.len() > BATCH_POINTS_MAX
             || self.batch.dots.len() > BATCH_POINTS_MAX
+            || self.batch.pts.len() + 16 * self.batch.items.len() + 4 * self.batch.glyphs.len() > BATCH_WORK_MIN
+                && matches!(&self.output, Output::Press(p) if p.hungry())
         {
             self.flush(false);
         }

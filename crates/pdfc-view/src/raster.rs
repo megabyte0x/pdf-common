@@ -17,6 +17,8 @@ const GRID_CUTS: usize = 64;
 const GRID_EDGES_MIN: usize = 1500;
 /// Grid columns per pixel.
 const GRID: usize = 64;
+/// Rows with up to this many edges may be simple.
+const PLAIN_EDGES_MAX: usize = 128;
 /// Slices are halved at crossings down to this height.
 const SLICE_MIN: f32 = 1.0 / 16.0;
 
@@ -38,8 +40,13 @@ pub(crate) struct Raster {
     ended: Vec<Active>,
     spans: Vec<[i32; 2]>,
     flat: Vec<f32>,
+    // Where the edges of a plain row are, and what is inside between them.
+    parts: Vec<[u32; 2]>,
+    full: Vec<[u32; 2]>,
     slice: Vec<Cross>,
     grid: Vec<i32>,
+    /// The shape hardly ever overlaps itself: try the quick way first.
+    pub(crate) plain: bool,
     /// Ask only whether the middle of a pixel is inside.
     pub(crate) sampled: bool,
     // Specks of the rows being filled.
@@ -95,6 +102,8 @@ pub(crate) struct Row<'a> {
     pub(crate) y: i32,
     pub(crate) x0: i32,
     pub(crate) cov: &'a mut [f32],
+    /// Runs of `cov` known to be all of their pixels, if any are.
+    pub(crate) full: &'a [[u32; 2]],
 }
 
 /// What covers a row: some pixels wholly, or a share of each.
@@ -170,6 +179,7 @@ impl Raster {
                     y,
                     x0: b[0],
                     cov: &mut flat,
+                    full: &[],
                 });
             }
         });
@@ -203,7 +213,12 @@ impl Raster {
             if !specks.is_empty() {
                 for (y, row) in (y0..).zip(self.specks.chunks_exact_mut(w)) {
                     if clamp(row) {
-                        emit(Piece::Row(Row { y, x0, cov: row }));
+                        emit(Piece::Row(Row {
+                            y,
+                            x0,
+                            cov: row,
+                            full: &[],
+                        }));
                     }
                 }
             }
@@ -288,6 +303,7 @@ impl Raster {
                             y,
                             x0,
                             cov: &mut self.cov,
+                            full: &[],
                         }));
                     }
                 }
@@ -296,6 +312,22 @@ impl Raster {
             }
             let count = self.live.len() + self.pending.len();
             if count == 0 && specks.is_empty() {
+                continue;
+            }
+            if self.plain
+                && specks.is_empty()
+                && count <= PLAIN_EDGES_MAX
+                && let Some((from, to)) = self.plain_row(top)
+            {
+                if from < to {
+                    emit(Piece::Row(Row {
+                        y: y0 + r as i32,
+                        x0: x0 + from as i32,
+                        cov: &mut self.cov[from..to],
+                        full: &self.full,
+                    }));
+                }
+                self.pending.retain(|e| e.bottom > bottom);
                 continue;
             }
             if count >= GRID_EDGES_MIN {
@@ -325,6 +357,7 @@ impl Raster {
                     y: y0 + r as i32,
                     x0,
                     cov: &mut self.cov,
+                    full: &[],
                 }));
             }
             self.live.retain(|e| e.bottom > bottom);
@@ -384,6 +417,72 @@ impl Raster {
             return false;
         }
         true
+    }
+
+    // Adds up what each edge gives to a row, whatever their order. That is
+    // the coverage as long as nothing is inside twice or inside out; `None`
+    // when something is. Tells which columns hold all of it.
+    fn plain_row(&mut self, top: f32) -> Option<(usize, usize)> {
+        const SLACK: f32 = 0.002;
+        let bottom = top + 1.0;
+        let w = self.cov.len();
+        let max = w as f32;
+        self.parts.clear();
+        for e in self.live.iter().chain(&self.pending) {
+            let (a, b) = (e.top.max(top), e.bottom.min(bottom));
+            if b > a {
+                let (p, q) = (e.at(a), e.at(b));
+                border(&mut self.acc, p, q, (b - a) * e.dir as f32);
+                // `border` leaves nothing beyond the column after its end.
+                let from = p.min(q).clamp(0.0, max) as u32;
+                let to = p.max(q).clamp(0.0, max) as u32 + 2;
+                // Kept in order: few edges, nearly sorted already.
+                let mut i = self.parts.len();
+                self.parts.push([from, to]);
+                while i > 0 && self.parts[i - 1][0] > from {
+                    self.parts[i] = self.parts[i - 1];
+                    i -= 1;
+                }
+                self.parts[i] = [from, to];
+            }
+        }
+        self.full.clear();
+        let Some(from) = self.parts.first().map(|p| p[0] as usize) else {
+            return Some((0, 0));
+        };
+        let (mut sum, mut lo, mut hi) = (0.0f32, 0.0f32, 0.0f32);
+        let mut at = from;
+        for &[a, b] in &self.parts {
+            let (a, b) = (a as usize, (b as usize).min(w));
+            if a > at {
+                // Nothing changes between two edges.
+                self.cov[at..a].fill(sum.abs());
+                if sum.abs() > 1.0 - SLACK {
+                    self.full.push([(at - from) as u32, (a - from) as u32]);
+                }
+                at = a;
+            }
+            if b > at {
+                for (c, a) in self.cov[at..b].iter_mut().zip(&mut self.acc[at..b]) {
+                    sum += *a;
+                    *a = 0.0;
+                    lo = lo.min(sum);
+                    hi = hi.max(sum);
+                    *c = sum.abs();
+                }
+                at = b;
+            }
+        }
+        self.acc[w] = 0.0;
+        self.acc[w + 1] = 0.0;
+        let to = at;
+        // What is left at the end belongs to a shape cut at the right.
+        let once = (lo > -SLACK && hi < 1.0 + SLACK) || (hi < SLACK && lo > -1.0 - SLACK);
+        if sum.abs() > SLACK && to < w {
+            self.cov[to..].fill(sum.abs());
+            return once.then_some((from, w));
+        }
+        once.then_some((from, to))
     }
 
     // Pixels that are to be averaged can do with fewer.

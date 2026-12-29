@@ -19,6 +19,8 @@ use std::sync::atomic::Ordering;
 const PLANES_MAX: usize = 32;
 /// Shapes with a shorter side, in pixels, are not worth a closer look.
 const MEETING_SIDE_MIN: i32 = 8;
+/// Boxes of a band remembered as painted.
+const COVERED_MAX: usize = 1 << 12;
 /// Glyph masks a thread remembers.
 const MASKS_MAX: usize = 1 << 14;
 
@@ -46,6 +48,10 @@ pub(crate) struct Layer<'o> {
     pending: Vec<Option<(i32, i32, Rgb)>>,
     // Rows painted so far.
     coats: u32,
+    // On paper: what was painted and may be white.
+    covered: Vec<Box4>,
+    // Where the pixels of paper go that has an alpha now.
+    under: Option<&'o mut [u8]>,
 }
 
 impl<'o> Layer<'o> {
@@ -70,14 +76,18 @@ impl<'o> Layer<'o> {
             look: None,
             pending: Vec::new(),
             coats: 0,
+            covered: Vec::new(),
+            under: None,
         }
     }
 
     /// Turns paper into a layer with an alpha. What is still white counts
     /// as not painted.
-    pub(crate) fn lift(&mut self) -> Option<&'o mut [u8]> {
+    fn lift(&mut self) {
         self.settle();
-        let out = self.direct.take()?;
+        let Some(out) = self.direct.take() else {
+            return;
+        };
         self.buf.extend(out.chunks_exact(3).map(|p| {
             if p == [255; 3] {
                 [0.0; 4]
@@ -86,13 +96,48 @@ impl<'o> Layer<'o> {
                 [v(0), v(1), v(2), 1.0]
             }
         }));
-        Some(out)
+        let (w, b) = (self.width(), self.bounds);
+        for c in std::mem::take(&mut self.covered) {
+            for y in c[1]..c[3] {
+                let at = (y - b[1]) as usize * w;
+                for p in &mut self.buf[at + (c[0] - b[0]) as usize..at + (c[2] - b[0]) as usize] {
+                    if p[3] == 0.0 {
+                        *p = [1.0; 4];
+                    }
+                }
+            }
+        }
+        self.under = Some(out);
+    }
+
+    // Remembers that pixels which may be white were painted.
+    fn painted(&mut self, y: i32, x0: i32, x1: i32) {
+        if let Some(c) = self.covered.last_mut()
+            && c[0] == x0
+            && c[2] == x1
+            && c[3] == y
+        {
+            c[3] += 1;
+        } else if self.covered.len() < COVERED_MAX {
+            self.covered.push([x0, y, x1, y + 1]);
+        }
+    }
+
+    /// Writes the pixels out, unless they are there already.
+    pub(crate) fn finish(&mut self) {
+        self.settle();
+        if let Some(out) = self.under.take() {
+            finish(self, out);
+        }
     }
 
     // Gives pixels of a row one color.
     fn cover(&mut self, y: i32, x0: i32, x1: i32, color: Rgb) {
         if x0 >= x1 {
             return;
+        }
+        if self.direct.is_some() && is_white(color) {
+            self.painted(y, x0, x1);
         }
         let row = (y - self.bounds[1]) as usize;
         if self.pending.len() <= row {
@@ -133,7 +178,7 @@ impl<'o> Layer<'o> {
         }
     }
 
-    pub(crate) const fn is_paper(&self) -> bool {
+    const fn is_paper(&self) -> bool {
         self.direct.is_some()
     }
 
@@ -363,10 +408,15 @@ impl Meetings {
         }
         let at = (r.y - b[1]) as usize * w + (r.x0 - b[0]) as usize;
         let mut count = 0u32;
-        for (c, m) in r.cov.iter().zip(&mut self.edge[at..]) {
-            let part = *c > 0.15 && *c < 0.85;
-            count += u32::from(part && *m);
-            *m |= part;
+        let mut from = 0;
+        let end = [r.cov.len() as u32; 2];
+        for f in r.full.iter().chain([&end]) {
+            for (c, m) in r.cov[from..f[0] as usize].iter().zip(&mut self.edge[at + from..]) {
+                let part = *c > 0.15 && *c < 0.85;
+                count += u32::from(part && *m);
+                *m |= part;
+            }
+            from = f[1] as usize;
         }
         self.count += u64::from(count);
     }
@@ -519,6 +569,18 @@ impl Painter {
     }
 
     fn item(&mut self, batch: &Batch, item: &Item, layers: &mut Vec<Layer<'_>>) {
+        if layers.len() == 1
+            && layers[0].is_paper()
+            && match &item.shape {
+                Shape::Push(g) => {
+                    !g.isolated && g.sees_backdrop || batch.looks[item.look as usize].blend != Blend::Normal
+                }
+                Shape::Pop | Shape::Copies(_) => false,
+                _ => batch.looks[item.look as usize].blend != Blend::Normal,
+            }
+        {
+            layers[0].lift();
+        }
         match &item.shape {
             Shape::Push(g) => {
                 self.push(g, &batch.looks[item.look as usize], item.bounds, layers);
@@ -603,9 +665,13 @@ impl Painter {
             self.scratch = scratch;
             return;
         }
-        let mut emit = |r: Row<'_>| {
-            limits.apply(r.y, r.x0, r.cov);
-            scale(r.cov, ink);
+        let free = ink >= 1.0 && limits.none(b);
+        let mut emit = |mut r: Row<'_>| {
+            if !free {
+                limits.apply(r.y, r.x0, r.cov);
+                scale(r.cov, ink);
+                r.full = &[];
+            }
             lay(layer, r, look, &mut row, &mut scratch);
         };
         match &item.shape {
@@ -618,6 +684,7 @@ impl Painter {
             }
             Shape::Fill { .. } | Shape::Stroke { .. } => {
                 let even_odd = self.outline(batch, item, b);
+                self.raster.plain = matches!(item.shape, Shape::Fill { .. });
                 let (edges, specks) = (std::mem::take(&mut self.edges), std::mem::take(&mut self.specks));
                 // The edges of what is hardly larger than a pixel do not
                 // meet others to speak of.
@@ -632,6 +699,7 @@ impl Painter {
                     });
                     self.met = met;
                 }
+                self.raster.plain = false;
                 self.edges = edges;
                 self.specks = specks;
             }
@@ -647,6 +715,7 @@ impl Painter {
                             y,
                             x0,
                             cov: &mut cov,
+                            full: &[],
                         });
                     }
                     Inked::Row(r) => emit(r),
@@ -662,6 +731,7 @@ impl Painter {
                             y,
                             x0: x,
                             cov: &mut [d.share.min(1.0)],
+                            full: &[],
                         });
                     }
                 }
@@ -696,6 +766,7 @@ impl Painter {
                 y,
                 x0: b[0],
                 cov: &mut self.cov,
+                full: &[],
             });
         }
     }
@@ -777,6 +848,15 @@ impl Painter {
             }
             _ => false,
         }
+    }
+
+    /// Works out the edges of an item once for all bands.
+    pub(crate) fn outline_whole(&mut self, batch: &Batch, i: u32) {
+        let item = &batch.items[i as usize];
+        let b = item.bounds;
+        let y = b[1].div_euclid(BAND_ROWS) * BAND_ROWS;
+        self.region = [b[0], y, b[2], y + BAND_ROWS];
+        self.outline(batch, item, meet(b, self.region));
     }
 
     const fn flatness(&self) -> f64 {
@@ -1316,7 +1396,31 @@ fn put(l: &mut Layer<'_>, i: usize, s: Source, mode: Blend) {
 }
 
 /// Paints a row of coverage onto a layer.
+const fn is_white(c: Rgb) -> bool {
+    c[0] >= 1.0 && c[1] >= 1.0 && c[2] >= 1.0
+}
+
 fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &mut ShadeScratch) {
+    if !r.full.is_empty()
+        && look.alpha >= 1.0
+        && let (Paint::Solid(c), true) = (&look.paint, l.is_paper())
+        && !is_white(*c)
+    {
+        let bytes = c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        l.coats = l.coats.wrapping_add(1);
+        let at = l.at(r.x0, r.y);
+        if let Some(out) = l.direct.as_deref_mut() {
+            let mut from = 0;
+            let end = [r.cov.len() as u32; 2];
+            for f in r.full.iter().chain([&end]) {
+                let (a, b) = (f[0] as usize, f[1] as usize);
+                blend::solid_rgb(&mut out[(at + from) * 3..(at + a) * 3], &r.cov[from..a], *c, 1.0, l.coats);
+                blend::fill_rgb(&mut out[(at + a) * 3..(at + b) * 3], bytes);
+                from = b;
+            }
+        }
+        return;
+    }
     // Trim what is not covered.
     let Some(first) = r.cov.iter().position(|c| *c > 0.0) else {
         return;
@@ -1332,6 +1436,7 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
         let dst = &mut out[at * 3..(at + n) * 3];
         let whole = cov.iter().fold(1.0f32, |a, b| a.min(*b)) >= 1.0;
         if whole && s.bytes(x0, r.y, dst, scratch) {
+            l.painted(r.y, x0, x0 + n as i32);
             return;
         }
         let mut mask = std::mem::take(&mut scratch.mask);
@@ -1362,6 +1467,9 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
             Paint::Solid(c) => {
                 l.coats = l.coats.wrapping_add(1);
                 blend::solid_rgb(dst, cov, *c, look.alpha, l.coats);
+                if is_white(*c) && look.alpha >= 1.0 {
+                    l.painted(r.y, x0, x0 + n as i32);
+                }
             }
             Paint::Shader(_) => blend::over_rgb(dst, cov, row, look.alpha),
         }
@@ -1386,7 +1494,7 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
 }
 
 /// Writes a finished layer as opaque pixels on white paper.
-pub(crate) fn finish(l: &Layer<'_>, out: &mut [u8]) {
+fn finish(l: &Layer<'_>, out: &mut [u8]) {
     for (p, o) in l.buf.iter().zip(out.chunks_exact_mut(3)) {
         let k = 1.0 - p[3];
         for i in 0..3 {
