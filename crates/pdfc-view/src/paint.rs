@@ -310,6 +310,21 @@ impl Limits {
             && r[3] >= f64::from(b[3])
     }
 
+    /// What stays whole of the only run of a row that is.
+    fn inside(&self, r: &Row<'_>) -> Option<[u32; 2]> {
+        let [[a, b]] = *r.full else {
+            return None;
+        };
+        let c = &self.rect;
+        if self.planes.iter().any(Option::is_some) || overlap(r.y, c[1], c[3]) < 1.0 {
+            return None;
+        }
+        let [a, b] = [a, b].map(|v| i64::from(v) + i64::from(r.x0));
+        let (a, b) = (a.max(c[0].ceil() as i64), b.min(c[2].floor() as i64));
+        let from = i64::from(r.x0);
+        (a < b).then(|| [(a - from) as u32, (b - from) as u32])
+    }
+
     #[inline]
     fn apply(&self, y: i32, x0: i32, cov: &mut [f32]) {
         let r = &self.rect;
@@ -576,7 +591,7 @@ impl Painter {
                     !g.isolated && g.sees_backdrop || batch.looks[item.look as usize].blend != Blend::Normal
                 }
                 Shape::Pop | Shape::Copies(_) => false,
-                _ => batch.looks[item.look as usize].blend != Blend::Normal,
+                _ => !blend::keeps_on_white(batch.looks[item.look as usize].blend),
             }
         {
             layers[0].lift();
@@ -636,6 +651,7 @@ impl Painter {
         // Most of what most pages hold: plain text on paper.
         if let (Shape::Glyphs { range, matrix }, Paint::Solid(c)) = (&item.shape, &look.paint)
             && look.alpha >= 1.0
+            && look.blend == Blend::Normal
             && layer.is_paper()
             && limits.none(b)
         {
@@ -666,11 +682,19 @@ impl Painter {
             return;
         }
         let free = ink >= 1.0 && limits.none(b);
-        let mut emit = |mut r: Row<'_>| {
+        let mut emit = |r: Row<'_>| {
             if !free {
+                let run = limits.inside(&r).filter(|_| ink >= 1.0);
                 limits.apply(r.y, r.x0, r.cov);
                 scale(r.cov, ink);
-                r.full = &[];
+                let r = Row {
+                    y: r.y,
+                    x0: r.x0,
+                    cov: r.cov,
+                    full: run.as_slice(),
+                };
+                lay(layer, r, look, &mut row, &mut scratch);
+                return;
             }
             lay(layer, r, look, &mut row, &mut scratch);
         };
@@ -762,11 +786,16 @@ impl Painter {
             if w > 1 {
                 self.cov[w - 1] = ky * last;
             }
+            // All of the row, but for the ends where they are cut.
+            let full = [
+                u32::from(self.cov[0] < 1.0),
+                w as u32 - u32::from(w > 1 && self.cov[w - 1] < 1.0),
+            ];
             emit(Row {
                 y,
                 x0: b[0],
                 cov: &mut self.cov,
-                full: &[],
+                full: if ky >= 1.0 && full[1] > full[0] { std::slice::from_ref(&full) } else { &[] },
             });
         }
     }
@@ -1401,10 +1430,26 @@ const fn is_white(c: Rgb) -> bool {
 }
 
 fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &mut ShadeScratch) {
+    if look.blend != Blend::Normal && l.is_paper() {
+        let at = l.at(r.x0, r.y);
+        let n = r.cov.len();
+        if let Paint::Shader(s) = &look.paint {
+            row.clear();
+            row.resize(n, [0.0; 4]);
+            s.row(r.x0, r.y, r.cov, row, scratch);
+        }
+        if let Some(out) = l.direct.as_deref_mut() {
+            let dst = &mut out[at * 3..(at + n) * 3];
+            match &look.paint {
+                Paint::Solid(c) => blend::tint_rgb(dst, r.cov, *c, look.alpha, look.blend),
+                Paint::Shader(_) => blend::tint_with(dst, r.cov, row, look.alpha, look.blend),
+            }
+        }
+        return;
+    }
     if !r.full.is_empty()
         && look.alpha >= 1.0
         && let (Paint::Solid(c), true) = (&look.paint, l.is_paper())
-        && !is_white(*c)
     {
         let bytes = c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
         l.coats = l.coats.wrapping_add(1);
@@ -1419,13 +1464,44 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
                 from = b;
             }
         }
+        if is_white(*c) {
+            l.painted(r.y, r.x0, r.x0 + r.cov.len() as i32);
+        }
+        return;
+    }
+    let all = r.full == [[0, r.cov.len() as u32]];
+    if let [[a, b]] = *r.full
+        && !all
+        && look.alpha >= 1.0
+        && matches!(look.paint, Paint::Shader(_))
+        && l.direct.is_some()
+    {
+        // What is covered whole is often copied; only the ends are mixed.
+        let (left, rest) = r.cov.split_at_mut(a as usize);
+        let (inside, right) = rest.split_at_mut((b - a) as usize);
+        let whole = [[0, b - a]];
+        for (from, cov, full) in [(0, left, &[][..]), (a, inside, &whole[..]), (b, right, &[][..])] {
+            if !cov.is_empty() {
+                let part = Row {
+                    y: r.y,
+                    x0: r.x0 + from as i32,
+                    cov,
+                    full,
+                };
+                lay(l, part, look, row, scratch);
+            }
+        }
         return;
     }
     // Trim what is not covered.
-    let Some(first) = r.cov.iter().position(|c| *c > 0.0) else {
-        return;
+    let (first, last) = if all {
+        (0, r.cov.len() - 1)
+    } else {
+        let Some(first) = r.cov.iter().position(|c| *c > 0.0) else {
+            return;
+        };
+        (first, r.cov.iter().rposition(|c| *c > 0.0).unwrap_or(first))
     };
-    let last = r.cov.iter().rposition(|c| *c > 0.0).unwrap_or(first);
     let cov = &r.cov[first..=last];
     let x0 = r.x0 + first as i32;
     let at = l.at(x0, r.y);
@@ -1434,7 +1510,7 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
         && look.alpha >= 1.0
     {
         let dst = &mut out[at * 3..(at + n) * 3];
-        let whole = cov.iter().fold(1.0f32, |a, b| a.min(*b)) >= 1.0;
+        let whole = all || cov.iter().all(|c| *c >= 1.0);
         if whole && s.bytes(x0, r.y, dst, scratch) {
             l.painted(r.y, x0, x0 + n as i32);
             return;

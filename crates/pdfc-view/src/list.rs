@@ -85,6 +85,8 @@ pub(crate) struct ShadeScratch {
     /// Rows of patterns painted last, by pattern and place.
     pub(crate) strips: Vec<((u64, usize), Vec<Px>)>,
     pub(crate) images: Vec<crate::image::Cursor>,
+    /// The row of a texture seen last, by texture and place.
+    pub(crate) line: ((u64, u64), Vec<Px>),
     pub(crate) mask: Vec<u8>,
     pub(crate) stencil: Vec<f32>,
 }
@@ -96,6 +98,10 @@ pub(crate) trait Shade: Send + Sync {
     /// Premultiplied colors of the pixels from `x` on in row `y`. Pixels
     /// with no coverage may be left alone.
     fn row(&self, x: i32, y: i32, cov: &[f32], out: &mut [Px], scratch: &mut ShadeScratch);
+    /// The same as copies of a list, for shapes that cover the whole view.
+    fn copies(&self) -> Option<Copies> {
+        None
+    }
     /// Writes the same pixels as bytes, if all of them are opaque.
     fn bytes(&self, _x: i32, _y: i32, _out: &mut [u8], _scratch: &mut ShadeScratch) -> bool {
         false

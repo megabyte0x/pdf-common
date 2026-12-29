@@ -291,6 +291,44 @@ pub(crate) fn over_rgb(dst: &mut [u8], cov: &[f32], src: &[Px], alpha: f32) {
     }
 }
 
+/// Whether a mode shows its source unchanged on white: then it makes no
+/// difference whether white was painted or is the paper.
+pub(crate) const fn keeps_on_white(mode: Blend) -> bool {
+    matches!(mode, Blend::Normal | Blend::Multiply | Blend::Darken)
+}
+
+/// Blends opaque pixels with one color in one of the modes above.
+pub(crate) fn tint_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32, mode: Blend) {
+    let c = c.map(|v| v.clamp(0.0, 1.0));
+    let k = c.map(|c| alpha * (1.0 - c));
+    let c = c.map(|v| v * 255.0);
+    let darken = mode == Blend::Darken;
+    for (d, &a) in dst.chunks_exact_mut(3).zip(cov) {
+        for i in 0..3 {
+            let v = f32::from(d[i]);
+            let v = if darken { v + (v.min(c[i]) - v) * (a * alpha) } else { v - v * (a * k[i]) };
+            d[i] = (v + 0.5) as i32 as u8;
+        }
+    }
+}
+
+/// Blends opaque pixels with premultiplied ones in one of the modes above.
+pub(crate) fn tint_with(dst: &mut [u8], cov: &[f32], src: &[Px], alpha: f32, mode: Blend) {
+    let darken = mode == Blend::Darken;
+    for ((d, &a), s) in dst.chunks_exact_mut(3).zip(cov).zip(src) {
+        let a = a * alpha;
+        for i in 0..3 {
+            let v = f32::from(d[i]);
+            let v = if darken {
+                v + ((v * s[3]).min(s[i] * 255.0) - v * s[3]) * a
+            } else {
+                v - v * (a * (s[3] - s[i]))
+            };
+            d[i] = (v + 0.5) as i32 as u8;
+        }
+    }
+}
+
 /// The source of the general case below, for one pixel.
 #[derive(Clone, Copy)]
 pub(crate) struct Source {

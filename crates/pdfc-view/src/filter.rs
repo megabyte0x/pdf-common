@@ -607,12 +607,11 @@ pub(crate) fn decode_parts(doc: &Document, s: &Stream, max: usize, out: &mut dyn
             verify_checksum: false,
             allow_truncated: true,
         };
-        let r = pdfc_flate::zlib_decompress_with_progress(data, &options, &mut |settled, _| {
-            out(&settled[done..]);
-            done = settled.len();
+        let r = pdfc_flate::zlib_decompress_parts(data, &options, &mut |part| {
+            done += part.len();
+            out(part);
         });
-        if let Ok(v) = r {
-            out(&v[done..]);
+        if r.is_ok() {
             return;
         }
     }

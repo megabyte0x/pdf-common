@@ -1,7 +1,7 @@
 //! Tiling patterns: copies of a cell, a texture of it, or its mean color.
 use crate::color::Rgb;
 use crate::doc::Document;
-use crate::list::{fresh_id, Box4, List, Paint, Px, Shade, ShadeScratch, hollow, meet, outward};
+use crate::list::{Blend, Copies, fresh_id, Box4, List, Paint, Px, Shade, ShadeScratch, hollow, meet, outward};
 use crate::obj::Stream;
 use crate::paint::Painter;
 use crate::path::Matrix;
@@ -32,6 +32,8 @@ const AVERAGE_SIDE: i32 = 64;
 const KEPT_PIXELS_MAX: i64 = 1 << 24;
 /// Strips a painter keeps to itself.
 const STRIPS_MAX: usize = 4;
+/// Cells painted straight onto a page they cover.
+const DIRECT_CELLS_MAX: i64 = 1024;
 /// Cells painted for one strip.
 const STRIP_CELLS_MAX: i64 = 4_000_000;
 
@@ -362,6 +364,8 @@ impl Sheet {
             to,
             sampled: tile.sampled,
             texels: OnceLock::new(),
+            opaque: OnceLock::new(),
+            id: fresh_id(),
         }
     }
 }
@@ -384,6 +388,8 @@ pub(crate) struct Textured {
     to: Matrix,
     sampled: bool,
     texels: OnceLock<Vec<Px>>,
+    opaque: OnceLock<bool>,
+    id: u64,
 }
 
 impl Textured {
@@ -416,13 +422,113 @@ impl Textured {
     }
 }
 
+impl Textured {
+    /// Whether the texture lies along the page.
+    fn upright(&self) -> bool {
+        self.to.0[1] == 0.0 && self.to.0[2] == 0.0
+    }
+
+    /// Colors along row `y` of the page, for textures that lie along it.
+    fn along(
+        &self,
+        [x, y]: [i32; 2],
+        n: usize,
+        scratch: &mut ShadeScratch,
+        mut put: impl FnMut(usize, Px),
+    ) {
+        let [w, h] = self.size.map(|v| v as usize);
+        let [fw, fh] = self.size.map(f64::from);
+        let s = SAMPLES as f64;
+        let [sx, sy] = scratch.shift;
+        let m = self.to.0;
+        let v = m[3] * (f64::from(y) - sy + 0.5 / s) + m[5];
+        let v = wrap(v, fh);
+        let id = (self.id, v.to_bits());
+        if scratch.line.0 != id || scratch.line.1.len() != w + 1 {
+            let texels = self.texels();
+            let line = &mut scratch.line.1;
+            line.clear();
+            line.resize(w + 1, [0.0; 4]);
+            let mut add = |row: usize, k: f32| {
+                for (o, t) in line.iter_mut().zip(&texels[row * w..][..w]) {
+                    for (o, t) in o.iter_mut().zip(t) {
+                        *o += t * k;
+                    }
+                }
+            };
+            for j in 0..SAMPLES {
+                let v = wrap(v + j as f64 * m[3] / s - 0.5, fh);
+                let f = (v - v.floor()) as f32;
+                let v = (v as usize).min(h - 1);
+                add(v, (1.0 - f) / SAMPLES as f32);
+                add(if v + 1 == h { 0 } else { v + 1 }, f / SAMPLES as f32);
+            }
+            line[w] = line[0];
+            scratch.line.0 = id;
+        }
+        let line = &scratch.line.1[..];
+        let step = m[0] / s;
+        for i in 0..n {
+            let u = m[0] * (f64::from(x) + i as f64 - sx + 0.5 / s) + m[4];
+            let u = wrap(u - 0.5, fw);
+            let mut sum = [0.0f32; 4];
+            for i in 0..SAMPLES {
+                let mut u = u + i as f64 * step;
+                if !(0.0..fw).contains(&u) {
+                    u = wrap(u, fw);
+                }
+                let at = (u as usize).min(w - 1);
+                let f = (u - at as f64) as f32;
+                let (a, b) = (&line[at], &line[at + 1]);
+                for c in 0..4 {
+                    sum[c] += a[c] + (b[c] - a[c]) * f;
+                }
+            }
+            put(i, sum.map(|v| v * (1.0 / SAMPLES as f32)));
+        }
+    }
+
+    fn texels(&self) -> &[Px] {
+        self.texels.get_or_init(|| self.paint())
+    }
+
+    fn opaque(&self) -> bool {
+        *self
+            .opaque
+            .get_or_init(|| self.texels().iter().all(|p| p[3] >= 1.0))
+    }
+}
+
+/// `v` moved by whole times `n` to 0 to `n`.
+fn wrap(v: f64, n: f64) -> f64 {
+    let r = v - (v / n).floor() * n;
+    if r >= n { 0.0 } else { r }
+}
+
 impl Shade for Textured {
     fn prepare(&self) {
-        self.texels.get_or_init(|| self.paint());
+        self.opaque();
+    }
+
+    fn bytes(&self, x: i32, y: i32, out: &mut [u8], scratch: &mut ShadeScratch) -> bool {
+        if !self.upright() || !self.opaque() {
+            return false;
+        }
+        let n = out.len() / 3;
+        self.along([x, y], n, scratch, |i, p| {
+            for (o, v) in out[i * 3..i * 3 + 3].iter_mut().zip(p) {
+                *o = (v * 255.0 + 0.5) as i32 as u8;
+            }
+        });
+        true
     }
 
     fn row(&self, x: i32, y: i32, cov: &[f32], out: &mut [Px], scratch: &mut ShadeScratch) {
-        let texels = self.texels.get_or_init(|| self.paint());
+        if self.upright() {
+            self.along([x, y], out.len(), scratch, |i, p| out[i] = p);
+            return;
+        }
+        let texels = self.texels();
         let [w, h] = self.size;
         let (fw, fh) = (f64::from(w), f64::from(h));
         let (w, h) = (w as usize, h as usize);
@@ -431,10 +537,6 @@ impl Shade for Textured {
         // Steps between samples, in texels.
         let dx = [self.to.0[0] / s, self.to.0[1] / s];
         let dy = [self.to.0[2] / s, self.to.0[3] / s];
-        let wrap = |v: f64, n: f64| {
-            let r = v - (v / n).floor() * n;
-            if r >= n { 0.0 } else { r }
-        };
         for (i, (o, c)) in out.iter_mut().zip(cov).enumerate() {
             if *c <= 0.0 {
                 continue;
@@ -504,6 +606,23 @@ impl Copied {
 }
 
 impl Shade for Copied {
+    fn copies(&self) -> Option<Copies> {
+        let looks = self.list.batches.iter().flat_map(|b| &b.looks);
+        if looks.into_iter().any(|l| l.blend != Blend::Normal) {
+            return None;
+        }
+        let cells = self.tile.cells(self.view.map(f64::from), DIRECT_CELLS_MAX + 1);
+        if cells.len() as i64 > DIRECT_CELLS_MAX {
+            return None;
+        }
+        let ink = inked(&self.list, [i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
+        Some(Copies {
+            list: self.list.clone(),
+            at: cells.into_iter().map(|[i, j]| self.tile.offset(i, j)).collect(),
+            bounds: ink.map(f64::from),
+        })
+    }
+
     fn row(&self, x: i32, y: i32, _: &[f32], out: &mut [Px], scratch: &mut ShadeScratch) {
         let v = self.view;
         let x = x - scratch.shift[0].round() as i32;

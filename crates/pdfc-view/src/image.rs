@@ -905,6 +905,8 @@ impl Converter {
 struct Spans {
     spans: Vec<(u32, u32, u32)>,
     weights: Vec<f32>,
+    // Every target pixel takes just one from the source.
+    single: bool,
 }
 
 impl Spans {
@@ -941,7 +943,12 @@ impl Spans {
             }
             spans.push((first as u32, (end - first) as u32, start as u32));
         }
-        Self { spans, weights }
+        let single = spans.iter().all(|s: &(u32, u32, u32)| s.1 == 1);
+        Self {
+            spans,
+            weights,
+            single,
+        }
     }
 
     fn of(&self, i: usize) -> (usize, &[f32]) {
@@ -971,7 +978,7 @@ struct Scaler {
 
 impl Scaler {
     fn new(channels: usize, src: [usize; 2], out: [usize; 2], x: [f64; 2], y: [f64; 2]) -> Self {
-        let Spans { spans, weights } = Spans::new(src[0], out[0], x);
+        let Spans { spans, weights, .. } = Spans::new(src[0], out[0], x);
         Self {
             channels,
             out,
@@ -1023,9 +1030,14 @@ impl Scaler {
         while (j as f64) < b && j < self.out[1] {
             let w = (b.min(j as f64 + 1.0) - a.max(j as f64)) as f32;
             if w > 0.0 {
+                let first = self.sums[j] == 0.0;
                 self.sums[j] += w;
-                for (o, v) in self.acc[j * n..][..n].iter_mut().zip(&self.line) {
-                    *o += w * v;
+                let row = self.acc[j * n..][..n].iter_mut().zip(&self.line);
+                // Fresh memory is written without reading it.
+                if first {
+                    row.for_each(|(o, v)| *o = w * v);
+                } else {
+                    row.for_each(|(o, v)| *o += w * v);
                 }
             }
             j += 1;
@@ -1108,42 +1120,71 @@ struct Raw {
     stride: usize,
     data: Vec<u8>,
     convert: Converter,
+    // For an image on its side, where its rows come from.
+    columns: Option<Columns>,
+}
+
+/// Rows of a turned image gathered at once.
+const TURNED_ROWS: usize = 64;
+
+struct Columns {
+    of: Arc<Raw>,
+    strips: Vec<OnceLock<Vec<u8>>>,
 }
 
 impl Raw {
-    /// The image with its columns as rows.
-    fn turned(&self) -> Self {
-        let mut convert = self.convert.clone();
-        let n = convert.channels;
-        let (mut line, mut none) = (Vec::new(), Vec::new());
-        let (w, h) = (self.w, self.h);
-        let mut data = vec![255; w * h * n];
-        // A few rows at a time, so that the columns they fill stay at hand.
-        const BLOCK: usize = 16;
-        let mut block = vec![0; BLOCK * w * n];
-        for y0 in (0..self.have.min(h)).step_by(BLOCK) {
-            let rows = BLOCK.min(self.have.min(h) - y0);
-            for (i, to) in block.chunks_exact_mut(w * n).take(rows).enumerate() {
-                let from = &self.data[(y0 + i) * self.stride..][..self.stride];
-                convert.row(from, w, None, &mut line, &mut none);
-                to.copy_from_slice(&line);
-            }
-            for x in 0..w {
-                let to = &mut data[(x * h + y0) * n..][..rows * n];
-                for (i, t) in to.chunks_exact_mut(n).enumerate() {
-                    let at = (i * w + x) * n;
-                    t.copy_from_slice(&block[at..at + n]);
-                }
-            }
-        }
+    /// The image with its columns as rows. They are gathered when they are
+    /// asked for, by whoever paints them.
+    fn turned(self: &Arc<Self>) -> Self {
+        let n = self.convert.channels;
+        let strips = self.w.div_ceil(TURNED_ROWS);
         Self {
-            w: h,
-            have: w,
-            h: w,
-            stride: h * n,
-            data,
+            w: self.h,
+            have: self.w,
+            h: self.w,
+            stride: self.h * n,
+            data: Vec::new(),
             convert: Converter::plain(n),
+            columns: Some(Columns {
+                of: self.clone(),
+                strips: (0..strips).map(|_| OnceLock::new()).collect(),
+            }),
         }
+    }
+
+    fn row(&self, i: usize) -> &[u8] {
+        let i = i.min(self.have - 1);
+        match &self.columns {
+            None => &self.data[i * self.stride..][..self.stride],
+            Some(c) => {
+                let k = i / TURNED_ROWS;
+                let strip = c.strips[k].get_or_init(|| c.strip(k));
+                &strip[(i % TURNED_ROWS) * self.stride..][..self.stride]
+            }
+        }
+    }
+}
+
+impl Columns {
+    // Some columns of the image as rows.
+    fn strip(&self, k: usize) -> Vec<u8> {
+        let of = &*self.of;
+        let mut convert = of.convert.clone();
+        let n = convert.channels;
+        let from = k * TURNED_ROWS;
+        let rows = TURNED_ROWS.min(of.w - from);
+        // Whole bytes, since the first column is a multiple of eight.
+        let bits = of.convert.comps * of.convert.bits as usize;
+        let skip = from * bits / 8;
+        let mut out = vec![255; rows * of.h * n];
+        let (mut line, mut none) = (Vec::new(), Vec::new());
+        for y in 0..of.have.min(of.h) {
+            convert.row(&of.row(y)[skip..][..(rows * bits).div_ceil(8)], rows, None, &mut line, &mut none);
+            for (to, p) in out[y * n..].chunks_mut(of.h * n).zip(line.chunks_exact(n)) {
+                to[..n].copy_from_slice(p);
+            }
+        }
+        out
     }
 }
 
@@ -1184,19 +1225,15 @@ impl Sampled {
     // Converts a source row into the cursor's line.
     fn source(&self, i: usize, c: &mut Cursor) {
         let raw = &*self.raw;
-        let row = |r: &Raw| {
-            let i = i.min(r.have - 1);
-            i * r.stride..(i + 1) * r.stride
-        };
         let matte = match (&self.matte, &mut c.opacity) {
             (Some((m, a)), Some(conv)) => {
-                conv.row(&a.data[row(a)], a.w, None, &mut c.shown, &mut c.none);
+                conv.row(a.row(i), a.w, None, &mut c.shown, &mut c.none);
                 Some((&m[..], &c.shown[..]))
             }
             _ => None,
         };
         c.convert
-            .row(&raw.data[row(raw)], raw.w, matte, &mut c.line, &mut c.none);
+            .row(raw.row(i), raw.w, matte, &mut c.line, &mut c.none);
     }
 
     /// The pixels of target row `j`, gray or RGB.
@@ -1259,6 +1296,16 @@ impl Sampled {
 
 /// Averages along a row.
 fn across<const C: usize, T: Copy + Into<f32>>(x: &Spans, src: &[T], out: &mut [u8]) {
+    if x.single {
+        for (o, &(first, _, _)) in out.chunks_exact_mut(C).zip(&x.spans) {
+            let first = first as usize * C;
+            for (o, v) in o.iter_mut().zip(&src[first..first + C]) {
+                let v: f32 = (*v).into();
+                *o = (v + 0.5) as i32 as u8;
+            }
+        }
+        return;
+    }
     for (o, &(first, len, at)) in out.chunks_exact_mut(C).zip(&x.spans) {
         let p = &src[first as usize * C..(first + len) as usize * C];
         let mut sum = [0.5f32; C];
@@ -1315,6 +1362,7 @@ impl Image {
                         stride,
                         data,
                         convert,
+                        columns: None,
                     })
                 })
             })

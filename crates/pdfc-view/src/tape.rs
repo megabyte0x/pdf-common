@@ -1,6 +1,6 @@
 //! Content streams read ahead of being run: operators with their operands,
 //! and the paths already put together.
-use crate::lex::{Lexer, is_regular, is_space, number};
+use crate::lex::{Lexer, is_regular, is_space, number, plain_number};
 use crate::obj::{Name, Obj};
 use crate::path::{EMPTY, Path, Verb, grow};
 use std::sync::Arc;
@@ -361,7 +361,9 @@ impl Tape {
             let begin = lex.pos;
             match b {
                 b'0'..=b'9' | b'+' | b'-' | b'.' => {
-                    if let Some((v, _, _, n)) = number(&data[lex.pos..]) {
+                    let rest = &data[lex.pos..];
+                    let read = plain_number(rest).or_else(|| number(rest).map(|n| (n.0, n.3)));
+                    if let Some((v, n)) = read {
                         lex.pos += n;
                         if lex.pos == data.len() && !last {
                             break End::Open(begin);

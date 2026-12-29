@@ -73,27 +73,55 @@ pub(crate) fn decompress(
     let body = &data[start..];
     let decoded = inflate::decode(body, options.max_output, options.verify_checksum, progress);
     assert!(decoded.data.len() <= options.max_output);
-    let end = match decoded.status {
+    trailer(body, options, decoded.status, decoded.adler)?;
+    Ok(decoded.data)
+}
+
+/// Like [`decompress`], handing the output over in parts.
+pub(crate) fn decompress_parts(
+    data: &[u8],
+    options: &InflateOptions,
+    parts: inflate::Parts<'_>,
+) -> Result<(), InflateError> {
+    let start = match check_header(data) {
+        Ok(start) => start,
+        Err(InflateError::UnexpectedEof) if options.allow_truncated => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let body = &data[start..];
+    let (status, adler) =
+        inflate::decode_parts(body, options.max_output, options.verify_checksum, parts);
+    trailer(body, options, status, adler)
+}
+
+/// Checks how decoding `body` ended and, if asked to, the checksum after it.
+fn trailer(
+    body: &[u8],
+    options: &InflateOptions,
+    status: Result<usize, InflateError>,
+    adler: Option<u32>,
+) -> Result<(), InflateError> {
+    let end = match status {
         Ok(end) => end,
-        Err(InflateError::UnexpectedEof) if options.allow_truncated => return Ok(decoded.data),
+        Err(InflateError::UnexpectedEof) if options.allow_truncated => return Ok(()),
         Err(error) => return Err(error),
     };
     assert!(end <= body.len());
     if !options.verify_checksum {
-        return Ok(decoded.data);
+        return Ok(());
     }
     // A checksum was requested, so the decoder computed one.
-    assert!(decoded.adler.is_some());
+    assert!(adler.is_some());
     let Some(trailer) = body.get(end..end + TRAILER_BYTES) else {
         return if options.allow_truncated {
-            Ok(decoded.data)
+            Ok(())
         } else {
             Err(InflateError::UnexpectedEof)
         };
     };
     let expected = u32::from_be_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
-    if decoded.adler == Some(expected) {
-        Ok(decoded.data)
+    if adler == Some(expected) {
+        Ok(())
     } else {
         Err(InflateError::ChecksumMismatch)
     }

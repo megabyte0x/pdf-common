@@ -1,4 +1,5 @@
 //! Runs content streams and turns them into display lists.
+use crate::blend;
 use crate::color::{BLACK, COMPONENTS_MAX, Rgb, Space};
 use crate::doc::Document;
 use crate::edges::{Cap, Join, Speck, StrokeStyle};
@@ -159,6 +160,14 @@ pub(crate) struct Interp<'a, 'b> {
     depth: u32,
     // Whether something was blended other than normally since the last look.
     blended: bool,
+    // Whether batches before this one left marks.
+    marked: bool,
+    // The font set last.
+    named: Option<Named>,
+    // Whether something may have let through what is under it.
+    faint: bool,
+    // Groups whose kind is still to be found out.
+    guessed: u32,
     // Colors are fixed: an uncolored pattern or glyph.
     uncolored: bool,
     steps: u32,
@@ -194,6 +203,13 @@ pub(crate) fn blend_mode(name: &[u8]) -> Option<Blend> {
 
 /// Resources of the content being run.
 type Res = Option<Arc<Dict>>;
+
+/// A font by the name some resources give it.
+struct Named {
+    res: Arc<Dict>,
+    name: Vec<u8>,
+    font: Option<Arc<Font>>,
+}
 
 impl<'a, 'b> Interp<'a, 'b> {
     pub(crate) fn new(
@@ -252,6 +268,10 @@ impl<'a, 'b> Interp<'a, 'b> {
             hidden: 0,
             depth,
             blended: false,
+            marked: false,
+            named: None,
+            faint: false,
+            guessed: 0,
             uncolored: false,
             steps: 0,
             stopped: false,
@@ -288,6 +308,7 @@ impl<'a, 'b> Interp<'a, 'b> {
 
     fn flush(&mut self, last: bool) {
         let batch = std::mem::take(&mut self.batch);
+        self.marked |= !batch.items.is_empty();
         self.batch_id = fresh_id();
         self.state.touch();
         match &mut self.output {
@@ -699,9 +720,22 @@ impl<'a, 'b> Interp<'a, 'b> {
                 if let Some(&size) = n.last() {
                     self.state.size = size;
                 }
-                self.state.font = self
-                    .resource(res, b"Font", o)
-                    .and_then(|f| f.dict().map(|d| self.doc.fonts.get(&self.doc, d)));
+                // Labels often name the same font again and again.
+                let name = o.last().and_then(Obj::name).unwrap_or(b"");
+                let same = |f: &Named| {
+                    f.name == name && res.as_ref().is_some_and(|r| Arc::ptr_eq(r, &f.res))
+                };
+                if !self.named.as_ref().is_some_and(same) {
+                    let font = self
+                        .resource(res, b"Font", o)
+                        .and_then(|f| f.dict().map(|d| self.doc.fonts.get(&self.doc, d)));
+                    self.named = res.as_ref().map(|r| Named {
+                        res: r.clone(),
+                        name: name.to_vec(),
+                        font,
+                    });
+                }
+                self.state.font = self.named.as_ref().and_then(|f| f.font.clone());
             }
             b"Td" => {
                 if let Some(&[x, y]) = tail(2) {
@@ -792,6 +826,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             || self.batch.glyphs.len() > BATCH_POINTS_MAX
             || self.batch.dots.len() > BATCH_POINTS_MAX
             || self.batch.pts.len() + 16 * self.batch.items.len() + 4 * self.batch.glyphs.len() > BATCH_WORK_MIN
+                && self.guessed == 0
                 && matches!(&self.output, Output::Press(p) if p.hungry())
         {
             self.flush(false);
@@ -1142,6 +1177,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         {
             self.batch.shaders.push(s.clone());
         }
+        self.faint |= alpha < 1.0 || self.state.mask.is_some() || matches!(paint, Paint::Shader(_));
         self.batch.looks.push(Look {
             paint,
             alpha,
@@ -1238,6 +1274,9 @@ impl<'a, 'b> Interp<'a, 'b> {
                 let r = self.reach();
                 let bounds = self.seen([b[0] - r, b[1] - r, b[2] + r, b[3] + r]);
                 self.batch.items[at].bounds = bounds.unwrap_or([0; 4]);
+                if let Shape::Push(g) = &mut self.batch.items[at].shape {
+                    g.sees_backdrop = state.blend != Blend::Normal;
+                }
                 self.state.blend = state.blend;
                 self.state.mask = state.mask;
                 self.state.touch();
@@ -1264,6 +1303,24 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.trace.rect = false;
     }
 
+    // A pattern that fills everything there is to see, as the marks of its
+    // cells.
+    fn backdrop(&self, look: u32, r: [f64; 4]) -> Option<crate::list::Copies> {
+        let look = &self.batch.looks[look as usize];
+        let Paint::Shader(s) = &look.paint else {
+            return None;
+        };
+        let whole = |r: [f64; 4]| {
+            let v = self.view.map(f64::from);
+            r[0] <= v[0] + 1e-3 && r[1] <= v[1] + 1e-3 && r[2] >= v[2] - 1e-3 && r[3] >= v[3] - 1e-3
+        };
+        let plain = look.alpha >= 1.0 && look.blend == Blend::Normal && look.mask.is_none();
+        if plain && look.clip.chain.is_none() && whole(look.clip.rect) && whole(r) {
+            return s.copies();
+        }
+        None
+    }
+
     fn fill_path(&mut self, even_odd: bool) {
         let b = self.state.ctm.bounds(self.trace.bounds);
         let Some(bounds) = self.seen(b) else {
@@ -1273,7 +1330,10 @@ impl<'a, 'b> Interp<'a, 'b> {
             return;
         };
         let shape = match self.as_rect() {
-            Some(r) => Shape::Rect(r),
+            Some(r) => match self.backdrop(look, r) {
+                Some(copies) => Shape::Copies(Box::new(copies)),
+                None => Shape::Rect(r),
+            },
             None => Shape::Fill {
                 geom: self.geom(),
                 even_odd,
@@ -1650,8 +1710,13 @@ impl<'a, 'b> Interp<'a, 'b> {
             };
             let (isolated, knockout) = (flag(b"I"), flag(b"K"));
             let st = &self.state;
-            let plain = st.fill_alpha >= 1.0 && st.blend == Blend::Normal && st.mask.is_none();
+            // On white paper some modes are no different from the normal one.
+            let paper = !self.marked && self.batch.items.is_empty() && matches!(self.output, Output::Press(_));
+            let normal = st.blend == Blend::Normal || paper && blend::keeps_on_white(st.blend);
+            let plain = st.fill_alpha >= 1.0 && normal && st.mask.is_none();
             let was = std::mem::replace(&mut self.blended, false);
+            let was_faint = std::mem::replace(&mut self.faint, false);
+            self.guessed += 1;
             let outer = self.state.blend != Blend::Normal;
             let pushed = group.is_some().then(|| {
                 let (a, b) = (self.state.fill_alpha, self.state.blend);
@@ -1667,9 +1732,14 @@ impl<'a, 'b> Interp<'a, 'b> {
             self.run(&data, if own.is_some() { &own } else { res });
             self.uncolored = uncolored;
             self.depth -= 1;
+            self.guessed -= 1;
             if let Some((batch, at)) = pushed {
                 let inside = self.blended;
-                if batch == self.batch_id && plain && !inside && !knockout {
+                if batch == self.batch_id
+                    && plain
+                    && (!inside || !isolated && !knockout)
+                    && !(knockout && self.faint)
+                {
                     // The group makes no difference: paint its items as if
                     // it were not there.
                     self.batch.items[at].shape = Shape::Copies(Box::new(crate::list::Copies {
@@ -1692,6 +1762,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             } else {
                 self.blended |= was;
             }
+            self.faint |= was_faint;
         }
         self.state = keep;
         (self.base, self.base_user) = base;

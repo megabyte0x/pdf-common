@@ -56,6 +56,58 @@ pub(crate) struct Lexer<'a> {
     pub(crate) pos: usize,
 }
 
+/// Powers of ten that a double holds exactly.
+const TENS: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17,
+    1e18, 1e19, 1e20, 1e21, 1e22,
+];
+
+/// Reads an ordinary number of up to 15 characters at the start of `s`,
+/// all at once: its value, the same [`number`] finds, and its length.
+/// `None` leaves everything else to [`number`].
+#[inline]
+pub(crate) fn plain_number(s: &[u8]) -> Option<(f64, usize)> {
+    const EACH: u128 = u128::from_le_bytes([1; 16]);
+    let neg = *s.first()? == b'-';
+    let s = &s[usize::from(neg)..];
+    let x = u128::from_le_bytes(*s.first_chunk::<16>()?);
+    // The top bit of every byte that is no digit.
+    let t = x ^ (EACH * 0x30);
+    let mut other = (((t & (EACH * 0x7f)) + EACH * 0x76) | t) & (EACH * 0x80);
+    if other == 0 {
+        return None;
+    }
+    let whole = other.trailing_zeros() / 8;
+    let (mut digits, mut end, mut scale) = (t, whole, 0);
+    if (x >> (whole * 8)) as u8 == b'.' {
+        other &= other - 1;
+        if other == 0 {
+            return None;
+        }
+        end = other.trailing_zeros() / 8;
+        scale = end - whole - 1;
+        // Close the gap the point leaves.
+        let low = (1u128 << (whole * 8)) - 1;
+        digits = (t & low) | ((t >> 8) & !low);
+    }
+    let n = whole + scale;
+    if n == 0 || matches!((x >> (end * 8)) as u8, b'.' | b'-') {
+        return None;
+    }
+    // The last digit goes to the last byte, and zeros before the first.
+    let d = digits << (128 - n * 8);
+    let eight = |v: u64| {
+        let v = v.wrapping_mul(10).wrapping_add(v >> 8) & 0x00ff_00ff_00ff_00ff;
+        let v = v.wrapping_mul(100).wrapping_add(v >> 16) & 0x0000_ffff_0000_ffff;
+        v.wrapping_mul(10_000).wrapping_add(v >> 32) & 0xffff_ffff
+    };
+    let m = eight(d as u64) * 100_000_000 + eight((d >> 64) as u64);
+    // Without branches, since how long numbers are is hard to foresee.
+    let v = m as f64 / TENS[scale as usize & 15];
+    let v = f64::from_bits(v.to_bits() | u64::from(neg) << 63);
+    Some((v, end as usize + usize::from(neg)))
+}
+
 /// Reads a number at the start of `s`: its value, whether it has a point
 /// and its length. Repeated signs and other damage are forgiven.
 #[inline]
@@ -129,14 +181,10 @@ pub(crate) fn number(s: &[u8]) -> Option<(f64, i64, bool, usize)> {
     while i < s.len() && (s[i] == b'.' || s[i].is_ascii_digit()) {
         i += 1;
     }
-    const P: [f64; 23] = [
-        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
-        1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
-    ];
     let mut v = if scale <= 22 {
-        m as f64 / P[scale as usize]
+        m as f64 / TENS[scale as usize]
     } else {
-        m as f64 / P[22] / 10f64.powi(scale - 22)
+        m as f64 / TENS[22] / 10f64.powi(scale - 22)
     };
     if dropped > 0 {
         v *= 10f64.powi(dropped.min(400));
@@ -581,5 +629,46 @@ impl<'a> Lexer<'a> {
         }
         self.pos = p + 1;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{number, plain_number};
+
+    #[test]
+    fn plain_numbers_read_alike() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % n
+        };
+        let mut plain = 0;
+        for _ in 0..200_000 {
+            let mut s = Vec::new();
+            if next(4) == 0 {
+                s.push(b'-');
+            }
+            for _ in 0..next(9) {
+                s.push(b"0123456789"[next(10)]);
+            }
+            if next(3) > 0 {
+                s.push(b'.');
+            }
+            for _ in 0..next(9) {
+                s.push(b"0123456789"[next(10)]);
+            }
+            s.push(b" \n/l.-+[e"[next(9)]);
+            s.extend_from_slice(b"12 .5 -3 (abc) Tj");
+            s.truncate(s.len() - next(18));
+            if let Some((v, n)) = plain_number(&s) {
+                let (w, _, _, m) = number(&s).unwrap();
+                assert_eq!((v.to_bits(), n), (w.to_bits(), m), "{}", s.escape_ascii());
+                plain += 1;
+            }
+        }
+        assert!(plain > 50_000);
     }
 }

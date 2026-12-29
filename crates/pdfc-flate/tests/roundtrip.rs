@@ -491,3 +491,41 @@ fn progress_reports_settled_output() {
         }
     }
 }
+
+#[test]
+fn parts_make_the_whole() {
+    let mut rng = Rng(0x9a27);
+    let mut mixed = content_stream(900_000);
+    mixed.extend(rng.bytes(400_000));
+    mixed.extend(vec![b'x'; 700_000]);
+    mixed.extend(content_stream(300_000));
+    for data in [mixed, content_stream(100), Vec::new()] {
+        for level in [0, 1, 6, 9] {
+            let packed = zlib_compress(&data, level);
+            for keep in [packed.len(), packed.len() * 2 / 3, 1] {
+                for max_output in [usize::MAX, data.len() / 2 + 7] {
+                    let options = InflateOptions {
+                        max_output,
+                        allow_truncated: true,
+                        ..InflateOptions::default()
+                    };
+                    let mut all = Vec::new();
+                    let packed = &packed[..keep];
+                    let parts = pdfc_flate::zlib_decompress_parts(packed, &options, &mut |p| {
+                        assert!(!p.is_empty() && p.len() <= 256 << 10);
+                        all.extend_from_slice(p);
+                    });
+                    let whole = zlib_decompress_with(packed, &options);
+                    assert_eq!(parts.is_ok(), whole.is_ok());
+                    match whole {
+                        Ok(whole) => assert!(all == whole),
+                        Err(e) => {
+                            assert_eq!(parts, Err(e));
+                            assert!(data.starts_with(&all) && all.len() <= max_output);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
