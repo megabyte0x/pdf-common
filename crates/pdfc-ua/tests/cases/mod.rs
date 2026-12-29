@@ -3,7 +3,9 @@
 
 #![allow(dead_code)] // each test uses a part
 
-use pdfc_build::{Artifact, Builder, LinkTarget, ListNumbering, Role, Scope, UaPart};
+use pdfc_build::{
+    Annotation, Artifact, Builder, Field, FieldKind, LinkTarget, ListNumbering, Role, Scope, UaPart,
+};
 use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 
 #[path = "../../../pdfc-font/tests/common/mod.rs"]
@@ -110,6 +112,72 @@ pub(crate) fn sound(part: UaPart) -> Vec<u8> {
         "Up",
     )
     .unwrap();
+    pdf.save().unwrap()
+}
+
+/// Every form field and annotation the builder can write, unchanged.
+fn forms(part: UaPart) -> Vec<u8> {
+    let mut pdf = Builder::new();
+    let face = pdf.embed_font(&face(), "abcdefghij •").unwrap();
+    let root = pdf.start_tagging(part, "Title", "en-US").unwrap();
+    let page = pdf.add_page(300., 300.).unwrap();
+    let options = ["ab", "cd", "ef"];
+    let choice = |menu| FieldKind::Choice {
+        options: &options,
+        selected: Some(1),
+        menu,
+    };
+    let radio = |option, selected| FieldKind::Radio {
+        group: "abc",
+        option,
+        selected,
+    };
+    let text = |multiline| FieldKind::Text {
+        value: "a bad cab",
+        multiline,
+        length_max: Some(40),
+    };
+    let mut y = 290.;
+    for (name, kind) in [
+        ("a", text(false)),
+        ("b", text(true)),
+        ("c", FieldKind::CheckBox { checked: true }),
+        ("d", FieldKind::CheckBox { checked: false }),
+        ("e", radio("a", true)),
+        ("e", radio("b", false)),
+        ("f", choice(true)),
+        ("g", choice(false)),
+        ("h", FieldKind::Signature),
+    ] {
+        y -= 20.;
+        let tag = pdf.tag(root, Role::Form).unwrap();
+        let field = Field {
+            name,
+            description: "Abc",
+            kind,
+            required: true,
+            read_only: false,
+        };
+        pdf.field(page, tag, [10., y, 60., 18.], (&face, 8.), &field)
+            .unwrap();
+    }
+    let data = b"a,b".as_slice();
+    for annotation in [
+        Annotation::Comment,
+        Annotation::Highlight([1., 1., 0.]),
+        Annotation::Underline(BLACK),
+        Annotation::StrikeOut(BLACK),
+        Annotation::Attachment {
+            name: "a.csv",
+            media_type: "text/csv",
+            data,
+        },
+    ] {
+        y -= 18.;
+        let tag = pdf.tag(root, Role::Annotation).unwrap();
+        pdf.annotate(page, tag, &[[10., y, 16., 16.]], annotation, "Abc")
+            .unwrap();
+    }
     pdf.save().unwrap()
 }
 
@@ -3039,5 +3107,6 @@ pub(crate) fn all(part: UaPart) -> Vec<(&'static str, Vec<u8>)> {
             change(&mut case);
             (*name, case.document.save())
         })
+        .chain([("builder-forms", forms(part))])
         .collect()
 }

@@ -333,6 +333,23 @@ mod tests {
     }
 
     #[test]
+    fn glyphs_are_limited() {
+        let font = |count: usize| {
+            let mut private = b"0000/lenIV -1 def /CharStrings 9 dict dup begin\n".to_vec();
+            for glyph in 0..count {
+                private.extend(format!("/g{glyph} 5 RD ").bytes());
+                private.extend([139, 248, 136, 13, 14]);
+            }
+            private.extend(b" end");
+            Type1::read(&[b"%! eexec ".to_vec(), encrypt(&private, EEXEC_KEY)].concat())
+        };
+        let full = font(TYPE_1_GLYPHS_MAX).unwrap();
+        assert_eq!(full.names().count(), TYPE_1_GLYPHS_MAX);
+        assert_eq!(full.width("g7"), Some(500.0));
+        assert!(font(TYPE_1_GLYPHS_MAX + 1).is_none());
+    }
+
+    #[test]
     fn damaged_programs_are_refused() {
         let (clear, secret) = sample("StandardEncoding def");
         let whole = [clear, secret].concat();

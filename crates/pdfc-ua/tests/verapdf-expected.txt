@@ -340,6 +340,7 @@ ua1-ruby:
 ua1-ruby-incomplete:
 ua1-warichu:
 ua1-warichu-incomplete:
+ua1-builder-forms:
 ua2-sound:
 ua2-version-14: 6.1-1
 ua2-version-20:
@@ -679,3 +680,4 @@ ua2-ruby:
 ua2-ruby-incomplete: 8.2.5.23-1
 ua2-warichu:
 ua2-warichu-incomplete: 8.2.5.24-1
+ua2-builder-forms:

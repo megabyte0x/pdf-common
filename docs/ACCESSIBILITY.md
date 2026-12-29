@@ -36,7 +36,31 @@ Everything drawn after `select_tag` belongs to that tag. Page numbers and decora
 
 There are tags for parts, sections, headings, paragraphs, quotes, code, lists, tables, captions, links, footnotes, figures and formulas. Headings become bookmarks. Lists only take list items, table rows only cells, and figures must have a description. `html_to_tagged_pdf` does all this for the HTML that `html_to_pdf` accepts.
 
-Not available: form fields, annotations other than links, embedded pages, and tagging a file that already exists. A builder that never calls `start_tagging` writes the same bytes as before.
+### Form fields and annotations
+
+`Builder::field` puts a form field on a page and into the tag it belongs to:
+
+```rust
+use pdfc_build::{Builder, Field, FieldKind, Font, Result, Role, Tag};
+
+fn ask_for_name(pdf: &mut Builder, document: Tag, page: usize, face: &Font) -> Result<()> {
+    let tag = pdf.tag(document, Role::Form)?;
+    let field = Field {
+        name: "name",
+        description: "Your full name",
+        kind: FieldKind::Text { value: "", multiline: false, length_max: None },
+        required: true,
+        read_only: false,
+    };
+    pdf.field(page, tag, [60., 700., 200., 18.], (face, 11.), &field)
+}
+```
+
+- **Fields:** text on one line or several, check boxes, radio buttons, menus and lists, and empty signature fields. Each needs a description, which screen readers say in place of the name.
+- **Annotations:** `Builder::annotate` adds comments, highlights, underlines, strikeouts and attached files, each with a description.
+- **Looks:** every field and annotation is drawn with the document's own embedded fonts, so viewers don't have to substitute any.
+
+Not available: embedded pages, and tagging a file that already exists. A builder that never calls `start_tagging` writes the same bytes as before.
 
 ## Merge and extract
 
@@ -73,21 +97,21 @@ A code such as `7.1-3` is the clause of the standard and the number of the test 
 | Document | Version, title and its display, language, tagging flags, PDF/UA identifier, encryption permissions, bookmarks, dynamic forms, embedded files |
 | Structure | Standard types and role maps, namespaces, nesting of elements, heading levels, tables with their headers and spans, lists, notes, figures and formulas with descriptions, languages |
 | Content | Every piece tagged or an artifact, marks matching the structure tree, languages of marked text |
-| Fonts | Embedded programs, widths, glyphs that exist, encodings, CMaps, Unicode values |
-| Annotations | Tags, descriptions, tab order, links, form fields, media clips |
+| Fonts | Embedded programs (TrueType, OpenType, CFF, Type 1), widths, glyphs that exist, encodings, CMaps, Unicode values. Also the fonts used in annotations, tiling patterns and Type 3 glyphs |
+| Annotations | Tags, descriptions, tab order, links and where they lead, form fields, flags, rich text against plain text, attached files, media clips |
 
-Reported as skipped, so the report doesn't pass: Type 1 font programs, the predefined Chinese, Japanese and Korean CMaps, and anything beyond a [resource limit](TIGERSTYLE.md).
+Reported as skipped, so the report doesn't pass: the few predefined Chinese, Japanese and Korean CMaps that `pdfc-text` has no table for, such as `GBpc-EUC-H`, and anything beyond a [resource limit](TIGERSTYLE.md).
 
-Not checked and not reported:
+Not checked and not reported, both for PDF/UA-2 only:
 
-- content inside tiling patterns and Type 3 glyphs;
-- for PDF/UA-2: containment rules that depend on whether a link, annotation, form, caption or note groups blocks; whole structure destinations of links in one element; private-use characters in strings outside the structure; rich text that differs from its plain text; descriptions of ink, stamp, screen, 3D and rich media annotations.
+- private-use characters in text strings other than those of the structure, bookmarks and page content;
+- whether a picture in the appearance of a signature has a description.
 
 ### Compared with veraPDF
 
 [veraPDF](https://verapdf.org) is the open validator the PDF Association supports. It served as an independent reference and is not part of any crate.
 
-- 492 small documents, each with one mistake, for both parts: the same rules are reported for 481. The other 11 differ on purpose, each with its reason, in `crates/pdfc-ua/tests/verapdf.rs`.
+- 680 small documents, most with one mistake, for both parts: the same rules are reported for 653. The other 27 differ on purpose, each with its reason, in `crates/pdfc-ua/tests/verapdf.rs`.
 - 17 files made by Typst, WeasyPrint and LibreOffice, held against both parts: no difference.
 - Files created by pdf-common, and merges of files that pass, pass veraPDF for the part they claim.
 
@@ -109,7 +133,7 @@ java -cp '/tmp/ua-lib/*' Verdicts.java /tmp/ua-cases > ../../../pdfc-ua/tests/ve
 | AES-256 encryption (revision 6) | Read and write. Passwords aren't normalized (SASLprep) |
 | UTF-8 text strings | Yes |
 | Structure namespaces and structure destinations | Created, kept when merging, and checked |
-| Containment rules for tags (ISO/TS 32005) | Checked, except the cases named above |
+| Containment rules for tags (ISO/TS 32005) | Checked |
 | Black point compensation | Accepted and ignored when rendering |
 | Page-level output intents, black point aware color, spectral data | No |
 | Associated files, document parts, rich media, geospatial data | Kept where a file is only rewritten. No interface for them |
