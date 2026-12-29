@@ -1,12 +1,17 @@
 //! PDF creation and overlays. Coordinates are points from the lower left.
 //! Page indices are zero based. Resources belong to the builder that created them.
 mod fonts;
+mod forms;
 mod html;
 pub use html::{HTML_BLOCK_LINKS_MAX, TaggedHtml, html_to_pdf, html_to_tagged_pdf, wrap};
 mod images;
 mod ocr;
 mod tags;
 pub use fonts::{Font, TextLayout};
+pub use forms::{
+    ATTACHMENT_BYTES_MAX, Annotation, FIELD_NAME_BYTES_MAX, FIELD_OPTIONS_MAX,
+    FIELD_VALUE_BYTES_MAX, FIELDS_MAX, Field, FieldKind, MARKUP_AREAS_MAX,
+};
 pub use ocr::{OCR_WORD_BYTES_MAX, OCR_WORDS_MAX, OcrLayerReport};
 use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
 pub use pdfc_ops::{OpsError as Error, OpsResult as Result, metadata, std14::StandardFont};
@@ -290,7 +295,32 @@ impl Builder {
             .set("Rotate", degrees.rem_euclid(360));
         Ok(())
     }
-    /// Sets an Info field.
+    /// Declares PDF 2.0 for the document, before its first page. The saved
+    /// file then follows the 2.0 rules: a file identifier in the trailer,
+    /// metadata as XMP with only the dates left in the Info dictionary,
+    /// UTF-8 text strings, and standard fonts with widths and a descriptor.
+    /// Tagging as PDF/UA-2 declares PDF 2.0 by itself.
+    /// # Errors
+    /// Rejects a document that already has pages.
+    /// # Examples
+    /// ```
+    /// let mut builder = pdfc_build::Builder::new();
+    /// builder.pdf20().unwrap();
+    /// builder.add_page(200., 200.).unwrap();
+    /// let bytes = builder.save().unwrap();
+    /// assert!(bytes.starts_with(b"%PDF-2.0"));
+    /// ```
+    pub fn pdf20(&mut self) -> Result<()> {
+        if !self.pages.is_empty() {
+            return Err(Error::Invalid(
+                "PDF 2.0 is declared before the first page".into(),
+            ));
+        }
+        self.pdf.set_version("2.0")?;
+        Ok(())
+    }
+    /// Sets an Info field. In a PDF 2.0 document the value is saved as XMP
+    /// metadata, which replaces every Info entry but the two dates.
     /// # Errors
     /// Rejects oversized metadata.
     pub fn info(&mut self, key: &str, value: &str) -> Result<()> {
@@ -632,6 +662,10 @@ impl Builder {
                     doc::wrap_contents(&mut self.pdf, page, &[before], &[after])?;
                 }
             }
+        }
+        if self.pdf.is_pdf20() {
+            // Info to XMP, and nothing retired left in the file.
+            pdfc_ops::pdf20::upgrade(&mut self.pdf)?;
         }
         doc::remove_unused_objects(&mut self.pdf);
         doc::rewrite_cost(&self.pdf)?;

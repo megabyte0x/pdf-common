@@ -252,8 +252,151 @@ fn decode_rows(
         });
 }
 
+/// Preparing passwords for AES-256 (`SASLprep`, RFC 4013): plain ASCII
+/// ones, which is nearly all of them, and accented ones, which go through
+/// the mapping and normalization tables.
+fn password_preparation(h: &mut Harness) {
+    const PASSWORDS: usize = 4096;
+    let cut = |text: &str| -> Vec<String> {
+        text.split_whitespace()
+            .filter(|word| word.len() >= 4)
+            .take(PASSWORDS)
+            .map(str::to_owned)
+            .collect()
+    };
+    let ascii: Vec<String> = (0..PASSWORDS)
+        .map(|index| format!("correct-horse-{index:05}-Staple!"))
+        .collect();
+    let latin = cut(&latin_text(PASSWORDS * 64));
+    assert!(latin.len() >= PASSWORDS / 2, "latin passwords");
+    for (name, passwords) in [("ascii", &ascii), ("latin", &latin)] {
+        for password in passwords {
+            let ours = pdfc_encoding::saslprep_stored(password).expect("preparable");
+            let theirs = stringprep::saslprep(password).expect("preparable");
+            assert!(ours == theirs, "password-prepare/{name}: {password:?}");
+        }
+        let bytes: usize = passwords.iter().map(String::len).sum();
+        h.group(format!("password-prepare/{name}"))
+            .throughput(Throughput::Bytes(bytes as u64))
+            .ours("pdfc-encoding", || {
+                passwords
+                    .iter()
+                    .map(|p| pdfc_encoding::saslprep_stored(black_box(p)).map_or(0, |p| p.len()))
+                    .sum::<usize>()
+            })
+            .reference("stringprep", || {
+                passwords
+                    .iter()
+                    .map(|p| stringprep::saslprep(black_box(p)).map_or(0, |p| p.len()))
+                    .sum::<usize>()
+            });
+    }
+}
+
+/// PDF text strings as they sit in a file: many short strings (titles,
+/// bookmark labels, field names), each with its own byte order mark.
+fn text_strings(h: &mut Harness) {
+    const STRINGS: usize = 4096;
+    let mixed = mixed_text(STRINGS * 48);
+    let latin = latin_text(STRINGS * 48);
+    let cut = |text: &str| -> Vec<String> {
+        let mut out = Vec::with_capacity(STRINGS);
+        let mut rest = text;
+        while out.len() < STRINGS && !rest.is_empty() {
+            let mut end = rest.len().min(40);
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            out.push(rest[..end].replace('\n', " "));
+            rest = &rest[end..];
+        }
+        out
+    };
+    let (mixed, latin) = (cut(&mixed), cut(&latin));
+    let utf16 = |text: &String| {
+        let mut bytes = vec![0xFE, 0xFF];
+        pdfc_encoding::encode_utf16be(text, &mut bytes);
+        bytes
+    };
+    let utf8 = |text: &String| [&[0xEF, 0xBB, 0xBF], text.as_bytes()].concat();
+    let cases: [(&str, Vec<Vec<u8>>); 3] = [
+        ("utf16be", mixed.iter().map(utf16).collect()),
+        ("utf8", mixed.iter().map(utf8).collect()),
+        (
+            "pdfdoc",
+            latin
+                .iter()
+                .map(|text| pdfc_encoding::pdf::encode_pdf_doc(text).expect("latin"))
+                .collect(),
+        ),
+    ];
+    for (name, strings) in &cases {
+        let bytes: usize = strings.iter().map(Vec::len).sum();
+        let theirs = |string: &[u8]| -> usize {
+            // encoding_rs has no PDFDocEncoding; windows-1252 is the same
+            // amount of work for these bytes.
+            let (encoding, skip) =
+                encoding_rs::Encoding::for_bom(string).unwrap_or((encoding_rs::WINDOWS_1252, 0));
+            encoding
+                .decode_without_bom_handling(&string[skip..])
+                .0
+                .len()
+        };
+        if *name != "pdfdoc" {
+            for string in strings {
+                let ours = pdfc_encoding::pdf::decode_text_string(string);
+                let (encoding, skip) = encoding_rs::Encoding::for_bom(string).expect("mark");
+                let expected = encoding.decode_without_bom_handling(&string[skip..]).0;
+                assert!(ours.text == expected, "text-string-decode/{name}");
+            }
+        }
+        h.group(format!("text-string-decode/{name}"))
+            .throughput(Throughput::Bytes(bytes as u64))
+            .ours("pdfc-encoding", || {
+                strings
+                    .iter()
+                    .map(|s| {
+                        pdfc_encoding::pdf::decode_text_string(black_box(s))
+                            .text
+                            .len()
+                    })
+                    .sum::<usize>()
+            })
+            .reference("encoding_rs", || {
+                strings.iter().map(|s| theirs(black_box(s))).sum::<usize>()
+            });
+    }
+    for (name, texts) in [("latin", &latin), ("mixed", &mixed)] {
+        let bytes: usize = texts.iter().map(String::len).sum();
+        h.group(format!("text-string-encode/{name}"))
+            .throughput(Throughput::Bytes(bytes as u64))
+            .ours("pdfc-encoding", || {
+                texts
+                    .iter()
+                    .map(|t| pdfc_encoding::pdf::encode_text_string(black_box(t)).len())
+                    .sum::<usize>()
+            })
+            // encoding_rs cannot encode UTF-16, so the context is the
+            // standard library writing UTF-16BE with a byte order mark.
+            .context("std-utf16be", || {
+                texts
+                    .iter()
+                    .map(|t| {
+                        let mut out = Vec::with_capacity(2 + t.len() * 2);
+                        out.extend_from_slice(&[0xFE, 0xFF]);
+                        for unit in black_box(t).encode_utf16() {
+                            out.extend_from_slice(&unit.to_be_bytes());
+                        }
+                        out.len()
+                    })
+                    .sum::<usize>()
+            });
+    }
+}
+
 fn main() {
     let mut h = Harness::from_args();
+    text_strings(&mut h);
     let ascii = text_bytes(INPUT_BYTES);
     let mixed = mixed_text(INPUT_BYTES).into_bytes();
 
@@ -362,5 +505,8 @@ fn main() {
         encoding_rs::GBK,
         &gbk,
     );
+    // Last, so that the races above run in the same state as before it
+    // was added.
+    password_preparation(&mut h);
     h.finish();
 }

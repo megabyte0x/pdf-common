@@ -107,6 +107,59 @@ pub(crate) fn collect_ordered_pages(
     Ok(ordered)
 }
 
+/// Walks the page tree the way viewers do when it is not well formed: a
+/// node without a usable `/Type` is a page unless it has `/Kids`, a
+/// `/Pages` node met a second time is skipped (which ends a loop), kids
+/// that are not references are skipped, and `/Count` is ignored. A page
+/// listed twice is returned twice.
+pub(crate) fn collect_pages_leniently(
+    document: &Document<'_>,
+) -> Result<Vec<ObjectId>, PageTreeError> {
+    let root = document
+        .catalog()
+        .map_err(|_| PageTreeError::Invalid("input PDF is missing a valid catalog"))?
+        .get(b"Pages")
+        .and_then(Object::as_reference)
+        .map_err(|_| PageTreeError::Invalid("input PDF catalog is missing /Pages"))?;
+    let mut ordered = Vec::new();
+    let mut expanded = HashSet::new();
+    let mut stack = vec![root];
+    // Each `/Pages` node is expanded once, so the passes are bounded by the
+    // number of `/Kids` entries in the document.
+    while let Some(node_id) = stack.pop() {
+        let Some(dict) = document
+            .objects
+            .get(&node_id)
+            .and_then(|o| o.as_dict().ok())
+        else {
+            continue;
+        };
+        let kids = dict
+            .get(b"Kids")
+            .ok()
+            .and_then(|o| resolve(document, o).as_array().ok());
+        let node_type = dict
+            .get(b"Type")
+            .ok()
+            .and_then(|o| resolve(document, o).as_name().ok());
+        let is_page = match node_type {
+            Some(b"Page") => true,
+            Some(b"Pages") => false,
+            _ => kids.is_none(),
+        };
+        if is_page {
+            ordered.push(node_id);
+        } else if expanded.insert(node_id) {
+            let kids = kids.into_iter().flatten();
+            stack.extend(kids.rev().filter_map(|kid| kid.as_reference().ok()));
+        }
+    }
+    if ordered.is_empty() {
+        return Err(PageTreeError::Invalid("input PDF has no pages"));
+    }
+    Ok(ordered)
+}
+
 /// The root `/Pages` node of the catalog and its positive `/Count`.
 fn root_pages(document: &Document<'_>) -> Result<(ObjectId, usize), PageTreeError> {
     let catalog = document
@@ -134,15 +187,19 @@ fn root_pages(document: &Document<'_>) -> Result<(ObjectId, usize), PageTreeErro
     Ok((root_pages_id, declared_count))
 }
 
-/// The common rejections of merge, rotate and split: encryption, more than
-/// one cross-reference section, repaired cross-reference data, and
-/// incomplete object accounting.
+/// The common rejections of merge, rotate and split: encryption, repaired
+/// cross-reference data, and incomplete object accounting.
+///
+/// A file with more than one cross-reference section (an incremental
+/// update, or a linearized file) is accepted: the loader has already
+/// applied the sections in order, newest definition last, so the objects
+/// in memory are the document as its last save left it.
 pub(crate) fn structural_rejection(document: &Document<'_>) -> Option<StructuralProblem> {
     if document.is_encrypted() || document.was_encrypted() || document.trailer.has(b"Encrypt") {
         return Some(StructuralProblem::Encrypted);
     }
-    if document.xref_section_count != 1 || document.xref_recovery.is_some() {
-        return Some(StructuralProblem::IncrementalOrRepaired);
+    if document.xref_section_count == 0 || document.xref_recovery.is_some() {
+        return Some(StructuralProblem::Repaired);
     }
     if !object_accounting_is_complete(document) {
         return Some(StructuralProblem::Accounting);
@@ -150,10 +207,33 @@ pub(crate) fn structural_rejection(document: &Document<'_>) -> Option<Structural
     None
 }
 
+/// Removes what describes the layout of the input file and would be wrong
+/// in a rewrite: the linearization parameter dictionary of a linearized
+/// file. Only files with more than one cross-reference section can be
+/// linearized, so a file saved in one piece is not scanned.
+pub(crate) fn drop_input_layout(document: &mut Document<'_>) {
+    if document.xref_section_count <= 1 {
+        return;
+    }
+    let linearization: Vec<ObjectId> = document
+        .objects
+        .iter()
+        .filter(|(_, object)| matches!(object, Object::Dictionary(dict) if dict.has(b"Linearized")))
+        .map(|(&id, _)| id)
+        .collect();
+    for id in linearization {
+        document.objects.remove(&id);
+        document
+            .reference_table
+            .entries
+            .insert(id.0, XrefEntry::Free);
+    }
+}
+
 /// A reason an operation refuses an otherwise parseable document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StructuralProblem {
     Encrypted,
-    IncrementalOrRepaired,
+    Repaired,
     Accounting,
 }

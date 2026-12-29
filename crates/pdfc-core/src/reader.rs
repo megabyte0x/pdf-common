@@ -755,6 +755,7 @@ impl<'a, 'o> Loader<'a, 'o> {
         document.trailer.remove(b"Encrypt");
         document.was_encrypted = true;
         document.decryption = Some(handler.info());
+        document.permissions_verified = handler.permissions_verified();
         document.encryption = None;
         let extraction = state.pending.map_or(Extraction::All, Extraction::Listed);
         self.extract(document, extraction)
@@ -848,11 +849,10 @@ impl<'a, 'o> Loader<'a, 'o> {
             Err(Error::Limit(_)) if parser.objects_left == 0 => {
                 Err(Error::Limit("object stream allocation"))
             }
-            Ok(object)
-                if crate::lexer::skip_whitespace(bytes, parser.position()) == bytes.len() =>
-            {
-                Ok(Some(object))
-            }
+            // Bytes left between the end of the object and the start of the
+            // next member are ignored, as other readers do: some writers
+            // leave a stale object there.
+            Ok(object) => Ok(Some(object)),
             _ => Ok(None),
         }
     }

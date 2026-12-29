@@ -19,6 +19,7 @@
 //! | redaction | [`redact`] |
 //! | bookmarks, page labels, attachments | [`outline`], [`labels`], [`attach`], [`nametree`] |
 //! | Info dictionary, XMP | [`metadata`], [`xmp`] |
+//! | PDF 2.0: upgrading a document, developer extensions | [`pdf20`] |
 //! | tags kept by merge and extraction | [`structure`] |
 //! | fonts, images, removing annotations | [`inventory`] |
 //!
@@ -26,9 +27,12 @@
 //! passwords and permissions) is `pdfc_core::Document::save_encrypted`;
 //! decryption is [`doc::open_with_password`].
 //!
-//! The older entry points ([`merge_pdfs`], [`rotate_pdf_right_angle`],
-//! [`analyze_pdf`], [`extract_pages`]) keep their results, rejection rules
-//! and error categories. The newer modules edit a loaded
+//! The older entry points ([`rotate_pdf_right_angle`], [`analyze_pdf`],
+//! [`extract_pages`]) keep their results, rejection rules and error
+//! categories. [`merge_pdfs`] keeps its error categories and carries
+//! bookmarks, named destinations, forms, attachments, layers, page labels
+//! and tags from every input (see [`merge`]); [`merge_pdfs_with`] also
+//! reports what it repaired or changed. The newer modules edit a loaded
 //! [`pdfc_core::Document`] in place and return [`OpsError`].
 //!
 //! Standard 14 font metrics in [`std14`] are Adobe's Core 14 AFM data
@@ -38,8 +42,9 @@
 //! Not covered yet: vector-path removal in redaction (paths stay under
 //! the painted box), pixel-level image redaction (overlapping images are
 //! removed whole), text stamps in non-standard fonts, and editing
-//! documents that carry signatures or incremental updates while keeping
-//! them valid (signatures can be removed with [`doc::SignaturePolicy::Remove`]).
+//! documents that carry signatures while keeping them valid. Every path
+//! that rewrites a file refuses a signed document unless the caller asks
+//! for its signatures to be removed ([`doc::SignaturePolicy::Remove`]).
 //!
 //! ## Security
 //! Inputs are untrusted. Every operation inherits `pdfc-core`'s parsing
@@ -59,11 +64,13 @@ mod glyphs;
 pub mod impose;
 pub mod inventory;
 pub mod labels;
+mod level;
 pub mod merge;
 pub mod metadata;
 pub mod nametree;
 pub mod outline;
 pub mod pages;
+pub mod pdf20;
 pub mod range;
 pub mod redact;
 pub mod rotate;
@@ -79,7 +86,7 @@ pub mod xmp;
 pub mod xobject;
 
 pub use error::{OpsError, OpsResult};
-pub use merge::{MergeError, merge_pdfs, unpack_inputs};
-pub use rotate::{RotateError, rotate_pdf_right_angle};
+pub use merge::{MergeError, merge_pdfs, merge_pdfs_with, unpack_inputs};
+pub use rotate::{RotateError, rotate_pdf_right_angle, rotate_pdf_right_angle_with};
 pub use size::{SizeAnalysis, SizeError, analyze_pdf};
 pub use split::{PageExtractor, extract_pages, split_ranges};

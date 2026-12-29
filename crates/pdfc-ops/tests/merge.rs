@@ -1,5 +1,6 @@
 //! Merging: page order, materialised inheritance, annotation remapping,
-//! output version, reloadability, and every rejection rule.
+//! output version, reloadability, damaged inputs and the rejection rules.
+//! Document-level data is covered in `merge_documents.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
@@ -12,7 +13,9 @@ use common::{
     name, own, page_contents, pdf_with_catalog_entry, rich_pdf, rich_pdf_with,
 };
 use pdfc_core::{Document, Object, ObjectId};
-use pdfc_ops::merge::{MergeError, merge_pdfs, unpack_inputs};
+use pdfc_ops::merge::{
+    MergeError, MergeNote, MergeNoteKind, MergeOptions, merge_pdfs, merge_pdfs_with, unpack_inputs,
+};
 use pdfc_ops::size::analyze_pdf;
 
 fn expect_unsupported(inputs: &[&[u8]]) -> &'static str {
@@ -306,74 +309,99 @@ fn unreadable_inputs_are_invalid_in_any_position() {
 }
 
 #[test]
-fn structural_rejections_are_unsupported_in_any_position() {
+fn encrypted_inputs_are_unsupported_in_any_position() {
     let good = flat_pdf("ok", "1.7", 1);
     let mut locked = flat_document("1.7", &[PageSpec::new("x", [0, 0, 1, 1], None)]);
     encrypt_with_unknown_password(&mut locked);
     let mut opened = flat_document("1.7", &[PageSpec::new("x", [0, 0, 1, 1], None)]);
     encrypt_with_empty_password(&mut opened);
-    let cases: Vec<(&str, Vec<u8>)> = vec![
+    for (label, bad) in [
         ("password-encrypted", locked.save()),
         ("empty-password encrypted", opened.save()),
-        ("incremental", append_incremental_update(&good)),
-        (
-            "incremental over xref stream",
-            append_incremental_update(&rich_pdf("m", "1.7", true).bytes),
-        ),
-        ("rebuilt xref", break_startxref(&good)),
-        (
-            "repaired entry",
-            corrupt_entry_offset(&flat_pdf("r", "1.7", 2), 2),
-        ),
-        ("dangling entry", add_dangling_entry(&good)),
-    ];
-    for (label, bad) in &cases {
+    ] {
         for inputs in [
             vec![bad.as_slice()],
-            vec![&good, bad],
-            vec![&good, &good, bad],
+            vec![&good, &bad],
+            vec![&good, &good, &bad],
         ] {
             let message = expect_unsupported(&inputs);
-            assert!(!message.is_empty(), "{label}");
+            assert!(message.contains("encrypted"), "{label}");
         }
     }
 }
 
+/// Damaged cross-reference data is merged as the loader repaired it, with
+/// a note, unless the caller refuses recovered input.
 #[test]
-fn document_level_features_are_unsupported() {
-    let catalog_dict = || Object::Dictionary(dict([("Count", Object::Integer(0))]));
-    let cases: Vec<(&str, Object<'_>)> = vec![
-        ("OCProperties", catalog_dict()),
-        (
-            "StructTreeRoot",
-            Object::Dictionary(dict([("Type", name("StructTreeRoot"))])),
-        ),
-        (
-            "MarkInfo",
-            Object::Dictionary(dict([("Marked", Object::Boolean(true))])),
-        ),
-        (
-            "URI",
-            Object::Dictionary(dict([(
-                "Base",
-                Object::string_literal("https://example.com/"),
-            )])),
-        ),
-        ("Outlines", catalog_dict()),
-        (
-            "AcroForm",
-            Object::Dictionary(dict([("Fields", Object::Array(vec![]))])),
-        ),
-        ("Names", catalog_dict()),
-        ("Dests", catalog_dict()),
-        ("AF", Object::Array(vec![])),
-        ("OutputIntents", Object::Array(vec![])),
-    ];
+fn damaged_inputs_are_merged_with_a_note_or_refused() {
     let good = flat_pdf("ok", "1.7", 1);
-    for (key, value) in cases {
-        let bad = pdf_with_catalog_entry(key, value);
-        expect_unsupported(&[&bad]);
-        expect_unsupported(&[&good, &bad]);
+    let cases: Vec<(&str, Vec<u8>, usize, MergeNoteKind)> = vec![
+        (
+            "rebuilt xref",
+            break_startxref(&good),
+            1,
+            MergeNoteKind::Recovered,
+        ),
+        (
+            "repaired entry",
+            corrupt_entry_offset(&flat_pdf("r", "1.7", 2), 2),
+            2,
+            MergeNoteKind::Recovered,
+        ),
+        (
+            "dangling entry",
+            add_dangling_entry(&good),
+            1,
+            MergeNoteKind::MissingObjects,
+        ),
+    ];
+    let strict = MergeOptions {
+        allow_recovered: false,
+        ..MergeOptions::default()
+    };
+    for (label, bad, pages, kind) in &cases {
+        for (input, inputs) in [
+            vec![bad.as_slice()],
+            vec![&good, bad],
+            vec![&good, &good, bad],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let merged = merge_pdfs_with(&inputs, &MergeOptions::default()).unwrap();
+            assert_eq!(merged.notes, [MergeNote { input, kind: *kind }], "{label}");
+            assert_eq!(
+                load(&merged.bytes).page_ids().len(),
+                pages + input,
+                "{label}"
+            );
+            assert_eq!(merged.bytes, merge_pdfs(&inputs).unwrap(), "{label}");
+            match merge_pdfs_with(&inputs, &strict) {
+                Err(MergeError::Unsupported(message)) => assert_ne!(message, "", "{label}"),
+                other => panic!("{label}: expected Unsupported, got {other:?}"),
+            }
+        }
+    }
+    let untouched = merge_pdfs_with(&[&good], &strict).unwrap();
+    assert_eq!(untouched.notes, []);
+}
+
+/// A file saved in more than one piece (an incremental update, or a
+/// linearized file) merges like the same document saved in one piece: the
+/// loader has already applied the update.
+#[test]
+fn incremental_updates_merge_like_a_single_save() {
+    for modern in [false, true] {
+        let single = rich_pdf("m", "1.7", modern).bytes;
+        let updated = append_incremental_update(&single);
+        assert_eq!(Document::load(&updated).unwrap().xref_section_count, 2);
+        let pages = load(&single).page_ids().len();
+        let from_single = merge_pdfs(&[&single, &single]).unwrap();
+        let from_updated = merge_pdfs(&[&updated, &single]).unwrap();
+        assert_eq!(load(&from_updated).page_ids().len(), pages * 2);
+        // The update only added an Info dictionary, which merging does not
+        // carry, so the outputs are the same bytes.
+        assert_eq!(from_updated, from_single, "modern: {modern}");
     }
 }
 
@@ -402,32 +430,43 @@ fn with_first_annotation(edit: impl FnOnce(&mut pdfc_core::Dictionary<'_>)) -> V
     .bytes
 }
 
+/// Named destinations that no input defines are copied as they are: there
+/// is nothing they could be confused with. (Inputs that define names are
+/// covered in `merge_documents.rs`.)
 #[test]
-fn named_destinations_are_unsupported() {
+fn undefined_named_destinations_are_copied_unchanged() {
+    let text = || Object::string_literal("Chapter1");
+    let by_name = with_first_annotation(|link| link.set("Dest", name("Chapter1")));
+    let by_string =
+        with_first_annotation(|link| link.set("Dest", Object::string_literal("Chapter1")));
+    let by_action = with_first_annotation(|link| {
+        link.remove(b"Dest");
+        link.set(
+            "A",
+            Object::Dictionary(dict([
+                ("S", name("GoTo")),
+                ("D", Object::string_literal("Chapter1")),
+            ])),
+        );
+    });
     let cases = [
-        with_first_annotation(|link| link.set("Dest", name("Chapter1"))),
-        with_first_annotation(|link| link.set("Dest", Object::string_literal("Chapter1"))),
-        with_first_annotation(|link| {
-            link.remove(b"Dest");
-            link.set(
-                "A",
-                Object::Dictionary(dict([("S", name("GoTo")), ("D", name("Chapter1"))])),
-            );
-        }),
-        with_first_annotation(|link| {
-            link.remove(b"Dest");
-            link.set(
-                "A",
-                Object::Dictionary(dict([
-                    ("S", name("GoTo")),
-                    ("D", Object::string_literal("Chapter1")),
-                ])),
-            );
-        }),
+        (&by_name, name("Chapter1")),
+        (&by_string, text()),
+        (&by_action, text()),
     ];
-    for bytes in &cases {
-        let message = expect_unsupported(&[bytes]);
-        assert!(message.contains("named"), "{message}");
+    for (bytes, expected) in cases {
+        let merged = load(&merge_pdfs(&[bytes, bytes]).unwrap());
+        assert_eq!(merged.page_ids().len(), 6);
+        for page in [0, 3] {
+            let page = merged.get_dictionary(merged.page_ids()[page]).unwrap();
+            let annots = page.get(b"Annots").unwrap().as_array().unwrap();
+            let link = merged.get_dictionary(reference(&annots[0])).unwrap();
+            let dest = match link.get(b"A") {
+                Ok(action) => action.as_dict().unwrap().get(b"D").unwrap(),
+                Err(_) => link.get(b"Dest").unwrap(),
+            };
+            assert_eq!(dest, &expected);
+        }
     }
 }
 
@@ -464,96 +503,82 @@ fn with_root_pages(edit: impl FnOnce(&mut Document<'_>, ObjectId)) -> Vec<u8> {
     doc.save()
 }
 
+/// Page trees that the strict walk refuses are walked the way viewers walk
+/// them, and the merge says so.
 #[test]
-fn page_count_mismatch_is_unsupported() {
-    for count in [2, 4, 100] {
-        let bytes = with_root_pages(|doc, root| {
-            doc.get_dictionary_mut(root)
-                .unwrap()
-                .set("Count", Object::Integer(count));
-        });
-        let message = expect_unsupported(&[&bytes]);
-        assert!(message.contains("count"), "{message}");
+fn damaged_page_trees_are_walked_leniently() {
+    let first_kid = |doc: &Document<'_>, root: ObjectId| {
+        let kids = doc.get_dictionary(root).unwrap().get(b"Kids").unwrap();
+        kids.as_array().unwrap()[0].as_reference().unwrap()
+    };
+    let push_kid = |doc: &mut Document<'_>, root: ObjectId, kid: Object<'static>| {
+        let kids = doc
+            .get_dictionary_mut(root)
+            .unwrap()
+            .get_mut(b"Kids")
+            .unwrap();
+        kids.as_array_mut().unwrap().push(kid);
+    };
+    let mut cases: Vec<Vec<u8>> = Vec::new();
+    // /Count wrong, missing, zero or negative.
+    for count in [Some(2), Some(4), Some(100), Some(0), Some(-3), None] {
+        cases.push(with_root_pages(|doc, root| {
+            let pages = doc.get_dictionary_mut(root).unwrap();
+            match count {
+                Some(count) => pages.set("Count", Object::Integer(count)),
+                None => {
+                    pages.remove(b"Count");
+                }
+            }
+        }));
+    }
+    // Kids that are a direct dictionary, missing, or a loop back to the root.
+    cases.push(with_root_pages(|doc, root| {
+        push_kid(
+            doc,
+            root,
+            Object::Dictionary(dict([("Type", name("Page"))])),
+        );
+    }));
+    cases.push(with_root_pages(|doc, root| {
+        push_kid(doc, root, Object::Reference((999, 0)));
+    }));
+    cases.push(with_root_pages(|doc, root| {
+        push_kid(doc, root, Object::Reference(root));
+    }));
+    // A page with an unexpected /Type, or none.
+    cases.push(with_root_pages(|doc, root| {
+        let first = first_kid(doc, root);
+        doc.get_dictionary_mut(first)
+            .unwrap()
+            .set("Type", name("Annot"));
+    }));
+    cases.push(with_root_pages(|doc, root| {
+        let first = first_kid(doc, root);
+        doc.get_dictionary_mut(first).unwrap().remove(b"Type");
+    }));
+    let note = MergeNote {
+        input: 0,
+        kind: MergeNoteKind::PageTreeRepaired,
+    };
+    for (index, bytes) in cases.iter().enumerate() {
+        let merged = merge_pdfs_with(&[bytes], &MergeOptions::default()).unwrap();
+        assert_eq!(merged.notes, [note], "case {index}");
+        assert_eq!(load(&merged.bytes).page_ids().len(), 3, "case {index}");
+        assert_eq!(
+            page_contents(&merged.bytes),
+            ["1", "2", "3"],
+            "case {index}"
+        );
     }
 }
 
 #[test]
-fn malformed_page_trees_are_invalid() {
+fn page_trees_without_pages_are_invalid() {
     let cases = [
-        // /Count missing, zero or negative.
-        with_root_pages(|doc, root| {
-            doc.get_dictionary_mut(root).unwrap().remove(b"Count");
-        }),
-        with_root_pages(|doc, root| {
-            doc.get_dictionary_mut(root)
-                .unwrap()
-                .set("Count", Object::Integer(0));
-        }),
-        with_root_pages(|doc, root| {
-            doc.get_dictionary_mut(root)
-                .unwrap()
-                .set("Count", Object::Integer(-3));
-        }),
-        // /Kids missing, or holding a direct dictionary.
+        // /Kids missing: nothing to walk.
         with_root_pages(|doc, root| {
             doc.get_dictionary_mut(root).unwrap().remove(b"Kids");
-        }),
-        with_root_pages(|doc, root| {
-            let kids = doc
-                .get_dictionary_mut(root)
-                .unwrap()
-                .get_mut(b"Kids")
-                .unwrap();
-            kids.as_array_mut()
-                .unwrap()
-                .push(Object::Dictionary(dict([("Type", name("Page"))])));
-        }),
-        // A cycle back to the root.
-        with_root_pages(|doc, root| {
-            let kids = doc
-                .get_dictionary_mut(root)
-                .unwrap()
-                .get_mut(b"Kids")
-                .unwrap();
-            kids.as_array_mut().unwrap().push(Object::Reference(root));
-        }),
-        // A kid with an unexpected /Type, or none.
-        with_root_pages(|doc, root| {
-            let first = doc
-                .get_dictionary(root)
-                .unwrap()
-                .get(b"Kids")
-                .unwrap()
-                .as_array()
-                .unwrap()[0]
-                .as_reference()
-                .unwrap();
-            doc.get_dictionary_mut(first)
-                .unwrap()
-                .set("Type", name("Annot"));
-        }),
-        with_root_pages(|doc, root| {
-            let first = doc
-                .get_dictionary(root)
-                .unwrap()
-                .get(b"Kids")
-                .unwrap()
-                .as_array()
-                .unwrap()[0]
-                .as_reference()
-                .unwrap();
-            doc.get_dictionary_mut(first).unwrap().remove(b"Type");
-        }),
-        // A kid that does not exist.
-        with_root_pages(|doc, root| {
-            let kids = doc
-                .get_dictionary_mut(root)
-                .unwrap()
-                .get_mut(b"Kids")
-                .unwrap();
-            kids.as_array_mut()
-                .unwrap()
-                .push(Object::Reference((999, 0)));
         }),
         // /Pages that is not a reference.
         with_root_pages(|doc, _| {

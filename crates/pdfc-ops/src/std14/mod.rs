@@ -6,7 +6,7 @@
 
 mod metrics;
 
-use pdfc_core::{Dictionary, Object};
+use pdfc_core::{Dictionary, Document, Object, ObjectId};
 
 /// One of the 14 standard fonts every PDF reader provides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -57,6 +57,39 @@ const ALL: [StandardFont; 14] = [
     StandardFont::Symbol,
     StandardFont::ZapfDingbats,
 ];
+
+/// Font descriptor values from the header of each font's AFM file (the
+/// Adobe Core 14 metrics that `metrics.rs` takes its widths from), in
+/// table order: `FontBBox`, `ItalicAngle` in tenths of a degree,
+/// `CapHeight`, `Ascender`, `Descender`, `StdVW`. Symbol and
+/// `ZapfDingbats` have no cap height or ascender; theirs are the top and
+/// bottom of the bounding box.
+const DESCRIPTORS: [([i16; 4], i16, i16, i16, i16, i16); 14] = [
+    ([-166, -225, 1000, 931], 0, 718, 718, -207, 88),
+    ([-170, -228, 1003, 962], 0, 718, 718, -207, 140),
+    ([-170, -225, 1116, 931], -120, 718, 718, -207, 88),
+    ([-174, -228, 1114, 962], -120, 718, 718, -207, 140),
+    ([-168, -218, 1000, 898], 0, 662, 683, -217, 84),
+    ([-168, -218, 1000, 935], 0, 676, 683, -217, 139),
+    ([-169, -217, 1010, 883], -155, 653, 683, -217, 76),
+    ([-200, -218, 996, 921], -150, 669, 683, -217, 121),
+    ([-23, -250, 715, 805], 0, 562, 629, -157, 51),
+    ([-113, -250, 749, 801], 0, 562, 629, -157, 106),
+    ([-27, -250, 849, 805], -120, 562, 629, -157, 51),
+    ([-57, -250, 869, 801], -120, 562, 629, -157, 106),
+    ([-180, -293, 1090, 1010], 0, 1010, 1010, -293, 85),
+    ([-1, -143, 981, 820], 0, 820, 820, -143, 90),
+];
+
+/// Font descriptor flags (ISO 32000-2 Table 121).
+const FLAG_FIXED_PITCH: i64 = 1;
+const FLAG_SERIF: i64 = 1 << 1;
+const FLAG_SYMBOLIC: i64 = 1 << 2;
+const FLAG_NONSYMBOLIC: i64 = 1 << 5;
+const FLAG_ITALIC: i64 = 1 << 6;
+
+/// First character code with a width in the Latin fonts' `/Widths`.
+const FIRST_CHAR: u8 = 32;
 
 // All Latin faces can use printable ASCII unchanged. Verify the shortcut
 // against both the round-trip encoding and the actual glyph metrics.
@@ -180,8 +213,85 @@ impl StandardFont {
         Some(std::borrow::Cow::Owned(bytes))
     }
 
+    /// The font descriptor of this font (ISO 32000-2 §9.8), from its AFM
+    /// metrics. PDF 2.0 requires one for the standard fonts too.
+    #[must_use]
+    pub fn font_descriptor(self) -> Dictionary<'static> {
+        let (bbox, italic_tenths, cap_height, ascent, descent, stem_v) = DESCRIPTORS[self.index()];
+        let family = self.index() / 4;
+        let mut flags = if self.is_symbolic() {
+            FLAG_SYMBOLIC
+        } else {
+            FLAG_NONSYMBOLIC
+        };
+        // Table order: Helvetica, Times, Courier, each in four styles.
+        if family == 1 || family == 2 {
+            flags |= FLAG_SERIF;
+        }
+        if family == 2 {
+            flags |= FLAG_FIXED_PITCH;
+        }
+        if italic_tenths != 0 {
+            flags |= FLAG_ITALIC;
+        }
+        let mut dict = Dictionary::with_capacity(9);
+        dict.set("Type", Object::name("FontDescriptor"));
+        dict.set("FontName", Object::name(self.base_name()));
+        dict.set("Flags", flags);
+        dict.set(
+            "FontBBox",
+            Object::Array(
+                bbox.iter()
+                    .map(|&v| Object::Integer(i64::from(v)))
+                    .collect(),
+            ),
+        );
+        if italic_tenths % 10 == 0 {
+            dict.set("ItalicAngle", i64::from(italic_tenths / 10));
+        } else {
+            dict.set("ItalicAngle", Object::Real(f64::from(italic_tenths) / 10.0));
+        }
+        dict.set("Ascent", i64::from(ascent));
+        dict.set("Descent", i64::from(descent));
+        dict.set("CapHeight", i64::from(cap_height));
+        dict.set("StemV", i64::from(stem_v));
+        dict
+    }
+
+    /// The font dictionary with everything PDF 2.0 requires of a standard
+    /// font as of any other simple font: `/FirstChar`, `/LastChar`,
+    /// `/Widths` and a reference to its font descriptor (the object
+    /// `descriptor`, holding [`StandardFont::font_descriptor`]).
+    #[must_use]
+    pub fn complete_font_dictionary(self, descriptor: ObjectId) -> Dictionary<'static> {
+        let mut dict = self.font_dictionary();
+        let first = if self.is_symbolic() { 0 } else { FIRST_CHAR };
+        let widths = (first..=u8::MAX)
+            .map(|code| Object::Integer(i64::from(self.width(code))))
+            .collect();
+        dict.set("FirstChar", i64::from(first));
+        dict.set("LastChar", i64::from(u8::MAX));
+        dict.set("Widths", Object::Array(widths));
+        dict.set("FontDescriptor", Object::Reference(descriptor));
+        dict
+    }
+
+    /// Adds this font to `document` and returns its id: the bare
+    /// dictionary of [`StandardFont::font_dictionary`] below PDF 2.0, where
+    /// every reader supplies the metrics, and the complete dictionary with
+    /// its descriptor for a document that declares PDF 2.0.
+    pub fn add_to(self, document: &mut Document<'_>) -> ObjectId {
+        if document.is_pdf20() {
+            let descriptor = document.add_object(self.font_descriptor());
+            document.add_object(self.complete_font_dictionary(descriptor))
+        } else {
+            document.add_object(self.font_dictionary())
+        }
+    }
+
     /// A font dictionary for this font (`/Encoding /WinAnsiEncoding` for
-    /// the Latin fonts).
+    /// the Latin fonts). Below PDF 2.0 this is all a standard font needs;
+    /// see [`StandardFont::add_to`] for a document of any version.
     #[must_use]
     pub fn font_dictionary(self) -> Dictionary<'static> {
         let mut dict = Dictionary::with_capacity(4);

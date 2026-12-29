@@ -7,6 +7,7 @@ use pdfc_bench::harness::{Harness, Throughput};
 #[cfg(feature = "industry-refs")]
 use pdfc_bench::qpdf_ref;
 use pdfc_bench::{image_pdf, text_pdf};
+use pdfc_core::{EncryptionAlgorithm, EncryptionSettings};
 
 fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     vec![
@@ -142,11 +143,47 @@ fn rotate(h: &mut Harness, fixtures: &[(&str, Vec<u8>)]) {
     }
 }
 
+/// Loading a file that is encrypted with an empty user password, which
+/// decrypts every string and stream on the way in. qpdf decrypts lazily, so
+/// its side is the same call as in `load/*`.
+fn load_encrypted(h: &mut Harness) {
+    let plain = text_pdf(400, false);
+    let document = pdfc_core::Document::load(&plain).expect("load");
+    let algorithms = [
+        ("aes256", EncryptionAlgorithm::Aes256),
+        ("aes128", EncryptionAlgorithm::Aes128),
+        ("rc4-128", EncryptionAlgorithm::Rc4_128),
+    ];
+    for (name, algorithm) in algorithms {
+        let settings = EncryptionSettings {
+            algorithm,
+            seed: Some(b"load-encrypted bench".to_vec()),
+            ..EncryptionSettings::aes256(b"", b"owner")
+        };
+        let pdf = document.save_encrypted(&settings).expect("encrypt");
+        let opened = pdfc_core::Document::load(&pdf).expect("load");
+        assert!(opened.was_encrypted() && !opened.is_encrypted());
+        assert_eq!(opened.page_ids().len(), 400, "load-encrypted/{name}");
+
+        let mut group = h.group(format!("load-encrypted/{name}-text-400p"));
+        group
+            .throughput(Throughput::Bytes(pdf.len() as u64))
+            .ours("pdfc-core", || {
+                pdfc_core::Document::load(black_box(&pdf)).expect("load")
+            });
+        #[cfg(feature = "industry-refs")]
+        group.reference("qpdf", || {
+            qpdf_ref::load(black_box(&pdf)).expect("qpdf load")
+        });
+    }
+}
+
 fn main() {
     pdfc_bench::check_industry_refs();
     let fixtures = fixtures();
     let mut h = Harness::from_args();
     load(&mut h, &fixtures);
+    load_encrypted(&mut h);
     size_analysis(&mut h, &fixtures);
     merge(&mut h, &fixtures);
     rotate(&mut h, &fixtures);

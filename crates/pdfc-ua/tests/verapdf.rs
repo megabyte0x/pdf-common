@@ -63,6 +63,78 @@ const DIFFERENCES: &[(&str, &str, &str)] = &[
         "8.4.5.5.1-2, 8.4.5.8-1, 8.4.5.9-1",
         "as in PDF/UA-1",
     ),
+    (
+        "ua1-pattern-text",
+        "7.21.5-1, 7.21.7-1, 7.21.8-1",
+        "text in a pattern or a drawn glyph is painted too, so its widths count",
+    ),
+    (
+        "ua2-pattern-text",
+        "8.4.5.6-1, 8.4.5.8-1, 8.4.5.9-1",
+        "as in PDF/UA-1",
+    ),
+    (
+        "ua1-pattern-in-type-3",
+        "7.21.5-1, 7.21.7-1, 7.21.8-1",
+        "as in a pattern",
+    ),
+    (
+        "ua2-pattern-in-type-3",
+        "8.4.5.6-1, 8.4.5.8-1, 8.4.5.9-1",
+        "as in PDF/UA-1",
+    ),
+    (
+        "ua1-type-3-glyph-text",
+        "7.21.5-1, 7.21.7-1, 7.21.8-1",
+        "as in a pattern",
+    ),
+    (
+        "ua2-type-3-glyph-text",
+        "8.4.5.6-1, 8.4.5.8-1, 8.4.5.9-1",
+        "as in PDF/UA-1",
+    ),
+    (
+        "ua1-type-1-glyph-missing",
+        "7.21.4.1-2",
+        "veraPDF gives a glyph that does not exist a width of 0",
+    ),
+    ("ua2-type-1-glyph-missing", "8.4.5.5.1-2", "as in PDF/UA-1"),
+    (
+        "ua1-type-1-hex",
+        "",
+        "veraPDF does not read a program whose encrypted part is written as digits",
+    ),
+    ("ua2-type-1-hex", "", "as in PDF/UA-1"),
+    (
+        "ua1-type-1-own-encoding-other",
+        "7.21.4.1-2, 7.21.7-1",
+        "a code without a glyph name has no Unicode value; veraPDF takes it for U+0000",
+    ),
+    (
+        "ua2-type-1-own-encoding-other",
+        "8.4.5.5.1-2, 8.4.5.8-1",
+        "as in PDF/UA-1",
+    ),
+    (
+        "ua2-link-element-destination",
+        "8.2.5.20-2",
+        "one link leads to a page and one to an address; veraPDF compares places inside the document only",
+    ),
+    (
+        "ua2-link-element-other-targets",
+        "8.2.5.20-2",
+        "two addresses are two places as well",
+    ),
+    (
+        "ua2-rich-contents-broken",
+        "",
+        "the text is the same although the markup is damaged",
+    ),
+    (
+        "ua2-rich-contents-spaces",
+        "",
+        "white space around paragraphs does not change the text",
+    ),
 ];
 
 #[test]

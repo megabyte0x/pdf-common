@@ -53,11 +53,16 @@ enum CryptMethod {
 /// A ready-to-use decryptor holding the file key.
 pub(crate) struct SecurityHandler {
     key: Vec<u8>,
-    // AESV3 writers use one file key but a fresh IV for every object.
-    writer_cipher: Option<Box<aes::Aes>>,
+    // AESV3 uses the file key itself for every object, so its key schedule
+    // is expanded once, here, and not once per string and stream.
+    file_cipher: Option<Box<aes::Aes>>,
     strings: CryptMethod,
     streams: CryptMethod,
+    /// `/EFF`: the method for embedded file streams that name no crypt
+    /// filter of their own; `None` when they follow `/StmF`.
+    embedded_files: Option<CryptMethod>,
     named: Vec<(Vec<u8>, CryptMethod)>,
+    permissions_verified: Option<bool>,
     encrypt_metadata: bool,
     password: PasswordKind,
     revision: u8,
@@ -90,6 +95,7 @@ impl SecurityHandler {
             .and_then(Object::as_i64)
             .unwrap_or(40);
 
+        let mut embedded_files = None;
         let (strings, streams, named, key_length) = match version {
             1 => (CryptMethod::Rc4, CryptMethod::Rc4, Vec::new(), 5),
             2 => {
@@ -106,6 +112,9 @@ impl SecurityHandler {
                     find_method(&named, name)
                 };
                 let key_length = if version == 5 { 32 } else { 16 };
+                if encrypt.has(b"EFF") {
+                    embedded_files = Some(lookup(b"EFF")?);
+                }
                 (lookup(b"StrF")?, lookup(b"StmF")?, named, key_length)
             }
             _ => return Err(Error::Unsupported("encryption algorithm version")),
@@ -143,12 +152,27 @@ impl SecurityHandler {
         };
         // `/V` fixes the key length, and `/V 5` goes with revisions 5 and 6.
         assert_eq!(key.len(), key_length);
+        let file_cipher = if version == 5 {
+            aes::Aes::new(&key).ok().map(Box::new)
+        } else {
+            None
+        };
+        let permissions_verified = file_cipher.as_deref().map(|cipher| {
+            permissions_match(
+                cipher,
+                bytes_of(encrypt, b"Perms"),
+                params.permissions,
+                encrypt_metadata,
+            )
+        });
         Ok(Self {
             key,
-            writer_cipher: None,
+            file_cipher,
             strings,
             streams,
+            embedded_files,
             named,
+            permissions_verified,
             encrypt_metadata,
             password: password_kind,
             revision,
@@ -165,6 +189,12 @@ impl SecurityHandler {
             algorithm: self.algorithm,
             encrypt_metadata: self.encrypt_metadata,
         }
+    }
+
+    /// Whether `/Perms` agrees with `/P` and `/EncryptMetadata`; `None`
+    /// before revision 5, which has no such value.
+    pub(crate) const fn permissions_verified(&self) -> Option<bool> {
+        self.permissions_verified
     }
 
     /// Per-object key (Algorithm 1) for RC4 and AESV2; the file key itself
@@ -199,13 +229,26 @@ impl SecurityHandler {
                 if body.is_empty() {
                     return Ok(Vec::new());
                 }
+                // Bad padding or a damaged length: keep the whole blocks
+                // without removing padding rather than failing the load.
+                let whole = body.len() - body.len() % 16;
+                if let (CryptMethod::AesV3, Some(cipher)) = (method, &self.file_cipher) {
+                    if let Ok(plain) = cipher.cbc_decrypt_pkcs7(iv, body) {
+                        return Ok(plain);
+                    }
+                    if whole == 0 {
+                        return Ok(Vec::new());
+                    }
+                    let mut plain = vec![0; whole];
+                    cipher
+                        .cbc_decrypt_no_padding_into(iv, &body[..whole], &mut plain)
+                        .map_err(|_| Error::Decryption("AES"))?;
+                    return Ok(plain);
+                }
                 let key = self.object_key(id, method);
                 if let Ok(plain) = aes::cbc_decrypt_pkcs7(&key, iv, body) {
                     return Ok(plain);
                 }
-                // Bad padding or a damaged length: keep the whole blocks
-                // without removing padding rather than failing the load.
-                let whole = body.len() - body.len() % 16;
                 if whole == 0 {
                     return Ok(Vec::new());
                 }
@@ -234,7 +277,11 @@ impl SecurityHandler {
                 }
             }
             Object::Dictionary(dict) => {
-                for (_, value) in dict.iter_mut() {
+                let signature = is_signature_dictionary(dict);
+                for (key, value) in dict.iter_mut() {
+                    if signature && key == b"Contents" {
+                        continue;
+                    }
                     self.decrypt_object(id, value)?;
                 }
             }
@@ -272,8 +319,8 @@ impl SecurityHandler {
             CryptMethod::AesV2 | CryptMethod::AesV3 => {
                 let iv: [u8; 16] = rng.bytes();
                 // Keys are 16 or 32 bytes, which AES accepts.
-                let sealed = if let Some(cipher) = &self.writer_cipher {
-                    assert_eq!(method, CryptMethod::AesV3);
+                let sealed = if let (CryptMethod::AesV3, Some(cipher)) = (method, &self.file_cipher)
+                {
                     cipher.cbc_encrypt_pkcs7(&iv, data)
                 } else {
                     let key = self.object_key(id, method);
@@ -306,7 +353,11 @@ impl SecurityHandler {
                 }
             }
             Object::Dictionary(dict) => {
-                for (_, value) in dict.iter_mut() {
+                let signature = is_signature_dictionary(dict);
+                for (key, value) in dict.iter_mut() {
+                    if signature && key == b"Contents" {
+                        continue;
+                    }
                     self.encrypt_object(id, value, rng);
                 }
             }
@@ -335,6 +386,12 @@ impl SecurityHandler {
             _ => None,
         };
         if first_filter != Some(b"Crypt".as_slice()) {
+            // One lookup, and only in files that set `/EFF`.
+            if let Some(method) = self.embedded_files
+                && dict.has_type(b"EmbeddedFile")
+            {
+                return Ok(method);
+            }
             return Ok(self.streams);
         }
         let params = match dict.get(b"DecodeParms") {
@@ -348,6 +405,27 @@ impl SecurityHandler {
             .unwrap_or(b"Identity");
         find_method(&self.named, name)
     }
+}
+
+/// `true` for a signature dictionary, whose `/Contents` holds the signature
+/// itself and is the one string that is never encrypted
+/// (ISO 32000-2 §7.6.2). The test is the `/ByteRange` that every signature
+/// dictionary has; a signature field's value is always a dictionary of its
+/// own, so the test costs one lookup per dictionary.
+fn is_signature_dictionary(dict: &Dictionary<'_>) -> bool {
+    dict.has(b"ByteRange") && dict.has(b"Contents")
+}
+
+/// Algorithm 13: decrypts `/Perms` with the file key and compares it with
+/// the unencrypted `/P` and `/EncryptMetadata`.
+fn permissions_match(cipher: &aes::Aes, perms: &[u8], p: i64, encrypt_metadata: bool) -> bool {
+    let Some(block) = perms.first_chunk::<16>() else {
+        return false;
+    };
+    let mut block = *block;
+    cipher.decrypt_block(&mut block);
+    let flag = if encrypt_metadata { b'T' } else { b'F' };
+    block[9..12] == *b"adb" && block[..4] == (p as u32).to_le_bytes() && block[8] == flag
 }
 
 /// Reads the `/CF` dictionary of a version 4 or 5 encryption dictionary.

@@ -591,3 +591,94 @@ fn combined_encrypted_and_signed_repair() {
     );
     assert_eq!(open_bounded(&repaired.bytes).unwrap().page_ids().len(), 2);
 }
+
+// ----- AES-256 passwords are prepared (SASLprep) --------------------------------
+
+fn aes256(user: &str, owner: &str) -> EncryptionSettings {
+    EncryptionSettings {
+        algorithm: EncryptionAlgorithm::Aes256,
+        user_password: user.as_bytes().to_vec(),
+        owner_password: owner.as_bytes().to_vec(),
+        permissions: Permissions::ALL,
+        encrypt_metadata: true,
+        seed: Some(b"saslprep test".to_vec()),
+    }
+}
+
+#[test]
+fn aes256_password_opens_however_it_is_spelled() {
+    // The same password typed three ways: plain, in full-width letters (as
+    // an East Asian input method gives them), and with a soft hyphen that
+    // a copy and paste can carry along.
+    let spellings = [
+        "pass1",
+        "\u{FF50}\u{FF41}\u{FF53}\u{FF53}\u{FF11}",
+        "pa\u{AD}ss1",
+    ];
+    for saved_with in spellings {
+        let bytes = save_encrypted(&two_page_doc(), &aes256(saved_with, "owner")).unwrap();
+        for typed in spellings {
+            let doc = doc::open_with_password(&bytes, typed.as_bytes()).unwrap();
+            assert_eq!(
+                doc.page_ids().len(),
+                2,
+                "{saved_with:?} opened with {typed:?}"
+            );
+            let options = OpenOptions {
+                password: Some(typed.as_bytes()),
+                ..OpenOptions::default()
+            };
+            assert!(open_bounded_with(&bytes, &options).is_ok());
+        }
+        assert!(matches!(
+            doc::open_with_password(&bytes, b"pass2"),
+            Err(OpsError::Unsupported("wrong password"))
+        ));
+    }
+}
+
+#[test]
+fn aes256_file_from_a_writer_that_does_not_prepare_still_opens() {
+    // pdfc-core uses the bytes as given, like writers that skip the
+    // preparation step. The password as typed is tried second.
+    let typed = "\u{FF50}\u{FF41}\u{FF53}\u{FF53}\u{FF11}";
+    let bytes = two_page_doc()
+        .save_modern_encrypted(&aes256(typed, "owner"))
+        .unwrap();
+    assert!(doc::open_with_password(&bytes, typed.as_bytes()).is_ok());
+    // The plain spelling is a different byte string for this file.
+    assert!(doc::open_with_password(&bytes, b"pass1").is_err());
+}
+
+#[test]
+fn aes256_refuses_a_password_it_cannot_prepare() {
+    // A control character is prohibited output of the preparation.
+    let result = save_encrypted(&two_page_doc(), &aes256("bell\u{7}", "owner"));
+    assert!(matches!(result, Err(OpsError::Invalid(_))), "{result:?}");
+    // A character newer than the preparation's tables passes through.
+    let emoji = "key \u{1F511}";
+    let bytes = save_encrypted(&two_page_doc(), &aes256(emoji, "owner")).unwrap();
+    assert!(doc::open_with_password(&bytes, emoji.as_bytes()).is_ok());
+    // Bytes that are not UTF-8 are used as given.
+    let mut settings = aes256("x", "owner");
+    settings.user_password = vec![0xFF, 0xFE, 0x41];
+    let bytes = save_encrypted(&two_page_doc(), &settings).unwrap();
+    assert!(doc::open_with_password(&bytes, &[0xFF, 0xFE, 0x41]).is_ok());
+}
+
+#[test]
+fn older_algorithms_use_the_password_bytes_as_given() {
+    let full_width = "\u{FF41}\u{FF11}";
+    for algorithm in [EncryptionAlgorithm::Rc4_128, EncryptionAlgorithm::Aes128] {
+        let settings = EncryptionSettings {
+            algorithm,
+            ..aes256(full_width, "owner")
+        };
+        let bytes = save_encrypted(&two_page_doc(), &settings).unwrap();
+        assert!(doc::open_with_password(&bytes, full_width.as_bytes()).is_ok());
+        assert!(
+            doc::open_with_password(&bytes, b"a1").is_err(),
+            "{algorithm:?}"
+        );
+    }
+}

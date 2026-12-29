@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pdfc_core::{Dictionary, Object, ObjectId};
 use pdfc_ops::{structure, text::text_object};
 
+use super::forms::Forms;
 use super::{Builder, Error, Result, valid};
 
 /// Most tags in one document.
@@ -139,6 +140,12 @@ pub enum Role<'t> {
     Code,
     /// A link. Draw its text, then call [`Builder::link`].
     Link,
+    /// A form field. Call [`Builder::field`] for it, and draw its label into
+    /// another tag.
+    Form,
+    /// A comment, marked text or attached file. Draw the text it is about,
+    /// if any, then call [`Builder::annotate`].
+    Annotation,
     /// A footnote or endnote.
     Note,
     /// A picture, with a description for people who cannot see it.
@@ -188,7 +195,7 @@ pub enum LinkTarget<'t> {
 
 /// Structure type and what the builder checks about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Block(&'static str),
     Heading(u8),
     List,
@@ -201,6 +208,8 @@ enum Kind {
     Cell(&'static str),
     Caption,
     Link,
+    Form,
+    Annotation,
     Note,
     Figure(&'static str),
 }
@@ -224,6 +233,8 @@ impl Kind {
             Self::Row => "TR",
             Self::Caption => "Caption",
             Self::Link => "Link",
+            Self::Form => "Form",
+            Self::Annotation => "Annot",
             Self::Note => "Note",
         }
     }
@@ -232,7 +243,7 @@ impl Kind {
     const fn is_container(self) -> bool {
         matches!(
             self,
-            Self::List | Self::Item | Self::Table | Self::Group(_) | Self::Row
+            Self::List | Self::Item | Self::Table | Self::Group(_) | Self::Row | Self::Form
         )
     }
 
@@ -289,14 +300,16 @@ pub(super) struct Tags {
     selected: Selected,
     nodes: Vec<Node>,
     heading: u8,
+    /// Annotations and the tags that hold them.
     links: Vec<(ObjectId, u32)>,
     /// Link annotations and the tags they lead to.
     jumps: Vec<(ObjectId, u32)>,
     /// Pairs of tags whose `/Ref` entries name each other.
     references: Vec<(u32, u32)>,
+    pub(super) forms: Forms,
 }
 
-fn check_text(text: &str, what: &str) -> Result<()> {
+pub(super) fn check_text(text: &str, what: &str) -> Result<()> {
     if text.len() > TAG_TEXT_BYTES_MAX {
         return Err(Error::Limit("tag text"));
     }
@@ -372,7 +385,7 @@ impl Builder {
         };
         self.xmp(&structure::accessibility_xmp(Some(title), Some(identifier)))?;
         if part == UaPart::Ua2 {
-            self.pdf.version = "2.0".to_string();
+            self.pdf.set_version("2.0")?;
         }
         let catalog = self.pdf.trailer.get(b"Root")?.as_reference()?;
         let catalog = self.pdf.get_dictionary_mut(catalog)?;
@@ -401,11 +414,12 @@ impl Builder {
             links: Vec::new(),
             jumps: Vec::new(),
             references: Vec::new(),
+            forms: Forms::default(),
         }));
         Ok(Tag { owner, index: 0 })
     }
 
-    fn tags(&mut self) -> Result<&mut Tags> {
+    pub(super) fn tags(&mut self) -> Result<&mut Tags> {
         self.tags
             .as_deref_mut()
             .ok_or_else(|| Error::Invalid("tagging is off".into()))
@@ -581,7 +595,7 @@ impl Builder {
         target: LinkTarget<'_>,
         description: &str,
     ) -> Result<()> {
-        let page = self.page(i)?;
+        self.page(i)?;
         valid(&[x, y, width, height])?;
         if width <= 0. || height <= 0. {
             return Err(Error::Invalid("link area".into()));
@@ -606,7 +620,6 @@ impl Builder {
             ),
             ("Border", Object::Array(vec![0.into(), 0.into(), 0.into()])),
             ("F", Object::Integer(4)),
-            ("P", page.into()),
             ("Contents", text_object(description)),
         ]);
         let mut jump = None;
@@ -629,6 +642,46 @@ impl Builder {
             LinkTarget::Tag(to) => jump = Some(tags.node(to)?),
         }
         self.charge(2048 + 2 * description.len())?;
+        let id = self.attach(i, tag, annotation)?;
+        self.tags()?.jumps.extend(jump.map(|to| (id, to)));
+        Ok(())
+    }
+
+    /// Checks that `tag` is of `kind`. A form tag must be empty.
+    pub(super) fn annotated(&mut self, tag: Tag, kind: Kind) -> Result<()> {
+        let tags = self.tags()?;
+        let node = &tags.nodes[tags.node(tag)? as usize];
+        if node.kind != kind {
+            return Err(Error::Invalid(format!("this needs a {} tag", kind.name())));
+        }
+        if kind == Kind::Form && !node.kids.is_empty() {
+            return Err(Error::Invalid("a form tag holds one field".into()));
+        }
+        Ok(())
+    }
+
+    /// Sets an entry of a tag's element.
+    pub(super) fn set_entry(
+        &mut self,
+        tag: Tag,
+        key: &'static str,
+        value: Object<'static>,
+    ) -> Result<()> {
+        let tags = self.tags()?;
+        let index = tags.node(tag)?;
+        tags.nodes[index as usize].entries.push((key, value));
+        Ok(())
+    }
+
+    /// Puts an annotation on page `i` and into `tag`.
+    pub(super) fn attach(
+        &mut self,
+        i: usize,
+        tag: Tag,
+        mut annotation: Dictionary<'static>,
+    ) -> Result<ObjectId> {
+        let page = self.page(i)?;
+        annotation.set("P", page);
         let id = self.pdf.add_object(annotation);
         let dict = self.pdf.get_dictionary_mut(page)?;
         if let Ok(annotations) = dict.get_mut(b"Annots") {
@@ -638,13 +691,13 @@ impl Builder {
             dict.set("Tabs", Object::name("S"));
         }
         let tags = self.tags()?;
+        let index = tags.node(tag)?;
         let page = i as u32;
         tags.nodes[index as usize]
             .kids
             .push(Kid::Object { page, id });
         tags.links.push((id, index));
-        tags.jumps.extend(jump.map(|to| (id, to)));
-        Ok(())
+        Ok(id)
     }
 
     /// Refuses content whose tags the builder cannot know.
@@ -710,6 +763,7 @@ impl Builder {
             }
             self.pdf.objects.insert(ids[index], element.into());
         }
+        self.finish_forms(&tags.forms)?;
         let parents = self.write_parents(&tags, &ids)?;
         let mut tree = Dictionary::from_iter([
             ("Type", Object::name("StructTreeRoot")),
@@ -1067,6 +1121,8 @@ fn describe(role: Role<'_>, part: UaPart) -> Result<Described> {
         }
         Role::Caption => Kind::Caption,
         Role::Link => Kind::Link,
+        Role::Form => Kind::Form,
+        Role::Annotation => Kind::Annotation,
         Role::Note => {
             if part == UaPart::Ua2 {
                 entries.push(attributes(

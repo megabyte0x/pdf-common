@@ -3,3 +3,14 @@ sha256_block_armv8 from OpenSSL (https://www.openssl.org):
 
 Copyright The OpenSSL Project Authors. All Rights Reserved.
 Licensed under the Apache License 2.0. See LICENSE.
+
+tests/data/*.tsv (in the repository only, not in the published crate) are
+test vectors converted by tools/gen_vectors.py from Project Wycheproof
+(https://github.com/C2SP/wycheproof):
+
+Copyright Google LLC and the Wycheproof contributors.
+Licensed under the Apache License 2.0. See LICENSE.
+
+src/ec/curves.rs holds the published domain parameters of the NIST curves
+(FIPS 186-5, SP 800-186) and the Brainpool curves (RFC 5639), which are
+numbers and carry no licence terms.

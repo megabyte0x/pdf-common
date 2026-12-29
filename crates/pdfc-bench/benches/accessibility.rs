@@ -125,6 +125,21 @@ fn create(h: &mut Harness, font: &[u8]) {
     }
 }
 
+/// The same report as PDF/UA-2, which is a PDF 2.0 file: namespaces,
+/// structure destinations and XMP in place of the Info dictionary.
+fn create_ua2(h: &mut Harness, font: &[u8]) {
+    let pages = 20;
+    let mut group = h.group(format!("ua2-create/report-{pages}p"));
+    group
+        .sample_size(20)
+        .ours("pdfc-build", || {
+            pdfc_report(black_box(font), pages, Some(UaPart::Ua2))
+        })
+        // No other writer in this bench creates PDF/UA-2, so the context is
+        // krilla's PDF/UA-1 file with the same drawing and tags.
+        .context("krilla-ua1", || krilla_report(black_box(font), pages));
+}
+
 fn merge(h: &mut Harness, report: &[u8], pages: usize) {
     for copies in [2, 20] {
         let inputs = vec![report; copies];
@@ -220,6 +235,7 @@ fn main() {
     };
     let mut h = Harness::from_args();
     create(&mut h, &font);
+    create_ua2(&mut h, &font);
     let report = pdfc_report(&font, 20, Some(UaPart::Ua1));
     let large = pdfc_report(&font, 200, Some(UaPart::Ua1));
     merge(&mut h, &report, 20);

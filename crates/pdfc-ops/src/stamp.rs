@@ -241,7 +241,7 @@ impl Shared {
         opacity: f64,
         underneath: bool,
     ) -> Self {
-        let font = font.map(|font| document.add_object(font.font_dictionary()));
+        let font = font.map(|font| font.add_to(document));
         let state = (opacity < 1.0).then(|| {
             let mut gs = Dictionary::with_capacity(3);
             gs.set("Type", Object::name("ExtGState"));

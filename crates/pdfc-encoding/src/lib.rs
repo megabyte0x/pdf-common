@@ -101,6 +101,7 @@ mod driver;
 mod encoder;
 mod encoding;
 pub mod pdf;
+mod saslprep;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod simd;
 mod single_byte;
@@ -121,6 +122,7 @@ pub use encoding::{
     WINDOWS_1253, WINDOWS_1254, WINDOWS_1255, WINDOWS_1256, WINDOWS_1257, WINDOWS_1258,
     X_MAC_CYRILLIC, X_USER_DEFINED,
 };
+pub use saslprep::{SASLPREP_INPUT_BYTES_MAX, SaslprepError, saslprep_query, saslprep_stored};
 pub use utf8::utf8_valid_up_to;
 pub use utf16::{encode_utf16be, encode_utf16le};
 

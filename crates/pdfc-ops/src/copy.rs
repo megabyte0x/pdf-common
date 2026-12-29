@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use pdfc_core::{Dictionary, Document, Object, ObjectId};
 
-use crate::merge::{MergeError, NamedDestinations};
+use crate::level::{LevelEdits, LevelOutput, NamedUses, SourceLevel, collect_named_uses};
+use crate::merge::{MergeError, MergeNoteKind, NamedDestinations};
 use crate::structure::{SourceEdits, SourceStructure, StructureOutput};
 
 const CATALOG_ID: ObjectId = (1, 0);
@@ -30,6 +31,16 @@ pub(crate) struct OutputBuilder<'a> {
     page_ids: Vec<ObjectId>,
     /// Combined tags, when the inputs are tagged.
     structure: Option<StructureOutput<'a>>,
+    /// Combined bookmarks, forms and other document-level data of a merge.
+    level: Option<LevelOutput<'a>>,
+}
+
+/// What a finished output consists of.
+pub(crate) struct Finished {
+    /// The serialised document.
+    pub(crate) bytes: Vec<u8>,
+    /// What changed on the way, by input.
+    pub(crate) notes: Vec<(usize, MergeNoteKind)>,
 }
 
 impl<'a> OutputBuilder<'a> {
@@ -39,7 +50,31 @@ impl<'a> OutputBuilder<'a> {
             next_object_number: 3,
             page_ids: Vec::new(),
             structure: None,
+            level: None,
         }
+    }
+
+    /// A builder for a merge of whole documents that carries their
+    /// document-level data. `languages` are the catalog languages of the
+    /// tagged inputs (empty when none is tagged), `untagged` says whether
+    /// other inputs have no tags, and `common_base` is the base address
+    /// that all inputs share.
+    pub(crate) fn documents(
+        languages: &[Option<Vec<u8>>],
+        untagged: bool,
+        common_base: Option<Vec<u8>>,
+    ) -> Result<Self, MergeError> {
+        let mut builder = if languages.is_empty() {
+            Self::new()
+        } else {
+            Self::tagged(languages)?
+        };
+        if untagged && let Some(structure) = &mut builder.structure {
+            structure.set_partial();
+        }
+        let outline = builder.alloc_id()?;
+        builder.level = Some(LevelOutput::new(outline, common_base));
+        Ok(builder)
     }
 
     /// A builder that combines the tags of `languages.len()` tagged inputs,
@@ -72,10 +107,11 @@ impl<'a> OutputBuilder<'a> {
         document: &Document<'a>,
         all_pages: &[ObjectId],
         selected: &[ObjectId],
+        named: NamedDestinations,
     ) -> Result<(), MergeError> {
         assert_ne!(selected, []);
         debug_assert!(self.structure.is_none());
-        let plan = self.plan(document, all_pages, selected, None)?;
+        let plan = self.plan(document, all_pages, selected, None, named, None)?;
         let copied = plan.id_map.iter().map(|(&o, &n)| (o, n));
         let copied: Vec<(ObjectId, ObjectId)> =
             copied.chain(plan.repeats.iter().copied()).collect();
@@ -94,10 +130,11 @@ impl<'a> OutputBuilder<'a> {
         mut document: Document<'a>,
         all_pages: &[ObjectId],
         selected: &[ObjectId],
+        named: NamedDestinations,
     ) -> Result<(), MergeError> {
         assert_ne!(selected, []);
         debug_assert!(self.structure.is_none());
-        let plan = self.plan(&document, all_pages, selected, None)?;
+        let plan = self.plan(&document, all_pages, selected, None, named, None)?;
         // Repeated pages are clones of an object that is moved below.
         for &(old_id, new_id) in &plan.repeats {
             if let Some(original) = document.objects.get(&old_id) {
@@ -122,7 +159,8 @@ impl<'a> OutputBuilder<'a> {
         mut source: SourceStructure<'a>,
     ) -> Result<(), MergeError> {
         assert_ne!(selected, []);
-        let plan = self.plan(document, all_pages, selected, Some(&source))?;
+        let named = NamedDestinations::Carried;
+        let plan = self.plan(document, all_pages, selected, Some(&source), named, None)?;
         if !plan.repeats.is_empty() {
             return Err(MergeError::Unsupported(
                 "repeating a page of a tagged PDF is not supported by the Rust PDF merger",
@@ -144,26 +182,94 @@ impl<'a> OutputBuilder<'a> {
         Ok(())
     }
 
-    /// Like [`OutputBuilder::append_tagged`] for a whole document, moving
-    /// its objects.
-    pub(crate) fn append_tagged_owned(
+    /// Copies a whole document of a merge, moving its objects: `selected`
+    /// pages in that order (a page may repeat in an untagged document),
+    /// the tags in `structure` when it is tagged, and the document-level
+    /// data in `level`. `all_pages` lists each page once.
+    pub(crate) fn append_document(
         &mut self,
         mut document: Document<'a>,
-        pages: &[ObjectId],
-        source: SourceStructure<'a>,
+        all_pages: &[ObjectId],
+        selected: &[ObjectId],
+        structure: Option<SourceStructure<'a>>,
+        level: SourceLevel<'a>,
     ) -> Result<(), MergeError> {
-        assert_ne!(pages, []);
-        let plan = self.plan(&document, pages, pages, Some(&source))?;
-        let mut edits = self.begin_tagged(&document, &source, &plan);
+        assert_ne!(selected, []);
+        assert!(self.level.is_some());
+        let mut uses = NamedUses::default();
+        let named = NamedDestinations::Ignored;
+        let extras = Some((&level, &mut uses));
+        let plan = self.plan(
+            &document,
+            all_pages,
+            selected,
+            structure.as_ref(),
+            named,
+            extras,
+        )?;
+        if structure.is_some() && !plan.repeats.is_empty() {
+            return Err(MergeError::Unsupported(
+                "repeating a page of a tagged PDF is not supported by the Rust PDF merger",
+            ));
+        }
+        let mut tags = structure
+            .as_ref()
+            .map(|source| self.begin_tagged(&document, source, &plan));
+        let new_id = |id: ObjectId| plan.id_map.get(&id).copied();
+        let edits = self.level().begin_source(&level, uses, new_id);
+        // Repeated pages are clones of an object that is moved below.
+        for &(old_id, new_id) in &plan.repeats {
+            if let Some(original) = document.objects.get(&old_id) {
+                self.push_edited(
+                    &plan,
+                    tags.as_mut(),
+                    &edits,
+                    (old_id, new_id),
+                    original.clone(),
+                );
+            }
+        }
         for (&old_id, &new_id) in &plan.id_map {
             if !plan.shared.contains(&old_id)
                 && let Some(original) = document.objects.remove(&old_id)
             {
-                self.push_tagged(&plan, &mut edits, (old_id, new_id), original);
+                self.push_edited(&plan, tags.as_mut(), &edits, (old_id, new_id), original);
             }
         }
-        self.finish_tagged(source, &edits, &plan);
+        if let (Some(source), Some(tags)) = (structure, &tags) {
+            self.finish_tagged(source, tags, &plan);
+        }
+        self.level()
+            .finish_source(level, &edits, selected.len(), |value| {
+                remap_object_references(value, &plan.id_map);
+            });
         Ok(())
+    }
+
+    fn level(&mut self) -> &mut LevelOutput<'a> {
+        #[allow(clippy::expect_used)] // Callers use the documents constructor.
+        self.level.as_mut().expect("a document-level output")
+    }
+
+    /// Remaps one copied object, applies the edits of its input and adds
+    /// it to the output.
+    fn push_edited(
+        &mut self,
+        plan: &CopyPlan,
+        tags: Option<&mut SourceEdits>,
+        edits: &LevelEdits,
+        (old_id, new_id): (ObjectId, ObjectId),
+        object: Object<'a>,
+    ) {
+        self.push_copy(plan, old_id, new_id, object);
+        let mut last = self.objects.pop();
+        if let Some((_, copy)) = &mut last {
+            if let Some(tags) = tags {
+                StructureOutput::edit(tags, old_id, copy);
+            }
+            edits.apply(old_id, copy);
+        }
+        self.objects.extend(last);
     }
 
     fn structure(&mut self) -> &mut StructureOutput<'a> {
@@ -230,6 +336,8 @@ impl<'a> OutputBuilder<'a> {
         all_pages: &[ObjectId],
         selected: &[ObjectId],
         structure: Option<&SourceStructure<'a>>,
+        named: NamedDestinations,
+        mut level: Option<(&SourceLevel<'a>, &mut NamedUses)>,
     ) -> Result<CopyPlan, MergeError> {
         let selected_set: HashSet<ObjectId> = selected.iter().copied().collect();
         let mut excluded = collect_excluded_ids(document, all_pages);
@@ -250,11 +358,7 @@ impl<'a> OutputBuilder<'a> {
             }
         }
 
-        let named = if structure.is_some() {
-            NamedDestinations::Carried
-        } else {
-            NamedDestinations::Refused
-        };
+        let checked = named != NamedDestinations::Ignored;
         let mut shared = HashSet::new();
         let mut referenced = Vec::new();
         let mut pending = Vec::new();
@@ -269,7 +373,18 @@ impl<'a> OutputBuilder<'a> {
             }
             referenced.extend(source.extra_roots());
             for value in source.extra_values() {
-                crate::merge::validate_supported_object(document, value, named, &mut pending)?;
+                if checked {
+                    crate::merge::validate_supported_object(document, value, named, &mut pending)?;
+                }
+                collect_object_references(value, false, &mut pending, &mut referenced);
+            }
+            self.enqueue(document, &referenced, &excluded, &mut id_map, &mut queue)?;
+        }
+        if let Some((source, _)) = &level {
+            excluded.extend(source.excluded());
+            referenced.clear();
+            referenced.extend(source.roots());
+            for value in source.values() {
                 collect_object_references(value, false, &mut pending, &mut referenced);
             }
             self.enqueue(document, &referenced, &excluded, &mut id_map, &mut queue)?;
@@ -281,7 +396,12 @@ impl<'a> OutputBuilder<'a> {
             let Some(object) = changed.or_else(|| document.objects.get(&old_id)) else {
                 continue;
             };
-            crate::merge::validate_supported_object(document, object, named, &mut pending)?;
+            if checked {
+                crate::merge::validate_supported_object(document, object, named, &mut pending)?;
+            }
+            if let Some((_, uses)) = &mut level {
+                collect_named_uses(document, object, uses, &mut pending);
+            }
             referenced.clear();
             let skip_parent = selected_set.contains(&old_id);
             collect_object_references(object, skip_parent, &mut pending, &mut referenced);
@@ -322,6 +442,11 @@ impl<'a> OutputBuilder<'a> {
 
     /// Adds the page tree and catalog and serialises the document compactly.
     pub(crate) fn finish(self, version: String) -> Vec<u8> {
+        self.finish_with_notes(version).bytes
+    }
+
+    /// As [`OutputBuilder::finish`], with what changed on the way.
+    pub(crate) fn finish_with_notes(self, version: String) -> Finished {
         let mut merged = Document::with_version(version);
         merged.objects.extend(self.objects);
         merged.max_id = self.next_object_number.saturating_sub(1);
@@ -345,11 +470,18 @@ impl<'a> OutputBuilder<'a> {
         if let Some(structure) = self.structure {
             structure.write(&mut merged, &mut catalog);
         }
+        let notes = match self.level {
+            Some(level) => level.write(&mut merged, &mut catalog),
+            None => Vec::new(),
+        };
         merged
             .objects
             .insert(CATALOG_ID, Object::Dictionary(catalog));
         merged.trailer.set("Root", Object::Reference(CATALOG_ID));
-        merged.save_modern()
+        Finished {
+            bytes: merged.save_modern(),
+            notes,
+        }
     }
 }
 

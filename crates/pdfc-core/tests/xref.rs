@@ -1425,3 +1425,25 @@ fn uncompressed_xref_stream() {
     assert_eq!(doc.reference_table.kind, XrefType::Stream);
     assert_one_page(&doc);
 }
+
+/// Some writers leave a stale object between the end of a member and the
+/// start of the next one. Readers take the object that starts at the
+/// offset and ignore the rest of the gap.
+#[test]
+fn bytes_after_a_compressed_object_are_ignored() {
+    let bytes = two_members(b"5 0 6 9 ", b"(a) (old)(b)");
+    let doc = Document::load(&bytes).unwrap();
+    assert_eq!(doc.get_object((5, 0)).unwrap().as_str().unwrap(), b"a");
+    assert_eq!(doc.get_object((6, 0)).unwrap().as_str().unwrap(), b"b");
+    assert!(doc.xref_recovery.is_none());
+    let bytes = two_members(b"5 0 6 14 ", b"<</K 1>>\n<</S>(b) trailing");
+    let doc = Document::load(&bytes).unwrap();
+    let first = doc.get_object((5, 0)).unwrap().as_dict().unwrap();
+    assert_eq!(first.get(b"K").unwrap().as_i64().unwrap(), 1);
+    assert_eq!(doc.get_object((6, 0)).unwrap().as_str().unwrap(), b"b");
+    // A member that does not start with an object is still left out.
+    let bytes = two_members(b"5 0 6 4 ", b">> x(b)");
+    let doc = Document::load(&bytes).unwrap();
+    assert!(!doc.objects.contains_key(&(5, 0)));
+    assert_eq!(doc.get_object((6, 0)).unwrap().as_str().unwrap(), b"b");
+}

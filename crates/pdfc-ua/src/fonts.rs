@@ -12,6 +12,7 @@ use crate::cmap::{CMap, Code, Collection, Predefined, predefined};
 use crate::content::{Codes, FontUse, Splitting};
 use crate::report::Place;
 use crate::rules::Rule;
+use crate::type1::Type1;
 
 /// Largest font program, in decoded bytes.
 pub const FONT_BYTES_MAX: usize = 32 << 20;
@@ -28,8 +29,7 @@ const SYMBOLIC: i64 = 1 << 2;
 enum Program {
     Sfnt(Box<Font<'static>>),
     Cff(Box<CffProgram>),
-    /// A Type 1 program, which this crate does not read.
-    Type1,
+    Type1(Box<Type1>),
 }
 
 /// The `cmap` subtables of a TrueType program.
@@ -137,13 +137,13 @@ impl CidWidths {
 }
 
 /// Encoding of a simple font.
-struct SimpleEncoding<'a> {
+pub(crate) struct SimpleEncoding<'a> {
     base: Option<BuiltinEncoding>,
     differences: BTreeMap<u8, &'a [u8]>,
 }
 
 impl SimpleEncoding<'_> {
-    fn name(&self, code: u8) -> Option<&str> {
+    pub(crate) fn name(&self, code: u8) -> Option<&str> {
         match self.differences.get(&code) {
             Some(name) => std::str::from_utf8(name).ok(),
             None => self.base?.glyph_name(code),
@@ -268,7 +268,7 @@ impl<'a> Checker<'a> {
                 .skip("a composite font without a CID font", place);
         };
         let collection = Collection::read(document, descendant);
-        self.check_encoding(font, collection.as_ref(), place);
+        let fits = self.check_encoding(font, collection.as_ref(), place);
         let true_type = descendant
             .get_deref(b"Subtype", document)
             .and_then(Object::as_name)
@@ -316,14 +316,28 @@ impl<'a> Checker<'a> {
         if matches!(font.splitting, Splitting::Unknown) {
             return self
                 .report
-                .skip("the characters of a font with a predefined CMap", place);
+                .skip("the characters of a font whose CMap is not at hand", place);
+        }
+        if !fits && matches!(font.splitting, Splitting::Predefined(_)) {
+            // The CIDs of one collection say nothing in a font for another.
+            return;
         }
         let widths = self.cid_widths(descendant);
         let cid_of = |code: Code| match &font.splitting {
             Splitting::Mapped(map) => map.cid(code).unwrap_or(0),
+            Splitting::Predefined(map) => map.cid(code).map_or(0, u32::from),
             _ => code.1,
         };
         let look = |code: Code| {
+            if let Splitting::Predefined(map) = &font.splitting
+                && map.cid(code).is_none()
+            {
+                return Shown {
+                    present: Some(false),
+                    notdef: true,
+                    widths: None,
+                };
+            }
             let cid = cid_of(code);
             let mut shown = Shown {
                 notdef: cid == 0,
@@ -355,7 +369,7 @@ impl<'a> Checker<'a> {
                         program.pdf_width(glyph.unwrap_or(GlyphId(0))).ok(),
                     )
                 }
-                Program::Type1 => return shown,
+                Program::Type1(_) => return shown,
             };
             shown.present = Some(present);
             // Without a glyph of its own, a code shows the first one.
@@ -377,14 +391,16 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Checks the `/Encoding` of a composite font.
+    /// Checks the `/Encoding` of a composite font. `false` when it is made
+    /// for another character collection.
     fn check_encoding(
         &mut self,
         font: &FontUse<'a>,
         collection: Option<&Collection>,
         place: Place,
-    ) {
+    ) -> bool {
         let document = self.document;
+        let mut fits = true;
         match font.dict.get_deref(b"Encoding", document) {
             Ok(Object::Name(name)) => match predefined(name) {
                 None => self.report.add(Rule::CMapNotEmbedded, place),
@@ -393,7 +409,7 @@ impl<'a> Checker<'a> {
                     if !collection.is_some_and(|collection| {
                         collection.registry == b"Adobe" && collection.ordering == ordering
                     }) {
-                        self.report.add(Rule::CollectionMismatch, place);
+                        fits = false;
                     }
                 }
             },
@@ -408,7 +424,7 @@ impl<'a> Checker<'a> {
                     _ => false,
                 };
                 if !matches {
-                    self.report.add(Rule::CollectionMismatch, place);
+                    fits = false;
                 }
                 let map = match &font.splitting {
                     Splitting::Mapped(map) => Some(map),
@@ -423,7 +439,10 @@ impl<'a> Checker<'a> {
                             read = map;
                             &read
                         }
-                        Err(reason) => return self.report.skip(reason, place),
+                        Err(reason) => {
+                            self.report.skip(reason, place);
+                            return fits;
+                        }
                     }
                 };
                 let declared = stream
@@ -449,6 +468,10 @@ impl<'a> Checker<'a> {
             }
             _ => self.report.add(Rule::CMapNotEmbedded, place),
         }
+        if !fits {
+            self.report.add(Rule::CollectionMismatch, place);
+        }
+        fits
     }
 
     fn cid_widths(&self, font: &Dictionary<'_>) -> CidWidths {
@@ -555,10 +578,6 @@ impl<'a> Checker<'a> {
                 None => self.report.skip("the CharSet of a Type 1 font", place),
             }
         }
-        if matches!(program, Ok(Some(Program::Type1))) {
-            self.report
-                .skip("the glyphs and widths of a Type 1 font program", place);
-        }
         let first = font
             .dict
             .get_deref(b"FirstChar", document)
@@ -619,11 +638,20 @@ impl<'a> Checker<'a> {
             let Ok(Some(program)) = &program else {
                 return shown;
             };
+            if let Program::Type1(program) = program {
+                let name = encoding.name(byte).or_else(|| program.encoded(byte));
+                let name = name.filter(|name| *name != ".notdef" && program.has(name));
+                shown.present = Some(name.is_some());
+                shown.widths = name
+                    .and_then(|name| program.width(name))
+                    .map(|own| (width_of(byte), own));
+                return shown;
+            }
             let glyph = glyphs[usize::from(byte)];
             let width = match program {
                 Program::Sfnt(program) => Some(program.pdf_width(glyph.unwrap_or(GlyphId(0)))),
                 Program::Cff(program) => program.pdf_width(glyph.unwrap_or(GlyphId(0))).ok(),
-                Program::Type1 => return shown,
+                Program::Type1(_) => None,
             };
             shown.present = Some(glyph.is_some_and(|glyph| glyph.0 != 0));
             shown.widths = width.map(|width| (width_of(byte), width));
@@ -633,6 +661,7 @@ impl<'a> Checker<'a> {
         let name_of = |code: u8| {
             encoding.name(code).or_else(|| match &program {
                 Ok(Some(Program::Cff(program))) => program.glyph_name(glyphs[usize::from(code)]?),
+                Ok(Some(Program::Type1(program))) => program.encoded(code),
                 _ => None,
             })
         };
@@ -654,7 +683,10 @@ impl<'a> Checker<'a> {
     }
 
     /// The encoding of a simple font, and the name of its base encoding.
-    fn simple_encoding(&self, font: &'a Dictionary<'a>) -> (SimpleEncoding<'a>, Option<&'a [u8]>) {
+    pub(crate) fn simple_encoding(
+        &self,
+        font: &'a Dictionary<'a>,
+    ) -> (SimpleEncoding<'a>, Option<&'a [u8]>) {
         let document = self.document;
         let mut encoding = SimpleEncoding {
             base: None,
@@ -748,7 +780,7 @@ fn read_program(stream: &Stream<'_>) -> Option<Program> {
         ..Limits::default()
     };
     if bytes.starts_with(b"%!") || bytes.first() == Some(&0x80) {
-        return Some(Program::Type1);
+        return Type1::read(&bytes).map(|program| Program::Type1(Box::new(program)));
     }
     if bytes.first() == Some(&1) && bytes.get(1) == Some(&0) && bytes.get(2) != Some(&0) {
         return CffProgram::parse(bytes, limits)
@@ -886,7 +918,7 @@ fn cid_set_matches(
                         .is_none_or(|glyph| glyph >= font.num_glyphs()),
                     None => cid >= font.num_glyphs(),
                 },
-                Program::Type1 => false,
+                Program::Type1(_) => false,
             })
     });
     if extra {
@@ -912,19 +944,13 @@ fn cid_set_matches(
                 .all(|(cid, &glyph)| glyph == [0, 0] || has(cid as u32)),
             None => (1..u32::from(font.num_glyphs())).all(has),
         }),
-        Program::Type1 => None,
+        Program::Type1(_) => None,
     }
 }
 
 /// Whether `/CharSet` names the glyphs the program has and no others; `None`
 /// when that cannot be told.
 fn char_set_matches(listed: &[u8], program: &Program) -> Option<bool> {
-    let Program::Cff(program) = program else {
-        return None;
-    };
-    if program.is_cid_keyed() {
-        return None;
-    }
     let names: HashSet<&[u8]> = listed
         .split(|&byte| byte == b'/')
         .map(<[u8]>::trim_ascii)
@@ -934,6 +960,18 @@ fn char_set_matches(listed: &[u8], program: &Program) -> Option<bool> {
     if names.len() > CHAR_SET_MAX {
         return None;
     }
+    let program = match program {
+        Program::Cff(program) if !program.is_cid_keyed() => program,
+        Program::Type1(program) => {
+            let mut count = 0;
+            let listed = program.names().all(|name| {
+                count += 1;
+                names.contains(name)
+            });
+            return Some(listed && count == names.len());
+        }
+        _ => return None,
+    };
     let known = names
         .iter()
         .filter(|name| {

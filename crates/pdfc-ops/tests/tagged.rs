@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
 use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
+use pdfc_ops::merge::{MergeNote, MergeNoteKind, MergeOptions, merge_pdfs_with};
 use pdfc_ops::nametree::{read_name_tree, read_number_tree};
 use pdfc_ops::structure::{PDF2_NAMESPACE, STRUCTURE_DEPTH_MAX, accessibility_xmp};
 use pdfc_ops::{MergeError, extract_pages, merge_pdfs};
@@ -642,8 +643,10 @@ fn identifiers_and_versions_follow_the_inputs() {
     assert!(merged.starts_with(b"%PDF-2.0"));
 }
 
+/// Tagged and untagged inputs together keep the tags, but the result makes
+/// no claim for the whole document.
 #[test]
-fn tagged_and_untagged_inputs_do_not_mix() {
+fn tagged_and_untagged_inputs_keep_the_tags_without_the_claim() {
     let mut plain = tagged(&PLAIN);
     let root = plain.trailer.get(b"Root").unwrap().as_reference().unwrap();
     let catalog = plain.get_dictionary_mut(root).unwrap();
@@ -665,12 +668,38 @@ fn tagged_and_untagged_inputs_do_not_mix() {
     let untagged = unlinked.save();
     assert!(merge_pdfs(&[&untagged]).is_ok());
     let good = bytes(&PLAIN);
-    for inputs in [[&good, &untagged], [&untagged, &good]] {
+    let alone = audit(&Document::load(&merge_pdfs(&[&good]).unwrap()).unwrap());
+    let pages = PLAIN.pages;
+    for (order, inputs) in [[&good, &untagged], [&untagged, &good]]
+        .into_iter()
+        .enumerate()
+    {
         let inputs = inputs.map(Vec::as_slice);
-        assert!(matches!(
-            merge_pdfs(&inputs),
-            Err(MergeError::Unsupported(_))
-        ));
+        let merged = merge_pdfs_with(&inputs, &MergeOptions::default()).unwrap();
+        let note = MergeNote {
+            input: 1 - order,
+            kind: MergeNoteKind::Untagged,
+        };
+        assert_eq!(merged.notes, [note]);
+        let document = Document::load(&merged.bytes).unwrap();
+        assert_eq!(document.page_ids().len(), pages * 2);
+        let catalog = document.catalog().unwrap();
+        let marked = catalog.get(b"MarkInfo").unwrap().as_dict().unwrap();
+        assert_eq!(marked.get(b"Marked").unwrap(), &Object::Boolean(false));
+        assert!(!catalog.has(b"Lang"));
+        assert!(!xmp(&document).contains("<pdfuaid:part>"));
+        // The tags of the tagged input are all there, on its own pages, and
+        // its language moved from the catalog to its top element.
+        let moved = |line: &str| match line.rsplit_once(' ') {
+            Some((head, number)) if order == 1 && number.parse::<usize>().is_ok() => {
+                format!("{head} {}", number.parse::<usize>().unwrap() + pages)
+            }
+            _ => line.to_string(),
+        };
+        let expected: Vec<String> = alone.lines().map(moved).collect();
+        let expected = expected.join("\n");
+        let expected = expected.trim().replacen("Document", "Document lang en", 1);
+        assert_eq!(audit(&document).trim(), expected);
     }
 }
 

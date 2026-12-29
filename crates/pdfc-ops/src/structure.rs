@@ -300,8 +300,13 @@ impl<'a> SourceStructure<'a> {
                 .namespaces
                 .extend(items.iter().filter_map(|item| item.as_reference().ok()));
         }
-        source.read_outline(document, catalog, selection)?;
-        source.read_destinations(document, catalog, selection);
+        // Whole documents are merged, and their bookmarks and named
+        // destinations are carried by `crate::level` for tagged and untagged
+        // inputs alike. Only a page selection prunes them here.
+        if matches!(selection, Selection::Some(_)) {
+            source.read_outline(document, catalog, selection)?;
+            source.read_destinations(document, catalog, selection);
+        }
         Ok(source)
     }
 
@@ -525,9 +530,23 @@ fn walk_elements(
     // passes as objects.
     while let Some((id, parent)) = stack.pop() {
         if !visited.insert(id) {
-            return Err(MergeError::Invalid(
-                "a structure element has two parents".to_string(),
-            ));
+            // An element that contains itself is a loop. One that is merely
+            // listed again (twice under one parent, or under a second one)
+            // is copied where it was first found when the whole document
+            // is kept; the listings themselves are copied as they are.
+            let mut ancestor = parent;
+            let mut is_loop = false;
+            // The chain of parents is at most `STRUCTURE_DEPTH_MAX` long.
+            while let Some(index) = ancestor {
+                is_loop |= nodes[index].id == id;
+                ancestor = nodes[index].parent;
+            }
+            if is_loop || !matches!(selection, Selection::All) {
+                return Err(MergeError::Invalid(
+                    "a structure element has two parents".to_string(),
+                ));
+            }
+            continue;
         }
         let depth = parent.map_or(1, |index| nodes[index].depth + 1);
         if nodes.len() >= STRUCTURE_ELEMENTS_MAX || depth > STRUCTURE_DEPTH_MAX {
@@ -756,6 +775,9 @@ pub(crate) struct StructureOutput<'a> {
     destinations: BTreeMap<Vec<u8>, Object<'a>>,
     facts: Vec<Facts>,
     common_language: Option<Vec<u8>>,
+    /// Set when untagged inputs are merged in as well: the result has
+    /// tags but is not a Tagged PDF.
+    partial: bool,
 }
 
 fn has_reference(object: &Object<'_>) -> bool {
@@ -819,7 +841,17 @@ impl<'a> StructureOutput<'a> {
             destinations: BTreeMap::new(),
             facts: Vec::new(),
             common_language,
+            partial: false,
         }
+    }
+
+    /// Declares that untagged inputs are merged in as well. The catalog
+    /// then makes no claim for the whole document: `/Marked` is `false`,
+    /// there is no catalog language and no PDF/UA identifier, and every
+    /// tagged input keeps its language on its own top elements.
+    pub(crate) fn set_partial(&mut self) {
+        self.partial = true;
+        self.common_language = None;
     }
 
     /// Source objects that stand for an object the output already has.
@@ -1173,7 +1205,7 @@ impl<'a> StructureOutput<'a> {
     }
 
     fn write_facts(&self, document: &mut Document<'a>, catalog: &mut Dictionary<'a>) {
-        let mut marked = Dictionary::from_iter([("Marked", Object::Boolean(true))]);
+        let mut marked = Dictionary::from_iter([("Marked", Object::Boolean(!self.partial))]);
         if self.facts.iter().any(|facts| facts.suspects) {
             marked.set("Suspects", true);
         }
@@ -1181,16 +1213,14 @@ impl<'a> StructureOutput<'a> {
         if let Some(language) = &self.common_language {
             catalog.set("Lang", Object::string_literal(language.clone()));
         }
-        if self.facts.iter().all(|facts| facts.display_title) {
+        if !self.partial && self.facts.iter().all(|facts| facts.display_title) {
             let shown = Dictionary::from_iter([("DisplayDocTitle", Object::Boolean(true))]);
             catalog.set("ViewerPreferences", shown);
         }
         let title = self.facts.iter().find_map(|facts| facts.title.as_deref());
         let identifier = self.facts.first().and_then(|facts| {
             let same = |other: &Facts| other.identifier == facts.identifier;
-            self.facts
-                .iter()
-                .all(same)
+            (!self.partial && self.facts.iter().all(same))
                 .then_some(&facts.identifier)?
                 .as_ref()
         });

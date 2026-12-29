@@ -14,7 +14,7 @@ use pdfc_core::{Dictionary, Document, Object, ObjectId};
 use crate::doc::catalog_id;
 use crate::error::{OpsError, OpsResult, invalid};
 use crate::nametree::lookup_name;
-use crate::text::{decode_text, text_object};
+use crate::text::{TextStringForm, decode_text, form_for, text_object_as};
 
 /// Maximum outline depth read or written.
 pub const MAX_OUTLINE_DEPTH: usize = 128;
@@ -291,9 +291,10 @@ fn write_level(
     }
     assert_ne!(items.len(), 0);
     let ids: Vec<ObjectId> = items.iter().map(|_| document.new_object_id()).collect();
+    let form = form_for(document);
     let mut visible = 0_usize;
     for (position, item) in items.iter().enumerate() {
-        let mut dict = item_dictionary(item, pages, parent);
+        let mut dict = item_dictionary(item, pages, parent, form);
         if position > 0 {
             dict.set("Prev", Object::Reference(ids[position - 1]));
         }
@@ -319,9 +320,14 @@ fn write_level(
     Ok((ids[0], ids[ids.len() - 1], visible))
 }
 
-fn item_dictionary(item: &Bookmark, pages: &[ObjectId], parent: ObjectId) -> Dictionary<'static> {
+fn item_dictionary(
+    item: &Bookmark,
+    pages: &[ObjectId],
+    parent: ObjectId,
+    form: TextStringForm,
+) -> Dictionary<'static> {
     let mut dict = Dictionary::with_capacity(8);
-    dict.set("Title", text_object(&item.title));
+    dict.set("Title", text_object_as(&item.title, form));
     dict.set("Parent", Object::Reference(parent));
     if let Some(page) = item.page.and_then(|index| pages.get(index)) {
         dict.set(

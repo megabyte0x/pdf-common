@@ -240,6 +240,99 @@ ua1-link-annotation-language: 7.2-2, 7.2-22, 7.2-24, 7.2-33, 7.2-34
 ua1-link-paragraph-language: 7.2-2, 7.2-22, 7.2-24, 7.2-33, 7.2-34
 ua1-cid-set-exact:
 ua1-label-with-content: 7.18.4-2
+ua1-private-use-bookmark:
+ua1-private-use-contents:
+ua1-private-use-span:
+ua1-flag-invisible:
+ua1-flag-invisible-artifact: 7.18.1-1
+ua1-flag-no-view:
+ua1-flag-no-view-toggled:
+ua1-rich-contents-same:
+ua1-rich-contents-differs:
+ua1-rich-contents-spaces:
+ua1-rich-contents-nested:
+ua1-rich-contents-alone: 7.18.1-2
+ua1-rich-contents-stream-same:
+ua1-stamp-bare: 7.18.1-2
+ua1-stamp-named: 7.18.1-2
+ua1-ink-bare: 7.18.1-2
+ua1-ink-bare-artifact: 7.18.1-1, 7.18.1-2
+ua1-ink-described:
+ua1-screen-bare: 7.18.1-2
+ua1-3d-bare: 7.18.1-2
+ua1-richmedia-bare: 7.18.1-2
+ua1-watermark-in-span: 7.18.1-1
+ua1-watermark-described:
+ua1-attachment-related:
+ua1-attachment-unrelated:
+ua1-attachment-plain-name:
+ua1-attachment-without-file:
+ua1-widget-empty:
+ua1-widget-empty-artifact: 7.18.4-1
+ua1-widget-thin:
+ua1-widget-actions: 7.18.4-2
+ua1-widget-actions-described:
+ua1-rich-value-same:
+ua1-rich-value-differs:
+ua1-rich-value-alone:
+ua1-link-element-same-targets:
+ua1-link-element-other-targets:
+ua1-standard-type-mapped-away: 7.1-7
+ua1-pattern-in-type-3: 7.21.7-1, 7.21.8-1
+ua1-type-3-glyph-text: 7.21.7-1, 7.21.8-1
+ua1-private-use-span-alt:
+ua1-rich-contents-entity:
+ua1-rich-contents-broken:
+ua1-rich-value-choice: 7.18.1-3
+ua1-link-element-destination:
+ua1-link-element-two-destinations:
+ua1-link-element-two-jumps:
+ua1-namespace-chain: 7.1-5
+ua1-namespace-without-roles: 7.1-5
+ua1-pattern-text: 7.21.7-1, 7.21.8-1
+ua1-pattern-paint:
+ua1-grouping-link-object:
+ua1-grouping-link-division-span:
+ua1-grouping-link-captions:
+ua1-grouping-link-caption-text:
+ua1-grouping-note-captions: 7.1-5
+ua1-grouping-form-table-text: 7.18.4-2
+ua1-grouping-form-list-object: 7.18.1-3, 7.18.4-2
+ua1-grouping-annot:
+ua1-grouping-annot-text:
+ua1-grouping-link:
+ua1-grouping-link-text:
+ua1-grouping-reference:
+ua1-grouping-reference-text:
+ua1-grouping-fenote: 7.1-5
+ua1-grouping-fenote-text: 7.1-5
+ua1-grouping-caption: 7.1-5
+ua1-grouping-caption-text: 7.1-5
+ua1-grouping-code: 7.1-5
+ua1-grouping-code-text: 7.1-5
+ua1-grouping-figure-sub: 7.1-5, 7.3-1
+ua1-grouping-link-beside-span:
+ua1-grouping-link-beside-lbl:
+ua1-grouping-link-beside-ruby:
+ua1-grouping-link-beside-div:
+ua1-grouping-link-beside-link:
+ua1-type-1:
+ua1-type-1-hex: 7.21.4.1-1
+ua1-type-1-width: 7.21.5-1
+ua1-type-1-own-encoding:
+ua1-type-1-own-encoding-other: 7.21.4.1-2, 7.21.7-2
+ua1-type-1-glyph-missing: 7.21.4.1-2, 7.21.5-1
+ua1-type-1-charset-right:
+ua1-type-1-charset-short: 7.21.4.2-1
+ua1-type-1-charset-extra: 7.21.4.2-1
+ua1-type-1-charset-other: 7.21.4.2-1
+ua1-predefined-cmap-sjis:
+ua1-predefined-cmap-sjis-vertical:
+ua1-predefined-cmap-gb:
+ua1-predefined-cmap-mixed:
+ua1-predefined-cmap-beyond:
+ua1-predefined-cmap-unassigned: 7.21.4.1-2, 7.21.8-1
+ua1-predefined-cmap-no-table:
 ua1-paragraph-in-paragraph:
 ua1-title-and-aside: 7.1-5
 ua1-strong-in-document: 7.1-5
@@ -247,6 +340,7 @@ ua1-ruby:
 ua1-ruby-incomplete:
 ua1-warichu:
 ua1-warichu-incomplete:
+ua1-builder-forms:
 ua2-sound:
 ua2-version-14: 6.1-1
 ua2-version-20:
@@ -486,6 +580,99 @@ ua2-link-annotation-language: 8.4.4-1
 ua2-link-paragraph-language: 8.4.4-1
 ua2-cid-set-exact:
 ua2-label-with-content:
+ua2-private-use-bookmark: 8.6-1
+ua2-private-use-contents:
+ua2-private-use-span: 8.4.3-2
+ua2-flag-invisible: 8.9.2.2-1
+ua2-flag-invisible-artifact:
+ua2-flag-no-view: 8.9.2.2-2
+ua2-flag-no-view-toggled:
+ua2-rich-contents-same:
+ua2-rich-contents-differs: 8.9.2.3-2
+ua2-rich-contents-spaces: 8.9.2.3-2
+ua2-rich-contents-nested:
+ua2-rich-contents-alone:
+ua2-rich-contents-stream-same:
+ua2-stamp-bare: 8.9.2.4.7-1
+ua2-stamp-named:
+ua2-ink-bare: 8.9.2.4.8-1
+ua2-ink-bare-artifact: 8.9.2.4.8-1
+ua2-ink-described:
+ua2-screen-bare: 8.9.2.4.12-1
+ua2-3d-bare: 8.9.2.4.19-1
+ua2-richmedia-bare: 8.9.2.4.19-2
+ua2-watermark-in-span: 8.9.2.4.16-1
+ua2-watermark-described:
+ua2-attachment-related:
+ua2-attachment-unrelated: 8.9.2.4.10-1
+ua2-attachment-plain-name: 8.9.2.4.10-1
+ua2-attachment-without-file:
+ua2-widget-empty: 8.9.2.4.13-1
+ua2-widget-empty-artifact:
+ua2-widget-thin:
+ua2-widget-actions: 8.10.2.3-2
+ua2-widget-actions-described:
+ua2-rich-value-same:
+ua2-rich-value-differs: 8.10.3.3-1
+ua2-rich-value-alone: 8.10.3.3-1
+ua2-link-element-same-targets:
+ua2-link-element-other-targets:
+ua2-standard-type-mapped-away: 8.2.4-4
+ua2-pattern-in-type-3: 8.4.5.8-1, 8.4.5.9-1
+ua2-type-3-glyph-text: 8.4.5.8-1, 8.4.5.9-1
+ua2-private-use-span-alt: 8.4.3-3
+ua2-rich-contents-entity:
+ua2-rich-contents-broken: 8.9.2.3-2
+ua2-rich-value-choice:
+ua2-link-element-destination:
+ua2-link-element-two-destinations: 8.2.5.20-2
+ua2-link-element-two-jumps: 8.2.5.20-2
+ua2-namespace-chain:
+ua2-namespace-without-roles: 8.2.4-1
+ua2-pattern-text: 8.4.5.8-1, 8.4.5.9-1
+ua2-pattern-paint:
+ua2-grouping-link-object: Table 5
+ua2-grouping-link-division-span: Table 5
+ua2-grouping-link-captions: 8.2.5.27-1, Table 5
+ua2-grouping-link-caption-text: Table 5
+ua2-grouping-note-captions: 8.2.5.27-1, Table 5
+ua2-grouping-form-table-text: Table 5
+ua2-grouping-form-list-object: Table 5
+ua2-grouping-annot:
+ua2-grouping-annot-text: Table 5
+ua2-grouping-link:
+ua2-grouping-link-text: Table 5
+ua2-grouping-reference: 8.2.4-1
+ua2-grouping-reference-text: 8.2.4-1
+ua2-grouping-fenote:
+ua2-grouping-fenote-text: Table 5
+ua2-grouping-caption:
+ua2-grouping-caption-text: Table 5
+ua2-grouping-code:
+ua2-grouping-code-text: Table 5
+ua2-grouping-figure-sub: 8.2.5.28.2-1, Table 5
+ua2-grouping-link-beside-span: Table 5
+ua2-grouping-link-beside-lbl:
+ua2-grouping-link-beside-ruby: 8.2.5.23-1, Table 5
+ua2-grouping-link-beside-div:
+ua2-grouping-link-beside-link:
+ua2-type-1:
+ua2-type-1-hex: 8.4.5.5.1-1
+ua2-type-1-width: 8.4.5.6-1
+ua2-type-1-own-encoding:
+ua2-type-1-own-encoding-other: 8.4.5.5.1-2, 8.4.5.8-2
+ua2-type-1-glyph-missing: 8.4.5.5.1-2, 8.4.5.6-1
+ua2-type-1-charset-right:
+ua2-type-1-charset-short:
+ua2-type-1-charset-extra:
+ua2-type-1-charset-other:
+ua2-predefined-cmap-sjis:
+ua2-predefined-cmap-sjis-vertical:
+ua2-predefined-cmap-gb:
+ua2-predefined-cmap-mixed:
+ua2-predefined-cmap-beyond:
+ua2-predefined-cmap-unassigned: 8.4.5.5.1-2, 8.4.5.9-1
+ua2-predefined-cmap-no-table:
 ua2-paragraph-in-paragraph: Table 5
 ua2-title-and-aside: Table 5
 ua2-strong-in-document: Table 5
@@ -493,3 +680,4 @@ ua2-ruby:
 ua2-ruby-incomplete: 8.2.5.23-1
 ua2-warichu:
 ua2-warichu-incomplete: 8.2.5.24-1
+ua2-builder-forms:

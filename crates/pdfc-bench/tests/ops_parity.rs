@@ -230,6 +230,49 @@ fn check_rotate(label: &str, bytes: &[u8], degrees: i32) -> Outcome {
     outcome
 }
 
+/// A deliberate divergence since merging carries document-level data and
+/// takes damaged files: `pdfc-ops` merges inputs that the replaced
+/// implementation refuses. Checks that the replaced implementation still
+/// refuses them (alone and next to a companion), and returns our merge of
+/// `bytes` alone.
+fn merge_where_replaced_refuses(label: &str, bytes: &[u8]) -> Vec<u8> {
+    let companion = text_pdf(2, false);
+    let mut alone = Vec::new();
+    for inputs in [
+        vec![bytes],
+        vec![bytes, &companion],
+        vec![&companion, bytes, bytes],
+    ] {
+        assert!(
+            pdfc_bench::baseline::merge::merge_pdfs(&inputs).is_err(),
+            "replaced merge: {label}"
+        );
+        let merged = pdfc_ops::merge_pdfs(&inputs)
+            .unwrap_or_else(|error| panic!("merge of {label}: {error}"));
+        let pages =
+            |input: &[u8]| pdfc_core::Document::load(input).map_or(0, |doc| doc.page_ids().len());
+        let expected: usize = inputs.iter().map(|input| pages(input)).sum();
+        assert_eq!(pages(&merged), expected, "merge pages: {label}");
+        if inputs.len() == 1 {
+            alone = merged;
+        }
+    }
+    alone
+}
+
+/// Runs the size and rotate comparisons on one input.
+fn check_size_and_rotate(label: &str, bytes: &[u8]) -> [Outcome; 2] {
+    let size = check_size(label, bytes);
+    let mut rotate = Outcome::Ok;
+    for degrees in [90, -90, 180, 270, 450, 0, 45] {
+        let outcome = check_rotate(label, bytes, degrees);
+        if degrees == 90 {
+            rotate = outcome;
+        }
+    }
+    [size, rotate]
+}
+
 /// Runs every comparison on one input and returns the size, single-input
 /// merge and rotate outcomes.
 fn check_all(label: &str, bytes: &[u8]) -> [Outcome; 3] {
@@ -618,16 +661,11 @@ fn page_level_rotation_quirks_agree() {
 #[test]
 fn structural_rejections_agree() {
     let classic = save(&mut rich_lopdf("1.7"), false);
-    let modern = save(&mut rich_lopdf("1.7"), true);
     let mut locked = rich_lopdf("1.7");
     encrypt_unknown_password(&mut locked);
     let mut opened = rich_lopdf("1.7");
     encrypt_empty_password(&mut opened);
     let cases = [
-        ("incremental", incremental_update(&classic)),
-        ("incremental over xref stream", incremental_update(&modern)),
-        ("rebuilt xref", broken_startxref(&classic)),
-        ("dangling entry", dangling_entry(&classic)),
         ("password encrypted", save(&mut locked, false)),
         ("empty-password encrypted", save(&mut opened, false)),
     ];
@@ -638,10 +676,76 @@ fn structural_rejections_agree() {
             "{label}"
         );
     }
+    // Damaged cross-reference data: size analysis and rotation refuse it
+    // in both; merging takes the file as the loader repaired it, unless
+    // the caller refuses recovered input.
+    let strict = pdfc_ops::merge::MergeOptions {
+        allow_recovered: false,
+        ..Default::default()
+    };
+    for (label, bytes) in [
+        ("rebuilt xref", broken_startxref(&classic)),
+        ("dangling entry", dangling_entry(&classic)),
+    ] {
+        assert_eq!(
+            check_size_and_rotate(label, &bytes),
+            [Outcome::Unsupported; 2],
+            "{label}"
+        );
+        let merged = merge_where_replaced_refuses(label, &bytes);
+        assert_eq!(
+            summarize(&merged),
+            summarize(&pdfc_ops::merge_pdfs(&[&classic]).unwrap())
+        );
+        assert_eq!(
+            merge_outcome_ours(&pdfc_ops::merge::merge_pdfs_with(&[&bytes], &strict)),
+            Outcome::Unsupported,
+            "{label}"
+        );
+    }
 }
 
+/// A deliberate divergence since the PDF 2.0 work: merge and rotate accept
+/// a file that was saved more than once (an incremental update), which the
+/// replaced implementation refuses. The update here only adds an object
+/// that nothing refers to, so the result must have the pages that both
+/// implementations produce for the file as it was before the update. Size
+/// analysis still refuses such a file in both.
 #[test]
-fn document_level_merge_rejections_agree() {
+fn incremental_updates_are_accepted_by_merge_and_rotate() {
+    for modern in [false, true] {
+        let plain = save(&mut rich_lopdf("1.7"), modern);
+        let updated = incremental_update(&plain);
+        assert_eq!(check_size("incremental", &updated), Outcome::Unsupported);
+
+        assert!(pdfc_bench::baseline::merge::merge_pdfs(&[&updated]).is_err());
+        let merged = pdfc_ops::merge_pdfs(&[&updated]).expect("merge accepts the update");
+        let reference = pdfc_bench::baseline::merge::merge_pdfs(&[&plain]).unwrap();
+        assert_eq!(
+            summarize(&merged),
+            summarize(&reference),
+            "modern: {modern}"
+        );
+
+        assert!(pdfc_bench::baseline::rotate::rotate_pdf_right_angle(&updated, 90).is_err());
+        let rotated =
+            pdfc_ops::rotate_pdf_right_angle(&updated, 90).expect("rotate accepts the update");
+        let reference = pdfc_bench::baseline::rotate::rotate_pdf_right_angle(&plain, 90).unwrap();
+        assert_eq!(
+            summarize(&rotated),
+            summarize(&reference),
+            "modern: {modern}"
+        );
+    }
+}
+
+/// Document-level data: the replaced implementation refuses to merge any
+/// file whose catalog has one of these entries; `pdfc-ops` carries them.
+/// The entries here are empty, so the pages must be those of the same
+/// file without the entry.
+#[test]
+fn document_level_data_is_merged_where_the_replaced_implementation_refuses() {
+    let reference = pdfc_ops::merge_pdfs(&[&save(&mut rich_lopdf("1.7"), false)]).unwrap();
     for key in [
         "OCProperties",
         "StructTreeRoot",
@@ -660,11 +764,15 @@ fn document_level_merge_rejections_agree() {
             .set(key, dictionary! {});
         let bytes = save(&mut doc, false);
         assert_eq!(
-            check_all(key, &bytes),
-            [Outcome::Ok, Outcome::Unsupported, Outcome::Ok],
+            check_size_and_rotate(key, &bytes),
+            [Outcome::Ok; 2],
             "{key}"
         );
+        let merged = merge_where_replaced_refuses(key, &bytes);
+        assert_eq!(summarize(&merged), summarize(&reference), "{key}");
     }
+    // A file marked as tagged without a structure tree has no tags to
+    // lose: it is merged as an untagged one.
     for marked in [true, false] {
         let mut doc = rich_lopdf("1.7");
         let catalog = catalog_id(&doc);
@@ -672,12 +780,21 @@ fn document_level_merge_rejections_agree() {
             .unwrap()
             .set("MarkInfo", dictionary! { "Marked" => marked });
         let bytes = save(&mut doc, false);
-        check_all(&format!("MarkInfo {marked}"), &bytes);
+        let label = format!("MarkInfo {marked}");
+        if marked {
+            check_size_and_rotate(&label, &bytes);
+            let merged = merge_where_replaced_refuses(&label, &bytes);
+            assert_eq!(summarize(&merged), summarize(&reference), "{label}");
+        } else {
+            check_all(&label, &bytes);
+        }
     }
 }
 
+/// Named destinations: refused by the replaced implementation, copied by
+/// `pdfc-ops` (and renamed where two inputs define the same name).
 #[test]
-fn named_destinations_agree() {
+fn named_destinations_are_merged_where_the_replaced_implementation_refuses() {
     let destinations: [(&str, Object); 2] = [
         ("name", Object::Name(b"Chapter".to_vec())),
         ("string", Object::string_literal("Chapter")),
@@ -698,7 +815,7 @@ fn named_destinations_agree() {
             .unwrap()
             .set("Dest", dest.clone());
         let bytes = save(&mut doc, false);
-        assert_eq!(check_merge(label, &[&bytes]), Outcome::Unsupported);
+        merge_where_replaced_refuses(label, &bytes);
 
         let mut doc = rich_lopdf("1.7");
         let goto = doc
@@ -714,14 +831,17 @@ fn named_destinations_agree() {
             .unwrap()
             .set("A", dictionary! { "S" => "GoTo", "D" => dest });
         let bytes = save(&mut doc, false);
-        assert_eq!(check_merge(label, &[&bytes]), Outcome::Unsupported);
+        merge_where_replaced_refuses(label, &bytes);
     }
 }
 
 type Edit = fn(&mut Document);
 
+/// Malformed page trees: both refuse to rotate them. The replaced
+/// implementation refuses to merge them too; `pdfc-ops` walks them the way
+/// viewers do and merges the pages it finds.
 #[test]
-fn malformed_page_trees_agree() {
+fn malformed_page_trees_agree_on_rotation_and_merge_leniently() {
     let edits: [(&str, Edit); 8] = [
         ("count too high", |doc| {
             let root = root_pages_id(doc);
@@ -781,9 +901,9 @@ fn malformed_page_trees_agree() {
         let mut doc = rich_lopdf("1.7");
         edit(&mut doc);
         let bytes = save(&mut doc, false);
-        let [_, merge, rotate] = check_all(label, &bytes);
-        assert_ne!(merge, Outcome::Ok, "{label}");
+        let [_, rotate] = check_size_and_rotate(label, &bytes);
         assert_ne!(rotate, Outcome::Ok, "{label}");
+        merge_where_replaced_refuses(label, &bytes);
     }
 }
 
@@ -799,9 +919,11 @@ fn invalid_bytes_agree() {
 }
 
 /// Known divergence: a file cut in half has no cross-reference data left.
-/// `pdfc-core` rebuilds it by scanning, so `pdfc-ops` refuses it as
-/// "repaired cross-reference data" (status 2), while lopdf cannot load it
-/// at all (status 1). Both fail, and a caller falls back on either status.
+/// `pdfc-core` rebuilds it by scanning, so size analysis and rotation in
+/// `pdfc-ops` refuse it as "repaired cross-reference data" (status 2),
+/// while lopdf cannot load it at all (status 1). Merging accepts repaired
+/// files, but finds no catalog in what is left and calls the file invalid,
+/// as lopdf does. All fail, and a caller falls back on either status.
 #[test]
 fn truncated_files_fail_in_both_with_different_categories() {
     let classic = save(&mut rich_lopdf("1.7"), false);
@@ -822,9 +944,10 @@ fn truncated_files_fail_in_both_with_different_categories() {
             size_outcome_theirs(&pdfc_bench::baseline::size::analyze_pdf(bytes)),
             Outcome::Invalid
         );
+        // Merging takes recovered files, but the cut removed the catalog.
         assert_eq!(
             merge_outcome_ours(&pdfc_ops::merge_pdfs(&[bytes])),
-            Outcome::Unsupported
+            Outcome::Invalid
         );
         assert_eq!(
             merge_outcome_theirs(&pdfc_bench::baseline::merge::merge_pdfs(&[bytes])),

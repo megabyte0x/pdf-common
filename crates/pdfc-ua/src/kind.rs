@@ -158,6 +158,60 @@ impl Kind {
         }
     }
 
+    /// Types that hold either blocks or a piece of a line of text.
+    pub(crate) const fn may_group(self) -> bool {
+        matches!(
+            self,
+            Self::Annot
+                | Self::Caption
+                | Self::Code
+                | Self::FENote
+                | Self::Form
+                | Self::Link
+                | Self::Note
+                | Self::Reference
+        )
+    }
+
+    /// Types that only stand in a line of text.
+    pub(crate) const fn is_inline(self) -> bool {
+        matches!(
+            self,
+            Self::Span | Self::Em | Self::Strong | Self::Sub | Self::Ruby | Self::Warichu
+        )
+    }
+
+    /// Whether ISO/TS 32005 lets an element of this type hold `kid` when it
+    /// is a piece of a line of text; see [`Self::may_group`].
+    pub(crate) const fn may_hold_as_text(self, kid: Self) -> bool {
+        let blocks = match self {
+            Self::Annot | Self::Link | Self::Reference => {
+                HEADINGS
+                    | PIECES
+                    | set(&[
+                        Self::Aside,
+                        Self::BlockQuote,
+                        Self::Caption,
+                        Self::DocumentFragment,
+                        Self::Form,
+                        Self::Title,
+                    ])
+            }
+            Self::Form => set(&[
+                Self::Code,
+                Self::Figure,
+                Self::Formula,
+                Self::L,
+                Self::Reference,
+                Self::Table,
+            ]),
+            Self::FENote => set(&[Self::Caption, Self::DocumentFragment]),
+            Self::Caption | Self::Code | Self::Note => Self::DocumentFragment.bit(),
+            _ => 0,
+        };
+        blocks & kid.bit() == 0
+    }
+
     /// Whether ISO/TS 32005 lets this type hold page content directly.
     pub(crate) const fn may_hold_content(self) -> bool {
         !matches!(
@@ -308,7 +362,8 @@ const fn kids_of(kind: Kind) -> u64 {
         K::Ruby => set(&[K::RB, K::RT, K::RP]),
         K::RB | K::RT | K::RP | K::WT | K::WP => RUBY_PART,
         K::Warichu => set(&[K::WT, K::WP]),
-        K::Figure => block_text | HEADINGS,
+        // A figure with a Sub counts as text, which may not hold one.
+        K::Figure => block_text & !K::Sub.bit() | HEADINGS,
         K::Formula => block_text & !set(&[K::Art, K::Sect]) | HEADINGS,
         K::Form => {
             ATTACHED & !set(&[K::Link, K::Annot, K::Form])
