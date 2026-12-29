@@ -104,7 +104,9 @@ impl Function {
                 for f in list.iter() {
                     funcs.push(Self::load_at(doc, f, depth + 1, budget)?);
                 }
-                let mut bounds = doc.nums(&doc.get(d, b"Bounds"), funcs.len()).unwrap_or_default();
+                let mut bounds = doc
+                    .nums(&doc.get(d, b"Bounds"), funcs.len())
+                    .unwrap_or_default();
                 bounds.truncate(funcs.len().checked_sub(1)?);
                 let last = domain[0][1];
                 bounds.resize(funcs.len() - 1, last);
@@ -112,7 +114,11 @@ impl Function {
                     .nums(&doc.get(d, b"Encode"), funcs.len() * 2)
                     .unwrap_or_default();
                 while encode.len() < funcs.len() * 2 {
-                    encode.push(if encode.len().is_multiple_of(2) { 0.0 } else { 1.0 });
+                    encode.push(if encode.len().is_multiple_of(2) {
+                        0.0
+                    } else {
+                        1.0
+                    });
                 }
                 Kind::Stitch {
                     funcs,
@@ -170,9 +176,14 @@ impl Function {
         }
         let mut encode = doc.nums(&doc.get(d, b"Encode"), 2 * m).unwrap_or_default();
         if encode.len() < 2 * m {
-            encode = size[..m].iter().flat_map(|&s| [0.0, (s - 1) as f64]).collect();
+            encode = size[..m]
+                .iter()
+                .flat_map(|&s| [0.0, (s - 1) as f64])
+                .collect();
         }
-        let mut decode = doc.nums(&doc.get(d, b"Decode"), 2 * outs).unwrap_or_default();
+        let mut decode = doc
+            .nums(&doc.get(d, b"Decode"), 2 * outs)
+            .unwrap_or_default();
         if decode.len() < 2 * outs {
             decode = range.iter().flatten().copied().collect();
         }
@@ -181,11 +192,7 @@ impl Function {
             total = total.checked_mul(s as u64)?;
         }
         let bytes = total.checked_mul(u64::from(bits))?.div_ceil(8);
-        let data = filter::decode_plain(
-            doc,
-            s,
-            usize::try_from(bytes).ok()?.min(SAMPLE_BYTES_MAX),
-        );
+        let data = filter::decode_plain(doc, s, usize::try_from(bytes).ok()?.min(SAMPLE_BYTES_MAX));
         Some(Kind::Sampled(Sampled {
             size: size[..m].to_vec(),
             encode,
@@ -231,7 +238,11 @@ impl Function {
                 encode,
             } => {
                 let k = bounds.partition_point(|b| *b <= x[0]).min(funcs.len() - 1);
-                let lo = if k == 0 { self.domain[0][0] } else { bounds[k - 1] };
+                let lo = if k == 0 {
+                    self.domain[0][0]
+                } else {
+                    bounds[k - 1]
+                };
                 let hi = bounds.get(k).copied().unwrap_or(self.domain[0][1]);
                 let (e0, e1) = (encode[2 * k], encode[2 * k + 1]);
                 let t = if hi > lo {
@@ -286,7 +297,11 @@ impl Sampled {
         for i in 0..m {
             let d = domain[i];
             let (e0, e1) = (self.encode[2 * i], self.encode[2 * i + 1]);
-            let t = if d[1] > d[0] { (x[i] - d[0]) / (d[1] - d[0]) } else { 0.0 };
+            let t = if d[1] > d[0] {
+                (x[i] - d[0]) / (d[1] - d[0])
+            } else {
+                0.0
+            };
             let e = (e0 + t * (e1 - e0)).max(0.0).min((self.size[i] - 1) as f64);
             base[i] = e as usize;
             frac[i] = e - e.floor();
@@ -338,7 +353,11 @@ impl Functions {
         }
     }
     pub(crate) fn outs(&self) -> usize {
-        if self.0.len() == 1 { self.0[0].outs } else { self.0.len() }
+        if self.0.len() == 1 {
+            self.0[0].outs
+        } else {
+            self.0.len()
+        }
     }
     pub(crate) fn eval(&self, input: &[f64], out: &mut [f64]) {
         if self.0.len() == 1 {

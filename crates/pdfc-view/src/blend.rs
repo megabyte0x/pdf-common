@@ -239,7 +239,8 @@ impl Ink {
         let mut d = dst.chunks_exact_mut(RUN * 3);
         let mut c = cov.chunks_exact(RUN);
         for (d, c) in (&mut d).zip(&mut c) {
-            let (Ok(d), Ok(c)) = (<&mut [u8; RUN * 3]>::try_from(d), <&[u8; RUN]>::try_from(c)) else {
+            let (Ok(d), Ok(c)) = (<&mut [u8; RUN * 3]>::try_from(d), <&[u8; RUN]>::try_from(c))
+            else {
                 continue;
             };
             match u128::from_ne_bytes(*c) {
@@ -249,11 +250,7 @@ impl Ink {
             }
         }
         let (d, c) = (d.into_remainder(), c.remainder());
-        for ((d, s), c) in d
-            .chunks_exact_mut(3)
-            .zip(self.bytes.chunks_exact(3))
-            .zip(c)
-        {
+        for ((d, s), c) in d.chunks_exact_mut(3).zip(self.bytes.chunks_exact(3)).zip(c) {
             for (d, s) in d.iter_mut().zip(s) {
                 *d = part(*d, *s, *c);
             }
@@ -310,7 +307,11 @@ impl Drops {
         for (d, c) in d.iter_mut().zip(self.c) {
             let v = f32::from(*d);
             let by = (c - v) * k;
-            let round = if by.abs() < 3.0 && k < 1.0 { noise } else { 0.5 };
+            let round = if by.abs() < 3.0 && k < 1.0 {
+                noise
+            } else {
+                0.5
+            };
             *d = (v + by + round) as i32 as u8;
         }
     }
@@ -331,7 +332,11 @@ pub(crate) fn tint_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32, mode: Bl
     for (d, &a) in dst.chunks_exact_mut(3).zip(cov) {
         for i in 0..3 {
             let v = f32::from(d[i]);
-            let v = if darken { v + (v.min(c[i]) - v) * (a * alpha) } else { v - v * (a * k[i]) };
+            let v = if darken {
+                v + (v.min(c[i]) - v) * (a * alpha)
+            } else {
+                v - v * (a * k[i])
+            };
             d[i] = (v + 0.5) as i32 as u8;
         }
     }

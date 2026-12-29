@@ -125,7 +125,13 @@ impl Crypt {
         }
     }
 
-    pub(crate) fn stream(&self, doc: &Document, dict: &Dict, data: &[u8], id: (u32, u16)) -> Option<Vec<u8>> {
+    pub(crate) fn stream(
+        &self,
+        doc: &Document,
+        dict: &Dict,
+        data: &[u8],
+        id: (u32, u16),
+    ) -> Option<Vec<u8>> {
         if id.0 == 0 || self.streams == Method::Identity || self.skips(id.0) {
             return None;
         }

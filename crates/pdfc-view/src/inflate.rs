@@ -206,7 +206,9 @@ impl<'a> Inflate<'a> {
                     && (u32::from(h[0]) << 8 | u32::from(h[1])).is_multiple_of(31)
             };
             // Line ends that slipped in before the data.
-            let skip = (0..3).find(|&k| h.len() > k + 2 && ok(&h[k..])).unwrap_or(0);
+            let skip = (0..3)
+                .find(|&k| h.len() > k + 2 && ok(&h[k..]))
+                .unwrap_or(0);
             self.ip += skip;
             self.ip = (self.ip + 2).min(self.input.len());
         }

@@ -1,19 +1,19 @@
 //! Paints the display list into one band of the page.
 use crate::blend::{self, Source, blended, knocked};
-use crate::edges::{FLATNESS, Edge, Kept, Sink, Speck, Traced, stroke};
-use crate::glyphs;
 use crate::color::Rgb;
+use crate::edges::{Edge, FLATNESS, Kept, Sink, Speck, Traced, stroke};
+use crate::glyphs;
 use crate::list::{
-    BAND_ROWS, Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look, Paint, Px,
-    ShadeScratch, Shape, SoftMask, hollow, meet, outward,
+    BAND_ROWS, Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look,
+    Paint, Px, ShadeScratch, Shape, SoftMask, hollow, meet, outward,
 };
 use crate::path::{Matrix, Verb};
 use crate::raster::{Piece, Raster, Row, overlap};
 use std::collections::{HashMap, VecDeque};
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
-use std::sync::atomic::Ordering;
 
 /// Clip and mask planes kept for the band being painted.
 const PLANES_MAX: usize = 32;
@@ -158,7 +158,10 @@ impl<'o> Layer<'o> {
         }
         let at = self.at(x0, y);
         if let Some(out) = self.direct.as_deref_mut() {
-            blend::fill_rgb(&mut out[at * 3..(at + (x1 - x0) as usize) * 3], color.map(|v| (v * 255.0 + 0.5) as u8));
+            blend::fill_rgb(
+                &mut out[at * 3..(at + (x1 - x0) as usize) * 3],
+                color.map(|v| (v * 255.0 + 0.5) as u8),
+            );
         } else {
             self.buf[at..at + (x1 - x0) as usize].fill([color[0], color[1], color[2], 1.0]);
         }
@@ -220,7 +223,11 @@ impl Plane {
         let Ok(i) = usize::try_from(y - self.bounds[1]) else {
             return &[];
         };
-        let from = if i == 0 { 0 } else { ends.get(i - 1).copied().unwrap_or(0) };
+        let from = if i == 0 {
+            0
+        } else {
+            ends.get(i - 1).copied().unwrap_or(0)
+        };
         let to = ends.get(i).copied().unwrap_or(from);
         &spans[from as usize..to as usize]
     }
@@ -428,7 +435,10 @@ impl Meetings {
         let mut from = 0;
         let end = [r.cov.len() as u32; 2];
         for f in r.full.iter().chain([&end]) {
-            for (c, m) in r.cov[from..f[0] as usize].iter().zip(&mut self.edge[at + from..]) {
+            for (c, m) in r.cov[from..f[0] as usize]
+                .iter()
+                .zip(&mut self.edge[at + from..])
+            {
                 let part = *c > 0.15 && *c < 0.85;
                 count += u32::from(part && *m);
                 *m |= part;
@@ -611,7 +621,8 @@ impl Painter {
             && layers[0].is_paper()
             && match &item.shape {
                 Shape::Push(g) => {
-                    !g.isolated && g.sees_backdrop || batch.looks[item.look as usize].blend != Blend::Normal
+                    !g.isolated && g.sees_backdrop
+                        || batch.looks[item.look as usize].blend != Blend::Normal
                 }
                 Shape::Pop | Shape::Copies(_) => false,
                 _ => !blend::keeps_on_white(batch.looks[item.look as usize].blend),
@@ -695,7 +706,13 @@ impl Painter {
                             ink.bytes(&mut out[at * 3..(at + cov.len()) * 3], cov);
                         }
                         Inked::Row(r) => {
-                            blend::solid_rgb(&mut out[at * 3..(at + r.cov.len()) * 3], r.cov, *c, 1.0, 0);
+                            blend::solid_rgb(
+                                &mut out[at * 3..(at + r.cov.len()) * 3],
+                                r.cov,
+                                *c,
+                                1.0,
+                                0,
+                            );
                         }
                     }
                 });
@@ -755,11 +772,16 @@ impl Painter {
             Shape::Fill { .. } | Shape::Stroke { .. } => {
                 let even_odd = self.outline(batch, item, b);
                 self.raster.plain = matches!(item.shape, Shape::Fill { .. });
-                let (edges, specks) = (std::mem::take(&mut self.edges), std::mem::take(&mut self.specks));
+                let (edges, specks) = (
+                    std::mem::take(&mut self.edges),
+                    std::mem::take(&mut self.specks),
+                );
                 // The edges of what is hardly larger than a pixel do not
                 // meet others to speak of.
                 let size = item.bounds;
-                if self.raster.sampled || (size[2] - size[0]).min(size[3] - size[1]) < MEETING_SIDE_MIN {
+                if self.raster.sampled
+                    || (size[2] - size[0]).min(size[3] - size[1]) < MEETING_SIDE_MIN
+                {
                     self.raster.fill(&edges, &specks, even_odd, b, &mut emit);
                 } else {
                     let mut met = std::mem::take(&mut self.met);
@@ -814,7 +836,12 @@ impl Painter {
 
     // Rows of an upright rectangle.
     fn rows(&mut self, b: Box4, r: [f64; 4], emit: &mut impl FnMut(Row<'_>)) {
-        let r = [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])];
+        let r = [
+            r[0].min(r[2]),
+            r[1].min(r[3]),
+            r[0].max(r[2]),
+            r[1].max(r[3]),
+        ];
         let b = meet(b, outward(r, b));
         if hollow(b) {
             return;
@@ -841,7 +868,11 @@ impl Painter {
                 y,
                 x0: b[0],
                 cov: &mut self.cov,
-                full: if ky >= 1.0 && full[1] > full[0] { std::slice::from_ref(&full) } else { &[] },
+                full: if ky >= 1.0 && full[1] > full[0] {
+                    std::slice::from_ref(&full)
+                } else {
+                    &[]
+                },
             });
         }
     }
@@ -905,20 +936,34 @@ impl Painter {
                 edges,
             } => {
                 let m = batch.matrices[geom.matrix as usize];
-                self.gather(edges, geom, batch.verbs_of(geom), item.bounds, b, |sink, geom, shift| {
-                    let m = m.then(&Matrix::translate(shift[0], shift[1]));
-                    sink.small = true;
-                    sink.flatness = flatness;
-                    sink.fill(batch.verbs_of(geom), batch.pts_of(geom), &m, *even_odd);
-                });
+                self.gather(
+                    edges,
+                    geom,
+                    batch.verbs_of(geom),
+                    item.bounds,
+                    b,
+                    |sink, geom, shift| {
+                        let m = m.then(&Matrix::translate(shift[0], shift[1]));
+                        sink.small = true;
+                        sink.flatness = flatness;
+                        sink.fill(batch.verbs_of(geom), batch.pts_of(geom), &m, *even_odd);
+                    },
+                );
                 *even_odd
             }
             Shape::Stroke { geom, style, edges } => {
                 let pen = &batch.pens[*style as usize];
-                self.gather(edges, geom, batch.verbs_of(geom), item.bounds, b, |sink, geom, shift| {
-                    sink.flatness = flatness;
-                    pen_edges(batch, geom, &pen.style, sink, shift);
-                });
+                self.gather(
+                    edges,
+                    geom,
+                    batch.verbs_of(geom),
+                    item.bounds,
+                    b,
+                    |sink, geom, shift| {
+                        sink.flatness = flatness;
+                        pen_edges(batch, geom, &pen.style, sink, shift);
+                    },
+                );
                 false
             }
             _ => false,
@@ -935,12 +980,24 @@ impl Painter {
     }
 
     const fn flatness(&self) -> f64 {
-        if self.raster.sampled { 4.0 * FLATNESS } else { FLATNESS }
+        if self.raster.sampled {
+            4.0 * FLATNESS
+        } else {
+            FLATNESS
+        }
     }
 
     // Paints an item of one color that hides what is under it, where pixels
     // are wholly inside or not at all. `false` when it is not that simple.
-    fn solid(&mut self, batch: &Batch, item: &Item, look: &Look, limits: &Limits, b: Box4, layer: &mut Layer<'_>) -> bool {
+    fn solid(
+        &mut self,
+        batch: &Batch,
+        item: &Item,
+        look: &Look,
+        limits: &Limits,
+        b: Box4,
+        layer: &mut Layer<'_>,
+    ) -> bool {
         let Paint::Solid(c) = &look.paint else {
             return false;
         };
@@ -953,7 +1010,12 @@ impl Painter {
             [Some(p), None] if matches!(p.cover, Cover::Spans(..)) => Some(p.clone()),
             _ => return false,
         };
-        if !self.raster.sampled || !(layer.is_paper() || layer.simple()) || look.alpha < 1.0 || look.blend != Blend::Normal || ink < 1.0 {
+        if !self.raster.sampled
+            || !(layer.is_paper() || layer.simple())
+            || look.alpha < 1.0
+            || look.blend != Blend::Normal
+            || ink < 1.0
+        {
             return false;
         }
         let color = c.map(|v| v.clamp(0.0, 1.0));
@@ -970,7 +1032,12 @@ impl Painter {
                 if !whole(r) {
                     return false;
                 }
-                let r = [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])];
+                let r = [
+                    r[0].min(r[2]),
+                    r[1].min(r[3]),
+                    r[0].max(r[2]),
+                    r[1].max(r[3]),
+                ];
                 b = meet(b, outward(r, b));
                 true
             }
@@ -994,34 +1061,44 @@ impl Painter {
             return true;
         }
         let even_odd = self.outline(batch, item, b);
-        let (edges, specks) = (std::mem::take(&mut self.edges), std::mem::take(&mut self.specks));
+        let (edges, specks) = (
+            std::mem::take(&mut self.edges),
+            std::mem::take(&mut self.specks),
+        );
         let mut both = std::mem::take(&mut self.common);
-        self.raster.trace(&edges, &specks, even_odd, b, |p| match p {
-            Piece::Spans(y, s) => {
-                let s = match &plane {
-                    None => s,
-                    Some(p) => {
-                        both.clear();
-                        common(s, p.spans(y), &mut both);
-                        &both
+        self.raster
+            .trace(&edges, &specks, even_odd, b, |p| match p {
+                Piece::Spans(y, s) => {
+                    let s = match &plane {
+                        None => s,
+                        Some(p) => {
+                            both.clear();
+                            common(s, p.spans(y), &mut both);
+                            &both
+                        }
+                    };
+                    for s in s {
+                        layer.cover(y, s[0], s[1], color);
                     }
-                };
-                for s in s {
-                    layer.cover(y, s[0], s[1], color);
                 }
-            }
-            Piece::Row(r) => {
-                limits.apply(r.y, r.x0, r.cov);
-                layer.settle_row(r.y);
-                let at = layer.at(r.x0, r.y);
-                layer.coats = layer.coats.wrapping_add(1);
-                if let Some(out) = layer.direct.as_deref_mut() {
-                    blend::solid_rgb(&mut out[at * 3..(at + r.cov.len()) * 3], r.cov, *c, 1.0, layer.coats);
-                } else {
-                    blend::solid(&mut layer.buf[at..at + r.cov.len()], r.cov, *c, 1.0);
+                Piece::Row(r) => {
+                    limits.apply(r.y, r.x0, r.cov);
+                    layer.settle_row(r.y);
+                    let at = layer.at(r.x0, r.y);
+                    layer.coats = layer.coats.wrapping_add(1);
+                    if let Some(out) = layer.direct.as_deref_mut() {
+                        blend::solid_rgb(
+                            &mut out[at * 3..(at + r.cov.len()) * 3],
+                            r.cov,
+                            *c,
+                            1.0,
+                            layer.coats,
+                        );
+                    } else {
+                        blend::solid(&mut layer.buf[at..at + r.cov.len()], r.cov, *c, 1.0);
+                    }
                 }
-            }
-        });
+            });
         self.common = both;
         self.edges = edges;
         self.specks = specks;
@@ -1172,7 +1249,12 @@ impl Painter {
                 let mut b = crate::path::EMPTY;
                 for (p, m) in g {
                     let r = m.then(&to).bounds(p.bounds());
-                    b = [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])];
+                    b = [
+                        b[0].min(r[0]),
+                        b[1].min(r[1]),
+                        b[2].max(r[2]),
+                        b[3].max(r[3]),
+                    ];
                 }
                 b
             }
@@ -1197,12 +1279,24 @@ impl Painter {
                     pts: [0, path.pts.len() as u32],
                     matrix: 0,
                 };
-                self.gather(&node.edges, &geom, &path.verbs, region_of(bounds), b, |sink, g, shift| {
-                    sink.flatness = flatness;
-                    let m = matrix.then(&Matrix::translate(shift[0], shift[1]));
-                    let part = |r: [u32; 2]| r[0] as usize..r[1] as usize;
-                    sink.fill(&path.verbs[part(g.verbs)], &path.pts[part(g.pts)], &m, *even_odd);
-                });
+                self.gather(
+                    &node.edges,
+                    &geom,
+                    &path.verbs,
+                    region_of(bounds),
+                    b,
+                    |sink, g, shift| {
+                        sink.flatness = flatness;
+                        let m = matrix.then(&Matrix::translate(shift[0], shift[1]));
+                        let part = |r: [u32; 2]| r[0] as usize..r[1] as usize;
+                        sink.fill(
+                            &path.verbs[part(g.verbs)],
+                            &path.pts[part(g.pts)],
+                            &m,
+                            *even_odd,
+                        );
+                    },
+                );
                 *even_odd
             }
             ClipShape::Glyphs(g) => {
@@ -1335,7 +1429,11 @@ impl Painter {
         if shape {
             l.shape.resize(l.buf.len(), 0.0);
         }
-        if !g.isolated && g.sees_backdrop && let Some(top) = layers.last() && !hollow(b) {
+        if !g.isolated
+            && g.sees_backdrop
+            && let Some(top) = layers.last()
+            && !hollow(b)
+        {
             let w = l.width();
             // Under an element of a knockout group lies what the group
             // started with.
@@ -1510,7 +1608,13 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
             let end = [r.cov.len() as u32; 2];
             for f in r.full.iter().chain([&end]) {
                 let (a, b) = (f[0] as usize, f[1] as usize);
-                blend::solid_rgb(&mut out[(at + from) * 3..(at + a) * 3], &r.cov[from..a], *c, 1.0, l.coats);
+                blend::solid_rgb(
+                    &mut out[(at + from) * 3..(at + a) * 3],
+                    &r.cov[from..a],
+                    *c,
+                    1.0,
+                    l.coats,
+                );
                 blend::fill_rgb(&mut out[(at + a) * 3..(at + b) * 3], bytes);
                 from = b;
             }
@@ -1531,7 +1635,11 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
         let (left, rest) = r.cov.split_at_mut(a as usize);
         let (inside, right) = rest.split_at_mut((b - a) as usize);
         let whole = [[0, b - a]];
-        for (from, cov, full) in [(0, left, &[][..]), (a, inside, &whole[..]), (b, right, &[][..])] {
+        for (from, cov, full) in [
+            (0, left, &[][..]),
+            (a, inside, &whole[..]),
+            (b, right, &[][..]),
+        ] {
             if !cov.is_empty() {
                 let part = Row {
                     y: r.y,

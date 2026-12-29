@@ -16,9 +16,22 @@ const MESH_BYTES_MAX: usize = 1 << 30;
 
 #[derive(Debug)]
 enum Geometry {
-    Function { matrix: Matrix, domain: [f64; 4] },
-    Axial { from: [f64; 2], to: [f64; 2], domain: [f64; 2], extend: [bool; 2] },
-    Radial { c0: [f64; 3], c1: [f64; 3], domain: [f64; 2], extend: [bool; 2] },
+    Function {
+        matrix: Matrix,
+        domain: [f64; 4],
+    },
+    Axial {
+        from: [f64; 2],
+        to: [f64; 2],
+        domain: [f64; 2],
+        extend: [bool; 2],
+    },
+    Radial {
+        c0: [f64; 3],
+        c1: [f64; 3],
+        domain: [f64; 2],
+        extend: [bool; 2],
+    },
     Mesh(MeshData),
 }
 
@@ -103,7 +116,11 @@ impl Shading {
                     kind,
                     coord_bits: int(b"BitsPerCoordinate").clamp(1, 32),
                     comp_bits: int(b"BitsPerComponent").clamp(1, 16),
-                    flag_bits: if kind == 5 { 0 } else { int(b"BitsPerFlag").min(32) },
+                    flag_bits: if kind == 5 {
+                        0
+                    } else {
+                        int(b"BitsPerFlag").min(32)
+                    },
                     per_row: doc.int(d, b"VerticesPerRow").unwrap_or(0).clamp(0, 1 << 24) as usize,
                     decode: decode.chunks_exact(2).map(|p| [p[0], p[1]]).collect(),
                     data: filter::decode_plain(doc, s, MESH_BYTES_MAX),
@@ -129,7 +146,12 @@ impl Shading {
             funcs,
             background,
             bbox: nums(b"BBox", 4).map(|b| {
-                [b[0].min(b[2]), b[1].min(b[3]), b[0].max(b[2]), b[1].max(b[3])]
+                [
+                    b[0].min(b[2]),
+                    b[1].min(b[3]),
+                    b[0].max(b[2]),
+                    b[1].max(b[3]),
+                ]
             }),
             ramp: OnceLock::new(),
         });
@@ -240,7 +262,9 @@ impl Shade for Placed {
                 // Functions can magnify the smallest error of a coordinate:
                 // go back from where the origin lands, in one step.
                 let exact = self.exact.filter(|_| scratch.shift == [0.0; 2]);
-                let m = matrix.then(exact.as_ref().map_or(&self.matrix, |e| &e.then)).0;
+                let m = matrix
+                    .then(exact.as_ref().map_or(&self.matrix, |e| &e.then))
+                    .0;
                 let Some(back) = Matrix([m[0], m[1], m[2], m[3], 0.0, 0.0]).invert() else {
                     return;
                 };
@@ -374,7 +398,11 @@ impl Placed {
         let mut ys = [0.0f64; LANES];
         let mut results = vec![[0.0f64; LANES]; n];
         let mut k = 0;
-        let programs: Option<Vec<_>> = funcs.0.iter().map(|f| f.program().map(|p| (f, p))).collect();
+        let programs: Option<Vec<_>> = funcs
+            .0
+            .iter()
+            .map(|f| f.program().map(|p| (f, p)))
+            .collect();
         let mut flush = |k: usize,
                          which: &[usize; LANES],
                          xs: &mut [f64; LANES],
@@ -392,7 +420,9 @@ impl Placed {
             if let Some(list) = &programs {
                 let ins: [&[f64; LANES]; 2] = [xs, ys];
                 if list.len() == 1 {
-                    list[0].1.eval_many(&mut scratch.machine, &ins, k, &mut results);
+                    list[0]
+                        .1
+                        .eval_many(&mut scratch.machine, &ins, k, &mut results);
                 } else {
                     for ((_, p), r) in list.iter().zip(&mut results) {
                         p.eval_many(&mut scratch.machine, &ins, k, std::slice::from_mut(r));
@@ -446,7 +476,9 @@ impl Placed {
             s.space.comps().clamp(1, COMPONENTS_MAX)
         };
         let mut domain = [0.0, 1.0];
-        if s.funcs.is_some() && let Some(d) = m.decode.get(2) {
+        if s.funcs.is_some()
+            && let Some(d) = m.decode.get(2)
+        {
             domain = *d;
         }
         let ramp = s.funcs.is_some().then(|| s.ramp(domain));
@@ -609,8 +641,22 @@ impl Placed {
             // Into a grid: g[row][column], rows along the first side.
             let mut g = [[[0.0; 2]; 4]; 4];
             let around = [
-                (0, 0), (0, 1), (0, 2), (0, 3), (1, 3), (2, 3), (3, 3), (3, 2),
-                (3, 1), (3, 0), (2, 0), (1, 0), (1, 1), (1, 2), (2, 2), (2, 1),
+                (0, 0),
+                (0, 1),
+                (0, 2),
+                (0, 3),
+                (1, 3),
+                (2, 3),
+                (3, 3),
+                (3, 2),
+                (3, 1),
+                (3, 0),
+                (2, 0),
+                (1, 0),
+                (1, 1),
+                (1, 2),
+                (2, 2),
+                (2, 1),
             ];
             for (i, &(a, b)) in around.iter().enumerate().take(total) {
                 g[a][b] = p[i];
@@ -618,14 +664,26 @@ impl Placed {
             if !tensor {
                 for k in 0..2 {
                     let v = |a: usize, b: usize| g[a][b][k];
-                    let i11 = (-4.0 * v(0, 0) + 6.0 * (v(0, 1) + v(1, 0)) - 2.0 * (v(0, 3) + v(3, 0))
-                        + 3.0 * (v(3, 1) + v(1, 3)) - v(3, 3)) / 9.0;
-                    let i12 = (-4.0 * v(0, 3) + 6.0 * (v(0, 2) + v(1, 3)) - 2.0 * (v(0, 0) + v(3, 3))
-                        + 3.0 * (v(3, 2) + v(1, 0)) - v(3, 0)) / 9.0;
-                    let i21 = (-4.0 * v(3, 0) + 6.0 * (v(3, 1) + v(2, 0)) - 2.0 * (v(3, 3) + v(0, 0))
-                        + 3.0 * (v(0, 1) + v(2, 3)) - v(0, 3)) / 9.0;
-                    let i22 = (-4.0 * v(3, 3) + 6.0 * (v(3, 2) + v(2, 3)) - 2.0 * (v(3, 0) + v(0, 3))
-                        + 3.0 * (v(0, 2) + v(2, 0)) - v(0, 0)) / 9.0;
+                    let i11 = (-4.0 * v(0, 0) + 6.0 * (v(0, 1) + v(1, 0))
+                        - 2.0 * (v(0, 3) + v(3, 0))
+                        + 3.0 * (v(3, 1) + v(1, 3))
+                        - v(3, 3))
+                        / 9.0;
+                    let i12 = (-4.0 * v(0, 3) + 6.0 * (v(0, 2) + v(1, 3))
+                        - 2.0 * (v(0, 0) + v(3, 3))
+                        + 3.0 * (v(3, 2) + v(1, 0))
+                        - v(3, 0))
+                        / 9.0;
+                    let i21 = (-4.0 * v(3, 0) + 6.0 * (v(3, 1) + v(2, 0))
+                        - 2.0 * (v(3, 3) + v(0, 0))
+                        + 3.0 * (v(0, 1) + v(2, 3))
+                        - v(0, 3))
+                        / 9.0;
+                    let i22 = (-4.0 * v(3, 3) + 6.0 * (v(3, 2) + v(2, 3))
+                        - 2.0 * (v(3, 0) + v(0, 3))
+                        + 3.0 * (v(0, 2) + v(2, 0))
+                        - v(0, 0))
+                        / 9.0;
                     g[1][1][k] = i11;
                     g[1][2][k] = i12;
                     g[2][1][k] = i21;

@@ -442,7 +442,14 @@ impl Compiler {
                 let c = [x.lo * y.lo, x.lo * y.hi, x.hi * y.lo, x.hi * y.hi];
                 if a == b {
                     let top = c[0].max(c[3]);
-                    (if x.lo <= 0.0 && x.hi >= 0.0 { 0.0 } else { c[0].min(c[3]) }, top)
+                    (
+                        if x.lo <= 0.0 && x.hi >= 0.0 {
+                            0.0
+                        } else {
+                            c[0].min(c[3])
+                        },
+                        top,
+                    )
                 } else {
                     (
                         c.iter().copied().fold(f64::INFINITY, f64::min),
@@ -667,7 +674,14 @@ impl Compiler {
             return self.constant(f64::from(v), ty);
         }
         let (lo, hi) = if x.lo >= 0.0 && y.lo >= 0.0 {
-            let bits = |v: f64| f64::from((v as u32).checked_add(1).map_or(u32::MAX, u32::next_power_of_two) - 1);
+            let bits = |v: f64| {
+                f64::from(
+                    (v as u32)
+                        .checked_add(1)
+                        .map_or(u32::MAX, u32::next_power_of_two)
+                        - 1,
+                )
+            };
             let hi = match op {
                 Op::And => x.hi.min(y.hi),
                 _ => bits(x.hi.max(y.hi)).min(I32_MAX),
@@ -1250,7 +1264,11 @@ impl Program {
             for (v, i) in x.iter_mut().zip(inputs) {
                 *v = i[l];
             }
-            interpret(&self.code, &x[..inputs.len().min(32)], &mut y[..self.outs.min(32)]);
+            interpret(
+                &self.code,
+                &x[..inputs.len().min(32)],
+                &mut y[..self.outs.min(32)],
+            );
             for (o, v) in outs.iter_mut().zip(&y) {
                 o[l] = *v;
             }
@@ -1424,7 +1442,11 @@ fn fuse(ins: Vec<Ins>) -> (Vec<Ins>, Vec<[i32; 3]>) {
             let k1 = if p.m == M::MulIK { p.k as i32 } else { 0 };
             moved[at + 1..at + 4].fill(out.len());
             out.push(Ins {
-                m: if p.m == M::MulIK { M::RoundK } else { M::RoundSq },
+                m: if p.m == M::MulIK {
+                    M::RoundK
+                } else {
+                    M::RoundSq
+                },
                 d: p.d,
                 a: p.a,
                 b: if r.a == p.d { r.b } else { r.a },
@@ -1724,12 +1746,7 @@ fn each1<A: Copy, D>(d: &mut [D; LANES], a: &[A; LANES], f: impl Fn(A) -> D) {
     }
 }
 #[inline(always)]
-fn each2<A: Copy, D>(
-    d: &mut [D; LANES],
-    a: &[A; LANES],
-    b: &[A; LANES],
-    f: impl Fn(A, A) -> D,
-) {
+fn each2<A: Copy, D>(d: &mut [D; LANES], a: &[A; LANES], b: &[A; LANES], f: impl Fn(A, A) -> D) {
     for l in 0..LANES {
         d[l] = f(a[l], b[l]);
     }
@@ -2055,13 +2072,25 @@ mod tests {
             (b"{ sin exch 60 cos exch pop }", &[1.0, 30.0], &[0.5]),
             (b"{ 1 atan }", &[1.0], &[45.0]),
             (b"{ 50000 cvi mul cvr 2 div }", &[100_000.0], &[2.5e9]),
-            (b"{ +3 exp 2 index 3 index eq not { 1 } { 0 } ifelse 3 1 roll }", &[7.0, 8.0, 2.0], &[0.0]),
+            (
+                b"{ +3 exp 2 index 3 index eq not { 1 } { 0 } ifelse 3 1 roll }",
+                &[7.0, 8.0, 2.0],
+                &[0.0],
+            ),
         ];
         for (src, x, want) in cases.iter().take(11) {
             let (fast, slow) = both(src, x, want.len());
             for ((f, s), w) in fast.iter().zip(&slow).zip(*want) {
-                assert!((f - w).abs() < 1e-9, "{:?}: {f} != {w}", String::from_utf8_lossy(src));
-                assert!((s - w).abs() < 1e-9, "{:?}: {s} != {w}", String::from_utf8_lossy(src));
+                assert!(
+                    (f - w).abs() < 1e-9,
+                    "{:?}: {f} != {w}",
+                    String::from_utf8_lossy(src)
+                );
+                assert!(
+                    (s - w).abs() < 1e-9,
+                    "{:?}: {s} != {w}",
+                    String::from_utf8_lossy(src)
+                );
             }
         }
     }
@@ -2082,7 +2111,13 @@ mod tests {
         }
         src.extend_from_slice(b"}");
         assert!(Program::compile(&src, &[[0.0, 1.0]], 1).is_some());
-        for bad in [&b"{ { 1 } }"[..], b"{ 1 { 2 } ifelse }", b"{ foo }", b"", b"{ 1 2 { if }"] {
+        for bad in [
+            &b"{ { 1 } }"[..],
+            b"{ 1 { 2 } ifelse }",
+            b"{ foo }",
+            b"",
+            b"{ 1 2 { if }",
+        ] {
             assert!(Program::compile(bad, &[[0.0, 1.0]], 1).is_none());
         }
     }

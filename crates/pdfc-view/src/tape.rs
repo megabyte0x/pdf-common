@@ -45,7 +45,11 @@ impl Tracer {
     }
 
     fn last(&self) -> Option<Verb> {
-        if self.is_empty() { None } else { self.path.verbs.last().copied() }
+        if self.is_empty() {
+            None
+        } else {
+            self.path.verbs.last().copied()
+        }
     }
 
     // A move after a move replaces it.
@@ -120,7 +124,11 @@ impl Tracer {
             }
             b"v" => {
                 if let Some(&[c, d, e, f]) = tail(4) {
-                    let p = if self.is_empty() { None } else { self.path.pts.last() };
+                    let p = if self.is_empty() {
+                        None
+                    } else {
+                        self.path.pts.last()
+                    };
                     self.curve(p.copied().unwrap_or([c, d]), [c, d], [e, f]);
                 }
             }
@@ -150,7 +158,9 @@ impl Tracer {
         self.rect = run.rect && self.is_empty();
         self.unmove();
         let part = |r: [u32; 2]| r[0] as usize..r[1] as usize;
-        self.path.verbs.extend_from_slice(&from.verbs[part(run.verbs)]);
+        self.path
+            .verbs
+            .extend_from_slice(&from.verbs[part(run.verbs)]);
         self.path.pts.extend_from_slice(&from.pts[part(run.pts)]);
         self.start = run.start;
         let b = run.bounds;
@@ -289,16 +299,18 @@ impl Tape {
                     return Some([from as u32, self.parts.len() as u32]);
                 }
                 Some(b'(') => Some(Part::Text(self.text(lex))),
-                Some(b'<') if lex.buf.get(lex.pos + 1) != Some(&b'<') => Some(Part::Text(self.text(lex))),
-                Some(b'0'..=b'9' | b'+' | b'-' | b'.') => {
-                    match number(&lex.buf[lex.pos..]) {
-                        Some((v, _, _, n)) if !matches!(lex.buf.get(lex.pos + n), Some(b'e' | b'E')) => {
-                            lex.pos += n;
-                            Some(Part::Shift(v))
-                        }
-                        _ => None,
-                    }
+                Some(b'<') if lex.buf.get(lex.pos + 1) != Some(&b'<') => {
+                    Some(Part::Text(self.text(lex)))
                 }
+                Some(b'0'..=b'9' | b'+' | b'-' | b'.') => match number(&lex.buf[lex.pos..]) {
+                    Some((v, _, _, n))
+                        if !matches!(lex.buf.get(lex.pos + n), Some(b'e' | b'E')) =>
+                    {
+                        lex.pos += n;
+                        Some(Part::Shift(v))
+                    }
+                    _ => None,
+                },
                 _ => None,
             };
             if let Some(p) = part {
@@ -355,7 +367,11 @@ impl Tape {
             let Some(&b) = data.get(lex.pos) else {
                 let cut = !last && data[from.min(data.len())..].contains(&b'%');
                 let ended = matches!(data.last(), Some(b'\n' | b'\r'));
-                break if cut && !ended { End::Open(from) } else { End::Done };
+                break if cut && !ended {
+                    End::Open(from)
+                } else {
+                    End::Done
+                };
             };
             let begin = lex.pos;
             match b {
@@ -397,7 +413,11 @@ impl Tape {
                     {
                         kept = Held::Parts(r);
                     } else {
-                        let o = if b == b'/' { Some(self.name(&mut lex)) } else { lex.object(false) };
+                        let o = if b == b'/' {
+                            Some(self.name(&mut lex))
+                        } else {
+                            lex.object(false)
+                        };
                         if lex.pos < data.len() || last {
                             self.release(&mut held);
                             if let Some(o) = o

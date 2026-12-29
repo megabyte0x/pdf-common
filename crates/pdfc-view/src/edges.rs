@@ -1,9 +1,9 @@
 //! From paths to device-space line segments: flattening, strokes, dashes.
 use crate::list::{BAND_ROWS, Geom};
+use crate::path::{Matrix, Path, Verb};
 use crate::raster::border;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicUsize;
-use crate::path::{Matrix, Path, Verb};
 
 /// Largest distance in pixels between a curve and its segments.
 pub(crate) const FLATNESS: f64 = 0.08;
@@ -135,10 +135,17 @@ impl Kept {
         };
         let range = |ends: &[u32]| {
             let end = ends.get(i).copied().unwrap_or(0) as usize;
-            let start = if i == 0 { 0 } else { ends.get(i - 1).copied().unwrap_or(0) as usize };
+            let start = if i == 0 {
+                0
+            } else {
+                ends.get(i - 1).copied().unwrap_or(0) as usize
+            };
             start.min(end)..end
         };
-        (&self.edges[range(&self.ends)], &self.specks[range(&self.speck_ends)])
+        (
+            &self.edges[range(&self.ends)],
+            &self.specks[range(&self.speck_ends)],
+        )
     }
 }
 
@@ -1088,7 +1095,11 @@ fn dashed(
         return;
     }
     let count = style.dash.len();
-    let period = if count.is_multiple_of(2) { sum } else { sum * 2.0 };
+    let period = if count.is_multiple_of(2) {
+        sum
+    } else {
+        sum * 2.0
+    };
     // Where in the pattern a distance falls: index, what is left, ink or gap.
     let at = |d: f64| -> (usize, f64) {
         let mut r = (d + style.phase).rem_euclid(period);

@@ -50,7 +50,13 @@ pub(crate) struct Book {
 
 impl Book {
     /// The mask of a glyph; `m` places its outline, `pen` is working memory.
-    pub(crate) fn mask(&self, key: Key, outline: &Arc<Path>, m: &Matrix, pen: &mut Pen) -> Arc<Mask> {
+    pub(crate) fn mask(
+        &self,
+        key: Key,
+        outline: &Arc<Path>,
+        m: &Matrix,
+        pen: &mut Pen,
+    ) -> Arc<Mask> {
         let mixed = (key.0 >> 4) ^ (usize::from(key.2) << 2) ^ usize::from(key.3);
         let shard = &self.shards[mixed % SHARDS];
         if let Some(g) = lock(shard).get(&key) {

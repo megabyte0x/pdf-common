@@ -1,7 +1,9 @@
 //! Tiling patterns: copies of a cell, a texture of it, or its mean color.
 use crate::color::Rgb;
 use crate::doc::Document;
-use crate::list::{Blend, Copies, fresh_id, Box4, List, Paint, Px, Shade, ShadeScratch, hollow, meet, outward};
+use crate::list::{
+    Blend, Box4, Copies, List, Paint, Px, Shade, ShadeScratch, fresh_id, hollow, meet, outward,
+};
 use crate::obj::Stream;
 use crate::paint::Painter;
 use crate::path::Matrix;
@@ -102,7 +104,12 @@ impl Tile {
     ) -> Option<Self> {
         let d = &s.dict;
         let b = doc.nums(&doc.get(d, b"BBox"), 4).filter(|b| b.len() == 4)?;
-        let bbox = [b[0].min(b[2]), b[1].min(b[3]), b[0].max(b[2]), b[1].max(b[3])];
+        let bbox = [
+            b[0].min(b[2]),
+            b[1].min(b[3]),
+            b[0].max(b[2]),
+            b[1].max(b[3]),
+        ];
         let step = |k: &[u8], size: f64| {
             let v = doc.num(d, k).unwrap_or(size).abs();
             if v > 0.0 && v.is_finite() { v } else { size }
@@ -170,7 +177,12 @@ impl Tile {
                     ],
                     limit,
                 );
-                u = [u[0].min(r[0]), u[1].min(r[1]), u[2].max(r[2]), u[3].max(r[3])];
+                u = [
+                    u[0].min(r[0]),
+                    u[1].min(r[1]),
+                    u[2].max(r[2]),
+                    u[3].max(r[3]),
+                ];
             }
             cell_view = meet(cell_view, u);
         }
@@ -216,7 +228,11 @@ impl Tile {
                 }
                 let o = self.offset(i, j);
                 let c = self.matrix.bounds(self.bbox);
-                if c[0] + o[0] < b[2] && c[2] + o[0] > b[0] && c[1] + o[1] < b[3] && c[3] + o[1] > b[1] {
+                if c[0] + o[0] < b[2]
+                    && c[2] + o[0] > b[0]
+                    && c[1] + o[1] < b[3]
+                    && c[3] + o[1] > b[1]
+                {
                     out.push([i, j]);
                     if out.len() as i64 >= max {
                         return out;
@@ -295,7 +311,12 @@ fn inked(list: &List, within: Box4) -> Box4 {
     for i in list.batches.iter().flat_map(|b| &b.items) {
         let r = i.bounds;
         if !hollow(r) {
-            b = [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])];
+            b = [
+                b[0].min(r[0]),
+                b[1].min(r[1]),
+                b[2].max(r[2]),
+                b[3].max(r[3]),
+            ];
         }
     }
     meet(b, within)
@@ -611,14 +632,19 @@ impl Shade for Copied {
         if looks.into_iter().any(|l| l.blend != Blend::Normal) {
             return None;
         }
-        let cells = self.tile.cells(self.view.map(f64::from), DIRECT_CELLS_MAX + 1);
+        let cells = self
+            .tile
+            .cells(self.view.map(f64::from), DIRECT_CELLS_MAX + 1);
         if cells.len() as i64 > DIRECT_CELLS_MAX {
             return None;
         }
         let ink = inked(&self.list, [i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
         Some(Copies {
             list: self.list.clone(),
-            at: cells.into_iter().map(|[i, j]| self.tile.offset(i, j)).collect(),
+            at: cells
+                .into_iter()
+                .map(|[i, j]| self.tile.offset(i, j))
+                .collect(),
             bounds: ink.map(f64::from),
         })
     }

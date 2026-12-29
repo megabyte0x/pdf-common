@@ -135,7 +135,10 @@ impl Feed {
             rest.push(b'\n');
             self.push(i, rest);
             let mut state = lock(&self.state);
-            if let Some(q) = i.checked_sub(state.done).and_then(|i| state.streams.get_mut(i)) {
+            if let Some(q) = i
+                .checked_sub(state.done)
+                .and_then(|i| state.streams.get_mut(i))
+            {
                 q.complete = true;
             }
             drop(state);
@@ -160,7 +163,10 @@ impl Feed {
         if state.closed {
             return;
         }
-        if let Some(q) = stream.checked_sub(state.done).and_then(|i| state.streams.get_mut(i)) {
+        if let Some(q) = stream
+            .checked_sub(state.done)
+            .and_then(|i| state.streams.get_mut(i))
+        {
             q.slots.push_back(Slot::Raw(data));
         }
         drop(state);
@@ -196,7 +202,9 @@ impl Feed {
         let end = tape.read(&data, 0, usize::MAX, false);
         let piece = Box::new(Piece { data, tape, end });
         let mut state = lock(&self.state);
-        if let Some(q) = stream.checked_sub(state.done).and_then(|i| state.streams.get_mut(i))
+        if let Some(q) = stream
+            .checked_sub(state.done)
+            .and_then(|i| state.streams.get_mut(i))
             && let Some(slot) = number.checked_sub(q.gone).and_then(|i| q.slots.get_mut(i))
         {
             *slot = Slot::Read(piece);

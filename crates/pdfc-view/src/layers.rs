@@ -112,7 +112,9 @@ impl Layers {
         }
         *left -= 1;
         let op = doc.resolve(&a[0]);
-        let mut rest = a[1..].iter().map(|e| self.expression(doc, e, depth + 1, left));
+        let mut rest = a[1..]
+            .iter()
+            .map(|e| self.expression(doc, e, depth + 1, left));
         match op.name() {
             Some(b"And") => rest.all(|v| v),
             Some(b"Or") => rest.any(|v| v),

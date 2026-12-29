@@ -160,7 +160,13 @@ impl Raster {
         self.live.clear();
         self.pending.clear();
         self.ended.clear();
-        for v in [&mut self.acc, &mut self.cov, &mut self.cuts, &mut self.flat, &mut self.specks] {
+        for v in [
+            &mut self.acc,
+            &mut self.cov,
+            &mut self.cuts,
+            &mut self.flat,
+            &mut self.specks,
+        ] {
             if v.capacity() > most {
                 *v = Vec::new();
             }
@@ -302,9 +308,7 @@ impl Raster {
                     .iter()
                     .map(|i| Active::new(&edges[*i as usize], fx)),
             );
-            if self.sampled
-                && self.sample_row(even_odd, top + 0.5, x0)
-            {
+            if self.sampled && self.sample_row(even_odd, top + 0.5, x0) {
                 let y = y0 + r as i32;
                 if specks.is_empty() {
                     if !self.spans.is_empty() {
@@ -633,12 +637,7 @@ impl Raster {
             wind += c.dir;
             let after = inside(wind, even_odd);
             if before != after {
-                border(
-                    &mut self.acc,
-                    c.top,
-                    c.bottom,
-                    if after { h } else { -h },
-                );
+                border(&mut self.acc, c.top, c.bottom, if after { h } else { -h });
             }
         }
     }

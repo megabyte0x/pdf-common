@@ -75,7 +75,9 @@ fn main() -> ExitCode {
         start.elapsed().as_secs_f64(),
         doc.page_count()
     );
-    let limit = std::env::var("PDFC_TIME_LIMIT").ok().and_then(|v| v.parse().ok());
+    let limit = std::env::var("PDFC_TIME_LIMIT")
+        .ok()
+        .and_then(|v| v.parse().ok());
     let options = RenderOptions {
         time_limit: Some(Duration::from_secs(limit.unwrap_or(36))),
         refine: Some(REFINE_FOR),
@@ -103,10 +105,11 @@ fn main() -> ExitCode {
                     image.height
                 );
                 let head = format!("P6\n{} {}\n255\n", image.width, image.height);
-                let saved = std::fs::File::create(format!("{prefix}_p{n}.ppm")).and_then(|mut f| {
-                    f.write_all(head.as_bytes())?;
-                    f.write_all(&image.rgb)
-                });
+                let saved =
+                    std::fs::File::create(format!("{prefix}_p{n}.ppm")).and_then(|mut f| {
+                        f.write_all(head.as_bytes())?;
+                        f.write_all(&image.rgb)
+                    });
                 if saved.is_err() {
                     code = ExitCode::FAILURE;
                 }

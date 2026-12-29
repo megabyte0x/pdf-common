@@ -42,14 +42,23 @@ impl Stores {
 
     /// Something made from a dictionary, told apart from others made from
     /// the same one by `kind`.
-    pub(crate) fn get<T: Send + Sync + 'static>(&self, dict: &Arc<Dict>, kind: u64) -> Option<Arc<T>> {
+    pub(crate) fn get<T: Send + Sync + 'static>(
+        &self,
+        dict: &Arc<Dict>,
+        kind: u64,
+    ) -> Option<Arc<T>> {
         let v = lock(&self.others)
             .get(&(Arc::as_ptr(dict) as usize, kind))?
             .1
             .clone();
         v.downcast().ok()
     }
-    pub(crate) fn keep<T: Send + Sync + 'static>(&self, dict: &Arc<Dict>, kind: u64, value: Arc<T>) {
+    pub(crate) fn keep<T: Send + Sync + 'static>(
+        &self,
+        dict: &Arc<Dict>,
+        kind: u64,
+        value: Arc<T>,
+    ) {
         let mut map = lock(&self.others);
         if map.len() >= OTHERS_MAX {
             map.clear();

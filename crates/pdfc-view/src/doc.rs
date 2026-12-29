@@ -5,9 +5,9 @@ use crate::lex::{Lexer, Tok, is_regular, is_space, number};
 use crate::obj::{Data, Dict, Name, Obj, Stream};
 use crate::sync::lock;
 use std::collections::{HashMap, HashSet};
-use std::thread::ThreadId;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::ThreadId;
 
 /// Object numbers below this live in a flat table.
 const DENSE_OBJECTS_MAX: usize = 16_777_216;
@@ -194,7 +194,11 @@ impl Page {
     pub fn size(&self) -> (f64, f64) {
         let w = (self.bounds[2] - self.bounds[0]) * self.user_unit;
         let h = (self.bounds[3] - self.bounds[1]) * self.user_unit;
-        if self.rotate % 180 == 90 { (h, w) } else { (w, h) }
+        if self.rotate % 180 == 90 {
+            (h, w)
+        } else {
+            (w, h)
+        }
     }
 }
 
@@ -994,11 +998,7 @@ impl Document {
                 Some(c) if c > 0 && d.raw(b"Kids").is_some() => {
                     let c = c as usize;
                     // A small document's count is checked by walking it.
-                    if c <= 64 {
-                        self.count_pages(c)
-                    } else {
-                        c
-                    }
+                    if c <= 64 { self.count_pages(c) } else { c }
                 }
                 _ => self.count_pages(usize::MAX),
             }
@@ -1257,7 +1257,9 @@ fn end_by_endobj(d: &[u8], start: usize) -> usize {
 
 // Given the position of "obj", finds the "N G" before it.
 fn object_header_before(d: &[u8], at: usize) -> Option<(u32, usize)> {
-    if d.get(at + 3).is_some_and(|&b| is_regular(b) && !b.is_ascii_digit()) {
+    if d.get(at + 3)
+        .is_some_and(|&b| is_regular(b) && !b.is_ascii_digit())
+    {
         return None;
     }
     let mut p = at;

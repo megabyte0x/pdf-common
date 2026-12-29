@@ -161,7 +161,10 @@ pub(crate) enum Shape {
     },
     /// Glyphs filled one by one; the matrix places them but for their
     /// position.
-    Glyphs { range: [u32; 2], matrix: u32 },
+    Glyphs {
+        range: [u32; 2],
+        matrix: u32,
+    },
     /// Shapes far smaller than a pixel.
     Dots([u32; 2]),
     Push(Box<Group>),
@@ -257,7 +260,9 @@ pub(crate) struct SoftMask {
 
 impl fmt::Debug for SoftMask {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SoftMask").field("id", &self.id).finish_non_exhaustive()
+        f.debug_struct("SoftMask")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
     }
 }
 

@@ -595,7 +595,11 @@ fn only_flate<'a>(doc: &'a Document, s: &Stream) -> Option<&'a [u8]> {
         _ => false,
     };
     let plain = s.dict.raw(b"DecodeParms").is_none_or(Obj::is_null);
-    if doc.crypt.is_none() && single && plain { doc.data.get(a..b) } else { None }
+    if doc.crypt.is_none() && single && plain {
+        doc.data.get(a..b)
+    } else {
+        None
+    }
 }
 
 /// Decodes like [`decode_plain`], handing over the bytes as they come.

@@ -25,10 +25,10 @@ mod tests;
 mod truetype;
 mod type1;
 
-use crate::path::Dot;
 use crate::doc::Document;
 use crate::filter::decode_plain;
 use crate::obj::{Dict, Obj, Stream};
+use crate::path::Dot;
 use crate::path::{Matrix, Path};
 use crate::sync::lock;
 use composite::Composite;
@@ -351,7 +351,10 @@ impl Font {
 
     /// The characters of a text as points, for fonts with one byte for each
     /// that are written from left to right.
-    pub(crate) fn grains<'a>(&'a self, text: &'a [u8]) -> Option<impl Iterator<Item = (u8, &'a Grain)>> {
+    pub(crate) fn grains<'a>(
+        &'a self,
+        text: &'a [u8],
+    ) -> Option<impl Iterator<Item = (u8, &'a Grain)>> {
         if !matches!(self.kind, Kind::Simple(_)) || self.vertical || self.type3.is_some() {
             return None;
         }

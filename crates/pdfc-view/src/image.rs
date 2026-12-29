@@ -55,7 +55,9 @@ pub(crate) struct Image {
 
 impl std::fmt::Debug for Image {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Image").field("header", &self.header).finish_non_exhaustive()
+        f.debug_struct("Image")
+            .field("header", &self.header)
+            .finish_non_exhaustive()
     }
 }
 
@@ -79,11 +81,7 @@ impl Plate {
         let mut data = Vec::with_capacity(w * h * n);
         let mut sums = vec![0u32; self.w * n];
         let k = 1.0 / (by[0] * by[1]) as f32;
-        for rows in self
-            .data
-            .chunks_exact(self.w * n * by[1])
-            .take(h)
-        {
+        for rows in self.data.chunks_exact(self.w * n * by[1]).take(h) {
             sums.fill(0);
             for r in rows.chunks_exact(self.w * n) {
                 for (s, v) in sums.iter_mut().zip(r) {
@@ -137,8 +135,10 @@ impl Image {
         let mut header = Header {
             w: side(get(b"Width", b"W")).unwrap_or(0) as usize,
             h: side(get(b"Height", b"H")).unwrap_or(0) as usize,
-            bits: get(b"BitsPerComponent", b"BPC").int().unwrap_or(if stencil { 1 } else { 8 }).clamp(1, 16)
-                as u32,
+            bits: get(b"BitsPerComponent", b"BPC")
+                .int()
+                .unwrap_or(if stencil { 1 } else { 8 })
+                .clamp(1, 16) as u32,
             space: None,
             decode: doc
                 .nums(&get(b"Decode", b"D"), 2 * COMPONENTS_MAX)
@@ -209,7 +209,9 @@ impl Image {
 // JPEG 2000 images carry their size.
 fn is_self_sized(doc: &Document, d: &Dict) -> bool {
     match doc.get2(d, b"Filter", b"F") {
-        Obj::Arr(a) => a.last().is_some_and(|v| doc.resolve(v).name() == Some(b"JPXDecode")),
+        Obj::Arr(a) => a
+            .last()
+            .is_some_and(|v| doc.resolve(v).name() == Some(b"JPXDecode")),
         v => v.name() == Some(b"JPXDecode"),
     }
 }
@@ -277,13 +279,16 @@ impl Image {
         let h = &self.header;
         let opened = filter::open(doc, &self.stream);
         let space = |n: usize| {
-            h.space.clone().filter(|s| s.comps() == n || n == 0).unwrap_or_else(|| {
-                Arc::new(match n {
-                    1 | 2 => Space::Gray,
-                    4 => Space::Cmyk,
-                    _ => Space::Rgb,
+            h.space
+                .clone()
+                .filter(|s| s.comps() == n || n == 0)
+                .unwrap_or_else(|| {
+                    Arc::new(match n {
+                        1 | 2 => Space::Gray,
+                        4 => Space::Cmyk,
+                        _ => Space::Rgb,
+                    })
                 })
-            })
         };
         let whole = |w: usize, hh: usize, comps: usize, bits: u32, data: Vec<u8>| Rows {
             w,
@@ -306,7 +311,11 @@ impl Image {
                     h: h.h,
                     comps,
                     bits: h.bits,
-                    stride: h.w.checked_mul(comps)?.checked_mul(h.bits as usize)?.div_ceil(8),
+                    stride: h
+                        .w
+                        .checked_mul(comps)?
+                        .checked_mul(h.bits as usize)?
+                        .div_ceil(8),
                     from: From::Pipe(opened.pipe, Vec::new(), 0),
                 },
                 space: s,
@@ -319,7 +328,13 @@ impl Image {
                 let transform = parms.as_ref().and_then(|p| doc.int(p, b"ColorTransform"));
                 let img = jpeg(data, transform, want)?;
                 let comps = img.format.channels();
-                whole(img.width as usize, img.height as usize, comps, 8, img.pixels)
+                whole(
+                    img.width as usize,
+                    img.height as usize,
+                    comps,
+                    8,
+                    img.pixels,
+                )
             }
             Codec::Jpx => return self.jpx(&data, want),
             Codec::Jbig2 => {
@@ -383,7 +398,11 @@ impl Image {
             Some(s) if s.comps() <= n && s.comps() > 0 => s.clone(),
             _ => Arc::new(own),
         };
-        let take = if self.header.stencil { 1 } else { space.comps().min(n) };
+        let take = if self.header.stencil {
+            1
+        } else {
+            space.comps().min(n)
+        };
         let indexed = matches!(*space, Space::Indexed { .. });
         let (w, h) = (img.width as usize, img.height as usize);
         // To eight bits, palette indices as they are.
@@ -442,12 +461,7 @@ impl Image {
     }
 }
 
-fn fax(
-    doc: &Document,
-    data: &[u8],
-    parms: Option<&Arc<Dict>>,
-    h: &Header,
-) -> Option<Vec<u8>> {
+fn fax(doc: &Document, data: &[u8], parms: Option<&Arc<Dict>>, h: &Header) -> Option<Vec<u8>> {
     let int = |k: &[u8], default: i64| parms.and_then(|p| doc.int(p, k)).unwrap_or(default);
     let flag = |k: &[u8], default: bool| match parms.map(|p| doc.get(p, k)) {
         Some(Obj::Bool(b)) => b,
@@ -492,9 +506,14 @@ fn fax(
                 rows: if eob { p.rows } else { rows },
                 ..p
             };
-            if let Ok((v, _)) =
-                pdfc_ccitt::decode_with_recovery(data, columns, rows, q, DECODED_BYTES_MAX, u32::MAX)
-            {
+            if let Ok((v, _)) = pdfc_ccitt::decode_with_recovery(
+                data,
+                columns,
+                rows,
+                q,
+                DECODED_BYTES_MAX,
+                u32::MAX,
+            ) {
                 got = Some(v);
                 break;
             }
@@ -526,7 +545,10 @@ fn name_rgb(data: &mut [u8]) {
             p += 1;
             continue;
         }
-        let (mark, len) = (data[p + 1], usize::from(data[p + 2]) << 8 | usize::from(data[p + 3]));
+        let (mark, len) = (
+            data[p + 1],
+            usize::from(data[p + 2]) << 8 | usize::from(data[p + 3]),
+        );
         // The component ids are three bytes apart in a frame header and two
         // in a scan header.
         let (first, step) = match mark {
@@ -560,7 +582,10 @@ fn jpeg(
 ) -> Option<pdfc_jpeg::DecodedImage> {
     use pdfc_jpeg::{ColorSpace, DecodeOptions, Limits, OutputFormat, Scale};
     // Leading garbage before the image.
-    let start = data.windows(2).take(1 << 16).position(|w| w == [0xff, 0xd8])?;
+    let start = data
+        .windows(2)
+        .take(1 << 16)
+        .position(|w| w == [0xff, 0xd8])?;
     data.drain(..start);
     let limits = Limits {
         max_pixels: 1 << 31,
@@ -569,7 +594,9 @@ fn jpeg(
     };
     let mut meta = pdfc_jpeg::read_metadata(&data, &limits).ok()?;
     // A JFIF header settles the colors: its images are YCC.
-    let jfif = data[..data.len().min(32)].windows(5).any(|w| w == b"JFIF\0");
+    let jfif = data[..data.len().min(32)]
+        .windows(5)
+        .any(|w| w == b"JFIF\0");
     let mut adobe = pdfc_jpeg::read_info(&data).ok()?.adobe_transform;
     if let (Some(t), None, false) = (transform, adobe, jfif) {
         // Say it the way the file itself could have.
@@ -728,7 +755,11 @@ impl Converter {
             comps,
             channels,
             kind,
-            key: if key.len() >= comps { key[..comps].to_vec() } else { Vec::new() },
+            key: if key.len() >= comps {
+                key[..comps].to_vec()
+            } else {
+                Vec::new()
+            },
             raw: Vec::new(),
             space: space.clone(),
             decode,
@@ -741,7 +772,9 @@ impl Converter {
         self.raw.clear();
         match self.bits {
             8 => self.raw.extend(row[..n].iter().map(|v| u16::from(*v))),
-            16 => self.raw.extend(row.chunks_exact(2).take(n).map(|v| u16::from(v[0]))),
+            16 => self
+                .raw
+                .extend(row.chunks_exact(2).take(n).map(|v| u16::from(v[0]))),
             b => {
                 let mut acc = 0u32;
                 let mut have = 0;
@@ -753,7 +786,8 @@ impl Converter {
                         have += 8;
                     }
                     have -= b;
-                    self.raw.push(((acc >> have & ((1 << b) - 1)) >> cut) as u16);
+                    self.raw
+                        .push(((acc >> have & ((1 << b) - 1)) >> cut) as u16);
                     acc &= (1 << have) - 1;
                 }
             }
@@ -953,7 +987,10 @@ impl Spans {
 
     fn of(&self, i: usize) -> (usize, &[f32]) {
         let (first, len, at) = self.spans[i];
-        (first as usize, &self.weights[at as usize..(at + len) as usize])
+        (
+            first as usize,
+            &self.weights[at as usize..(at + len) as usize],
+        )
     }
 }
 
@@ -1066,9 +1103,7 @@ impl Scaler {
                 let (a, b) = (w[0], w[w.len() - 1]);
                 let tail = &src[src.len() - C..];
                 for c in 0..C {
-                    sum[c] = mid[c] as f32 * w[1]
-                        + f32::from(src[c]) * a
-                        + f32::from(tail[c]) * b;
+                    sum[c] = mid[c] as f32 * w[1] + f32::from(src[c]) * a + f32::from(tail[c]) * b;
                 }
             } else {
                 for (p, w) in src.chunks_exact(C).zip(w) {
@@ -1179,7 +1214,13 @@ impl Columns {
         let mut out = vec![255; rows * of.h * n];
         let (mut line, mut none) = (Vec::new(), Vec::new());
         for y in 0..of.have.min(of.h) {
-            convert.row(&of.row(y)[skip..][..(rows * bits).div_ceil(8)], rows, None, &mut line, &mut none);
+            convert.row(
+                &of.row(y)[skip..][..(rows * bits).div_ceil(8)],
+                rows,
+                None,
+                &mut line,
+                &mut none,
+            );
             for (to, p) in out[y * n..].chunks_mut(of.h * n).zip(line.chunks_exact(n)) {
                 to[..n].copy_from_slice(p);
             }
@@ -1380,7 +1421,11 @@ impl Image {
         swap: bool,
     ) -> Option<Sampled> {
         let h = &self.header;
-        if (h.w * h.comps() * h.bits as usize).div_ceil(8).checked_mul(h.h)? > RAW_BYTES_MAX {
+        if (h.w * h.comps() * h.bits as usize)
+            .div_ceil(8)
+            .checked_mul(h.h)?
+            > RAW_BYTES_MAX
+        {
             return None;
         }
         let mut matte = None;
@@ -1398,7 +1443,11 @@ impl Image {
             MaskKind::Stencil(m) => Some((m, true)),
             MaskKind::Key(_) => return None,
         };
-        let want = if matte.is_some() { [usize::MAX; 2] } else { want };
+        let want = if matte.is_some() {
+            [usize::MAX; 2]
+        } else {
+            want
+        };
         let opacity = match opacity {
             None => None,
             Some((m, opposite)) => Some(Box::new(Sampled {
@@ -1409,7 +1458,10 @@ impl Image {
         let shared = self.shared.load(std::sync::atomic::Ordering::Relaxed);
         let raw = self.raw(if shared { [usize::MAX; 2] } else { want })?;
         let raw = if swap { Arc::new(raw.turned()) } else { raw };
-        if matte.as_ref().is_some_and(|(_, a)| (a.w, a.h) != (raw.w, raw.h) || a.convert.channels != 1) {
+        if matte
+            .as_ref()
+            .is_some_and(|(_, a)| (a.w, a.h) != (raw.w, raw.h) || a.convert.channels != 1)
+        {
             matte = None;
         }
         Some(Sampled {
@@ -1526,7 +1578,11 @@ impl Placed {
         let u = ends(left, right);
         let v = ends(!top, bottom);
         let span = |k: usize| (r[k + 2] - r[k]).max(1.0) as usize;
-        let want = if swap { [span(1), span(0)] } else { [span(0), span(1)] };
+        let want = if swap {
+            [span(1), span(0)]
+        } else {
+            [span(0), span(1)]
+        };
         let size = if swap { [out[1], out[0]] } else { out };
         // Turned by a quarter, its columns are the rows of the page.
         let (tu, tv) = if swap { (v, u) } else { (u, v) };
@@ -1564,10 +1620,16 @@ impl Placed {
         let plain = w * h <= KEPT_PIXELS_MAX as usize;
         let (color, alpha, keyed) = match &img.mask {
             MaskKind::None if plain => (near(img)?, None, false),
-            MaskKind::Soft(m, None) if plain => (near(img)?, near(m).filter(|m| m.channels == 1), false),
+            MaskKind::Soft(m, None) if plain => {
+                (near(img)?, near(m).filter(|m| m.channels == 1), false)
+            }
             _ => {
                 let fine = |n: usize, want: usize| {
-                    if n > want.saturating_mul(2) { (want * 2).clamp(1, 1 << 13) } else { n }
+                    if n > want.saturating_mul(2) {
+                        (want * 2).clamp(1, 1 << 13)
+                    } else {
+                        n
+                    }
                 };
                 let (w, h) = (fine(w, want[0]), fine(h, want[1]));
                 if w.checked_mul(h)? > 1 << 28 {
@@ -1582,7 +1644,11 @@ impl Placed {
                         data: v.iter().map(|v| (v + 0.5) as u8).collect(),
                     })
                 };
-                (plate(c.color, c.channels), c.alpha.map(|a| plate(a, 1)), c.keyed)
+                (
+                    plate(c.color, c.channels),
+                    c.alpha.map(|a| plate(a, 1)),
+                    c.keyed,
+                )
             }
         };
         Some(Turned {
@@ -1610,7 +1676,6 @@ struct Turned {
     // The color was multiplied by the opacity already.
     keyed: bool,
 }
-
 
 impl Turned {
     fn row(&self, x: f64, y: f64, cov: &[f32], out: &mut [Px]) {
@@ -1716,7 +1781,13 @@ impl Image {
     /// Scales the image onto `out` pixels. Its columns fall on `u` and its
     /// rows on `v`, in target pixels; `want` is how many pixels the whole
     /// image takes.
-    fn fitted(&self, want: [usize; 2], out: [usize; 2], u: [f64; 2], v: [f64; 2]) -> Option<Canvas> {
+    fn fitted(
+        &self,
+        want: [usize; 2],
+        out: [usize; 2],
+        u: [f64; 2],
+        v: [f64; 2],
+    ) -> Option<Canvas> {
         // A mask that has to be undone sample by sample.
         if let MaskKind::Soft(m, Some(matte)) = &self.mask
             && m.header.w == self.header.w
@@ -1946,7 +2017,10 @@ impl Shade for Placed {
                     // A stencil: its gray is what does not show.
                     let mut through = std::mem::take(&mut scratch.stencil);
                     through.clear();
-                    through.extend(out.iter().map(|p| if p[3] > 0.0 { 1.0 - p[0] } else { 0.0 }));
+                    through.extend(
+                        out.iter()
+                            .map(|p| if p[3] > 0.0 { 1.0 - p[0] } else { 0.0 }),
+                    );
                     match paint {
                         Paint::Solid(p) => out.fill([p[0], p[1], p[2], 1.0]),
                         Paint::Shader(s) => {
@@ -1963,7 +2037,10 @@ impl Shade for Placed {
             }
             None => return,
         };
-        let shift = [scratch.shift[0].round() as i32, scratch.shift[1].round() as i32];
+        let shift = [
+            scratch.shift[0].round() as i32,
+            scratch.shift[1].round() as i32,
+        ];
         let b = c.bounds;
         // Pixels at the rim take their color from the nearest inside.
         let y = (y - shift[1]).clamp(b[1], b[3] - 1);
@@ -2018,7 +2095,10 @@ impl Placed {
     ) {
         const K: f32 = 1.0 / 255.0;
         let b = s.bounds;
-        let shift = [scratch.shift[0].round() as i32, scratch.shift[1].round() as i32];
+        let shift = [
+            scratch.shift[0].round() as i32,
+            scratch.shift[1].round() as i32,
+        ];
         // Pixels at the rim take their color from the nearest inside.
         let j = ((y - shift[1]).clamp(b[1], b[3] - 1) - b[1]) as usize;
         let at = |i: usize| ((x + i as i32 - shift[0]).clamp(b[0], b[2] - 1) - b[0]) as usize;

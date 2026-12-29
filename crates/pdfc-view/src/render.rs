@@ -7,8 +7,8 @@ use crate::obj::Obj;
 use crate::paint::{Layer, Painter};
 use crate::path::{Back, Matrix};
 use crate::sync::lock;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -70,7 +70,11 @@ fn scaled(page: &Page, size: [u32; 2], fine: f64) -> [f64; 2] {
     let (w, h) = page.size();
     let k = if w > h { fw / w } else { fh / h };
     let near = |a: f64, b: f64| (a - b).abs() <= 0.5 * fine + 1e-6;
-    if near(w * k, fw) && near(h * k, fh) { [w * k, h * k] } else { [fw, fh] }
+    if near(w * k, fw) && near(h * k, fh) {
+        [w * k, h * k]
+    } else {
+        [fw, fh]
+    }
 }
 
 /// A page drawn once.
@@ -101,7 +105,10 @@ fn gather(from: &[u8], fine: usize, width: usize, sums: &mut [u32], threads: usi
     let part = (sums.len() / row).div_ceil(threads.max(1)).max(1);
     std::thread::scope(|s| {
         let work = |from: &[u8], sums: &mut [u32]| {
-            for (from, sums) in from.chunks_exact(row * fine * fine).zip(sums.chunks_exact_mut(row)) {
+            for (from, sums) in from
+                .chunks_exact(row * fine * fine)
+                .zip(sums.chunks_exact_mut(row))
+            {
                 for line in from.chunks_exact(row * fine) {
                     for (sum, px) in sums.chunks_exact_mut(3).zip(line.chunks_exact(3 * fine)) {
                         for p in px.chunks_exact(3) {
@@ -113,7 +120,10 @@ fn gather(from: &[u8], fine: usize, width: usize, sums: &mut [u32], threads: usi
                 }
             }
         };
-        for (from, sums) in from.chunks(part * row * fine * fine).zip(sums.chunks_mut(part * row)) {
+        for (from, sums) in from
+            .chunks(part * row * fine * fine)
+            .zip(sums.chunks_mut(part * row))
+        {
             s.spawn(move || work(from, sums));
         }
     });
@@ -240,7 +250,10 @@ impl<'b> Stage<'b> {
     // taken.
     fn work(&self, job: &Job, painter: &mut Painter) {
         let batch = &job.batch;
-        while let Some(s) = batch.shaders.get(job.next_shader.fetch_add(1, Ordering::Relaxed)) {
+        while let Some(s) = batch
+            .shaders
+            .get(job.next_shader.fetch_add(1, Ordering::Relaxed))
+        {
             s.prepare();
         }
         while let Some(i) = job.wide.get(job.next_wide.fetch_add(1, Ordering::Relaxed)) {
@@ -276,7 +289,8 @@ impl<'b> Stage<'b> {
 
     fn band(&self, k: usize, job: &Job, band: &mut Band<'b>, painter: &mut Painter) {
         let items = &job.bins[k];
-        if items.is_empty() && !job.last || self.partly.load(Ordering::Relaxed) > self.enough
+        if items.is_empty() && !job.last
+            || self.partly.load(Ordering::Relaxed) > self.enough
             || self.late.load(Ordering::Relaxed)
         {
             return;
@@ -503,7 +517,11 @@ impl Document {
         let mut sums = Vec::new();
         let mut add = |fine: u32, shift: [f64; 2], sums: &mut Vec<u32>, until: Instant| {
             let start = Instant::now();
-            let size = Size { pixels, fine, shift };
+            let size = Size {
+                pixels,
+                fine,
+                shift,
+            };
             let samples = self.pass(page, size, Some(until), u64::MAX, options, Vec::new());
             if !samples.complete {
                 return None;
@@ -517,7 +535,11 @@ impl Document {
                 return false;
             }
             // What is left after this is for a cheaper try.
-            let until = if fine > 4 { end - Duration::from_secs_f64(left() / 3.0) } else { end };
+            let until = if fine > 4 {
+                end - Duration::from_secs_f64(left() / 3.0)
+            } else {
+                end
+            };
             if let Some(t) = add(fine, [0.0; 2], &mut sums, until) {
                 break t;
             }

@@ -11,9 +11,8 @@ use crate::image::{self, Image};
 use crate::layers::Layers;
 use crate::lex::{Lexer, is_regular};
 use crate::list::{
-    BAND_ROWS,
-    Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look, Paint,
-    Pen, Shade, Shape, SoftMask, fresh_id, hollow, outward,
+    BAND_ROWS, Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look,
+    Paint, Pen, Shade, Shape, SoftMask, fresh_id, hollow, outward,
 };
 use crate::obj::{Data, Dict, Obj, Stream};
 use crate::path::{Back, EMPTY, Matrix, Path, Verb, grow, intersect, is_empty};
@@ -361,7 +360,10 @@ impl<'a, 'b> Interp<'a, 'b> {
                 self.run(&d, res);
             }
             Obj::Arr(a) => {
-                let list: Vec<_> = a.iter().filter_map(|o| doc.resolve(o).stream().cloned()).collect();
+                let list: Vec<_> = a
+                    .iter()
+                    .filter_map(|o| doc.resolve(o).stream().cloned())
+                    .collect();
                 if self.large(&list) {
                     self.run_large(list, res);
                     self.state = keep;
@@ -437,7 +439,15 @@ impl<'a, 'b> Interp<'a, 'b> {
             if let End::Open(at) | End::Image(at) = piece.end {
                 let data = std::mem::take(&mut piece.data);
                 let image = matches!(piece.end, End::Image(_));
-                self.go_on(Cow::Owned(data), at, image, Some(feed), &mut own, res, floor);
+                self.go_on(
+                    Cow::Owned(data),
+                    at,
+                    image,
+                    Some(feed),
+                    &mut own,
+                    res,
+                    floor,
+                );
             }
             feed.give_back(piece);
         }
@@ -532,7 +542,9 @@ impl<'a, 'b> Interp<'a, 'b> {
                 return;
             }
             match op {
-                Op::Path(r) => self.trace.append(&tape.runs[*r as usize], &tape.tracer.path),
+                Op::Path(r) => self
+                    .trace
+                    .append(&tape.runs[*r as usize], &tape.tracer.path),
                 Op::Show(r) => {
                     self.show(tape.text_of(*r), res);
                     self.full();
@@ -831,7 +843,8 @@ impl<'a, 'b> Interp<'a, 'b> {
             || self.batch.items.len() > BATCH_ITEMS_MAX
             || self.batch.glyphs.len() > BATCH_POINTS_MAX
             || self.batch.dots.len() > BATCH_POINTS_MAX
-            || self.batch.pts.len() + 16 * self.batch.items.len() + 4 * self.batch.glyphs.len() > BATCH_WORK_MIN
+            || self.batch.pts.len() + 16 * self.batch.items.len() + 4 * self.batch.glyphs.len()
+                > BATCH_WORK_MIN
                 && self.guessed == 0
                 && matches!(&self.output, Output::Press(p) if p.hungry())
         {
@@ -884,7 +897,11 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         if let Some(n) = n {
             let rgb = space.rgb(n);
-            let old = if stroke { &mut self.state.stroke } else { &mut self.state.fill };
+            let old = if stroke {
+                &mut self.state.stroke
+            } else {
+                &mut self.state.fill
+            };
             // The same color again: keep the look.
             if old.rgb == rgb
                 && old.pattern.is_none()
@@ -909,7 +926,11 @@ impl<'a, 'b> Interp<'a, 'b> {
         if self.uncolored {
             return;
         }
-        let old = if stroke { &self.state.stroke } else { &self.state.fill };
+        let old = if stroke {
+            &self.state.stroke
+        } else {
+            &self.state.fill
+        };
         let space = old.space.clone();
         let mut ink = Ink {
             rgb: BLACK,
@@ -922,7 +943,11 @@ impl<'a, 'b> Interp<'a, 'b> {
             ink.rgb = space.rgb(n);
         } else {
             let want = space.comps().min(COMPONENTS_MAX);
-            let n = if n.len() > want { &n[n.len() - want..] } else { n };
+            let n = if n.len() > want {
+                &n[n.len() - want..]
+            } else {
+                n
+            };
             ink.rgb = space.rgb(n);
         }
         self.set_ink(ink, stroke);
@@ -1069,7 +1094,11 @@ impl<'a, 'b> Interp<'a, 'b> {
 
     /// What fills shapes now: `None` when that leaves no mark.
     fn paint(&mut self, stroke: bool) -> Option<Paint> {
-        let ink = if stroke { &self.state.stroke } else { &self.state.fill };
+        let ink = if stroke {
+            &self.state.stroke
+        } else {
+            &self.state.fill
+        };
         if ink.none {
             return None;
         }
@@ -1171,7 +1200,11 @@ impl<'a, 'b> Interp<'a, 'b> {
             return Some(i);
         }
         let paint = self.paint(stroke)?;
-        let alpha = if stroke { self.state.stroke_alpha } else { self.state.fill_alpha };
+        let alpha = if stroke {
+            self.state.stroke_alpha
+        } else {
+            self.state.fill_alpha
+        };
         let i = self.add_look(paint, alpha);
         self.state.looks[usize::from(stroke)] = Some((self.batch_id, i));
         Some(i)
@@ -1354,7 +1387,11 @@ impl<'a, 'b> Interp<'a, 'b> {
     fn reach(&self) -> f64 {
         let s = &self.state.line;
         let (big, _) = self.state.ctm.scales();
-        let corner = if s.join == Join::Miter { s.miter.max(1.5) } else { 1.5 };
+        let corner = if s.join == Join::Miter {
+            s.miter.max(1.5)
+        } else {
+            1.5
+        };
         (s.width / 2.0 * big * corner).max(f64::from(self.shared.fine.max(1))) + 1.0
     }
 
@@ -1488,7 +1525,13 @@ impl<'a, 'b> Interp<'a, 'b> {
 
     /// Begins a group painted as the current state says; inside, the state
     /// starts neutral. Returns where its item is.
-    fn push_group(&mut self, isolated: bool, knockout: bool, alpha: f32, blend: Blend) -> (u64, usize) {
+    fn push_group(
+        &mut self,
+        isolated: bool,
+        knockout: bool,
+        alpha: f32,
+        blend: Blend,
+    ) -> (u64, usize) {
         let bounds = self.seen(self.state.clip.rect).unwrap_or([0; 4]);
         let keep = self.state.blend;
         self.state.blend = blend;
@@ -1504,7 +1547,11 @@ impl<'a, 'b> Interp<'a, 'b> {
             })),
         });
         self.state.fill_alpha = if knockout { self.state.fill_alpha } else { 1.0 };
-        self.state.stroke_alpha = if knockout { self.state.stroke_alpha } else { 1.0 };
+        self.state.stroke_alpha = if knockout {
+            self.state.stroke_alpha
+        } else {
+            1.0
+        };
         self.state.blend = Blend::Normal;
         self.state.mask = None;
         self.state.touch();
@@ -1630,7 +1677,9 @@ impl<'a, 'b> Interp<'a, 'b> {
                 let list = sub.finish();
                 self.stopped |= stopped;
                 match list {
-                    Some(l) if !stopped => self.shared.stamps.add(&at, &l, view, self.shared.fine > 0),
+                    Some(l) if !stopped => {
+                        self.shared.stamps.add(&at, &l, view, self.shared.fine > 0)
+                    }
                     _ => return false,
                 }
             }
@@ -1671,7 +1720,10 @@ impl<'a, 'b> Interp<'a, 'b> {
         for d in &l.dash {
             d.to_bits().hash(&mut h);
         }
-        st.font.as_ref().map(|f| Arc::as_ptr(f) as usize).hash(&mut h);
+        st.font
+            .as_ref()
+            .map(|f| Arc::as_ptr(f) as usize)
+            .hash(&mut h);
         self.uncolored.hash(&mut h);
         Some(h.finish())
     }
@@ -1699,7 +1751,12 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         let mut empty = false;
         if let Some(b) = doc.nums(&doc.get(d, b"BBox"), 4).filter(|b| b.len() == 4) {
-            let b = [b[0].min(b[2]), b[1].min(b[3]), b[0].max(b[2]), b[1].max(b[3])];
+            let b = [
+                b[0].min(b[2]),
+                b[1].min(b[3]),
+                b[0].max(b[2]),
+                b[1].max(b[3]),
+            ];
             empty = self.stamp(s, &b);
             if !empty {
                 self.clip_box(b);
@@ -1713,13 +1770,13 @@ impl<'a, 'b> Interp<'a, 'b> {
             let group = group
                 .dict()
                 .filter(|g| doc.get(g, b"S").name() == Some(b"Transparency"));
-            let flag = |k: &[u8]| {
-                group.is_some_and(|g| matches!(doc.get(g, k), Obj::Bool(true)))
-            };
+            let flag = |k: &[u8]| group.is_some_and(|g| matches!(doc.get(g, k), Obj::Bool(true)));
             let (isolated, knockout) = (flag(b"I"), flag(b"K"));
             let st = &self.state;
             // On white paper some modes are no different from the normal one.
-            let paper = !self.marked && self.batch.items.is_empty() && matches!(self.output, Output::Press(_));
+            let paper = !self.marked
+                && self.batch.items.is_empty()
+                && matches!(self.output, Output::Press(_));
             let normal = st.blend == Blend::Normal || paper && blend::keeps_on_white(st.blend);
             let plain = st.fill_alpha >= 1.0 && normal && st.mask.is_none();
             let was = std::mem::replace(&mut self.blended, false);
@@ -1832,7 +1889,11 @@ impl<'a, 'b> Interp<'a, 'b> {
             entries.push((k, lex.object(false)?));
         }
         // One white space byte ends the keyword.
-        if lex.buf.get(lex.pos).is_some_and(|b| crate::lex::is_space(*b)) {
+        if lex
+            .buf
+            .get(lex.pos)
+            .is_some_and(|b| crate::lex::is_space(*b))
+        {
             if lex.buf[lex.pos..].starts_with(b"\r\n") {
                 lex.pos += 1;
             }
@@ -1967,7 +2028,11 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     // Text of a one-byte font as points: `m` takes them to pixels.
-    fn grains<'g>(&mut self, grains: impl Iterator<Item = (u8, &'g crate::font::Grain)>, m: &Matrix) {
+    fn grains<'g>(
+        &mut self,
+        grains: impl Iterator<Item = (u8, &'g crate::font::Grain)>,
+        m: &Matrix,
+    ) {
         let s = &self.state;
         let (size, stretch) = (s.size, s.stretch);
         let (cs, ws) = (s.char_space, s.word_space);
@@ -2058,7 +2123,11 @@ impl<'a, 'b> Interp<'a, 'b> {
             at.0[4] += step[0] * line.0[0] + step[1] * line.0[2];
             at.0[5] += step[0] * line.0[1] + step[1] * line.0[3];
         }
-        let step = if font.vertical { [0.0, done] } else { [done, 0.0] };
+        let step = if font.vertical {
+            [0.0, done]
+        } else {
+            [done, 0.0]
+        };
         self.tm = Matrix::translate(step[0], step[1]).then(&self.tm);
         self.dots_from(first, bounds);
     }
@@ -2207,11 +2276,18 @@ impl<'a, 'b> Interp<'a, 'b> {
         let Some(r) = doc.nums(&doc.get(a, b"Rect"), 4).filter(|v| v.len() == 4) else {
             return;
         };
-        let r = [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])];
+        let r = [
+            r[0].min(r[2]),
+            r[1].min(r[3]),
+            r[0].max(r[2]),
+            r[1].max(r[3]),
+        ];
         let bbox = doc
             .nums(&doc.get(&form.dict, b"BBox"), 4)
             .filter(|v| v.len() == 4)
-            .map_or([0.0, 0.0, r[2] - r[0], r[3] - r[1]], |v| [v[0], v[1], v[2], v[3]]);
+            .map_or([0.0, 0.0, r[2] - r[0], r[3] - r[1]], |v| {
+                [v[0], v[1], v[2], v[3]]
+            });
         let m = doc
             .nums(&doc.get(&form.dict, b"Matrix"), 6)
             .and_then(|v| Matrix::from_slice(&v))
@@ -2261,7 +2337,11 @@ fn inline_length(doc: &Document, d: &Dict, rest: &[u8], res: Option<&Dict>) -> (
             Space::load_short(doc, &doc.get2(d, b"ColorSpace", b"CS"), res, 0)
                 .map_or(1, |s| s.comps())
         };
-        let bpc = if stencil { 1 } else { int(b"BitsPerComponent", b"BPC").max(1) };
+        let bpc = if stencil {
+            1
+        } else {
+            int(b"BitsPerComponent", b"BPC").max(1)
+        };
         let row = int(b"Width", b"W")
             .saturating_mul(comps)
             .saturating_mul(bpc)
@@ -2295,7 +2375,10 @@ fn inline_length(doc: &Document, d: &Dict, rest: &[u8], res: Option<&Dict>) -> (
             continue;
         }
         let next = &rest[p + 2..rest.len().min(p + 2 + 24)];
-        if next.iter().all(|b| matches!(b, 9 | 10 | 12 | 13 | 32..=126 | 0)) {
+        if next
+            .iter()
+            .all(|b| matches!(b, 9 | 10 | 12 | 13 | 32..=126 | 0))
+        {
             return (p.saturating_sub(usize::from(p > 0)), p + 2);
         }
     }

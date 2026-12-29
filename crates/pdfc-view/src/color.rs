@@ -20,11 +20,25 @@ pub(crate) enum Space {
     Gray,
     Rgb,
     Cmyk,
-    CalGray { gamma: f64 },
-    CalRgb { gamma: [f64; 3], matrix: [f64; 9] },
-    Lab { white: [f64; 3], range: [f64; 4] },
-    Icc { profile: Box<IccTransform>, n: usize },
-    Indexed { base: Arc<Self>, table: Vec<Rgb> },
+    CalGray {
+        gamma: f64,
+    },
+    CalRgb {
+        gamma: [f64; 3],
+        matrix: [f64; 9],
+    },
+    Lab {
+        white: [f64; 3],
+        range: [f64; 4],
+    },
+    Icc {
+        profile: Box<IccTransform>,
+        n: usize,
+    },
+    Indexed {
+        base: Arc<Self>,
+        table: Vec<Rgb>,
+    },
     Tint(Tint),
     Pattern(Option<Arc<Self>>),
 }
@@ -157,12 +171,7 @@ impl Space {
         })
     }
 
-    fn load_at(
-        doc: &Document,
-        o: &Obj,
-        resources: Option<&Dict>,
-        depth: u32,
-    ) -> Option<Arc<Self>> {
+    fn load_at(doc: &Document, o: &Obj, resources: Option<&Dict>, depth: u32) -> Option<Arc<Self>> {
         if depth > NESTING_DEPTH_MAX {
             return None;
         }
@@ -179,12 +188,14 @@ impl Space {
         let kind = doc.resolve(a.first()?);
         let kind = kind.name()?;
         let second = a.get(1).map_or(Obj::Null, |v| doc.resolve(v));
-        let nums = |d: &Dict, k: &[u8], n: usize| {
-            doc.nums(&doc.get(d, k), n).filter(|v| v.len() == n)
-        };
+        let nums =
+            |d: &Dict, k: &[u8], n: usize| doc.nums(&doc.get(d, k), n).filter(|v| v.len() == n);
         Some(Arc::new(match kind {
             b"CalGray" => Self::CalGray {
-                gamma: second.dict().and_then(|d| doc.num(d, b"Gamma")).unwrap_or(1.0),
+                gamma: second
+                    .dict()
+                    .and_then(|d| doc.num(d, b"Gamma"))
+                    .unwrap_or(1.0),
             },
             b"CalRGB" => {
                 let Some(d) = second.dict() else {
@@ -278,12 +289,7 @@ impl Space {
         Self::load_at(doc, o, resources, depth).or_else(|| Some(Arc::new(short)))
     }
 
-    fn icc(
-        doc: &Document,
-        o: &Obj,
-        resources: Option<&Dict>,
-        depth: u32,
-    ) -> Option<Arc<Self>> {
+    fn icc(doc: &Document, o: &Obj, resources: Option<&Dict>, depth: u32) -> Option<Arc<Self>> {
         let s = o.stream()?;
         if let Some(v) = doc.stores.get::<Self>(&s.dict, 1) {
             return Some(v);
@@ -353,7 +359,11 @@ impl Space {
             Self::Tint(t) => vec![1.0; t.n],
             Self::Icc { n: 4, .. } => vec![0.0, 0.0, 0.0, 1.0],
             Self::Lab { range, .. } => {
-                vec![0.0, 0.0f64.max(range[0]).min(range[1]), 0.0f64.max(range[2]).min(range[3])]
+                vec![
+                    0.0,
+                    0.0f64.max(range[0]).min(range[1]),
+                    0.0f64.max(range[2]).min(range[3]),
+                ]
             }
             _ => vec![0.0; self.comps()],
         }
@@ -363,11 +373,9 @@ impl Space {
     pub(crate) fn default_decode(&self, bits: u32) -> Vec<[f64; 2]> {
         match self {
             Self::Indexed { .. } => vec![[0.0, f64::from((1u32 << bits.min(16)) - 1)]],
-            Self::Lab { range, .. } => vec![
-                [0.0, 100.0],
-                [range[0], range[1]],
-                [range[2], range[3]],
-            ],
+            Self::Lab { range, .. } => {
+                vec![[0.0, 100.0], [range[0], range[1]], [range[2], range[3]]]
+            }
             _ => vec![[0.0, 1.0]; self.comps()],
         }
     }
@@ -460,7 +468,9 @@ impl Tint {
         }
         // A single ink: a table is exact enough and much faster.
         let lut = self.lut.get_or_init(|| {
-            (0..=1024).map(|i| self.exact(&[f64::from(i) / 1024.0])).collect()
+            (0..=1024)
+                .map(|i| self.exact(&[f64::from(i) / 1024.0]))
+                .collect()
         });
         let v = c.first().copied().unwrap_or(0.0).max(0.0).min(1.0) * 1024.0;
         let i = (v as usize).min(1023);

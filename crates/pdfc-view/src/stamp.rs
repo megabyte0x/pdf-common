@@ -124,7 +124,13 @@ impl Book {
         self.pictures.insert(at.key, None);
     }
 
-    pub(crate) fn add(&mut self, at: &Spot, list: &List, bounds: Box4, sampled: bool) -> Arc<Stamp> {
+    pub(crate) fn add(
+        &mut self,
+        at: &Spot,
+        list: &List,
+        bounds: Box4,
+        sampled: bool,
+    ) -> Arc<Stamp> {
         self.painter.sample(sampled);
         let px = self.painter.canvas(bounds, list, &[[0.0; 2]]);
         self.pixels += px.len();
@@ -235,10 +241,22 @@ impl Shade for Stamped {
             };
             let mut sum = [0.0f32; 4];
             for v in y0..y1 {
-                let tall = if v == y0 { first } else if v + 1 == y1 { last } else { 1.0 };
+                let tall = if v == y0 {
+                    first
+                } else if v + 1 == y1 {
+                    last
+                } else {
+                    1.0
+                };
                 let mut line = [0.0f32; 4];
                 for (u, p) in (x0..x1).zip(&self.stamp.px[v * w + x0..v * w + x1]) {
-                    let wide = if u == x0 { start } else if u + 1 == x1 { end } else { 1.0 };
+                    let wide = if u == x0 {
+                        start
+                    } else if u + 1 == x1 {
+                        end
+                    } else {
+                        1.0
+                    };
                     for (s, p) in line.iter_mut().zip(p) {
                         *s += p * wide;
                     }
