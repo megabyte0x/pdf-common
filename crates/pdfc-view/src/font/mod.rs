@@ -8,6 +8,10 @@ mod builtin;
 mod cff;
 mod cmap;
 mod composite;
+#[cfg(test)]
+mod dump;
+#[cfg(test)]
+mod fixtures;
 mod pen;
 mod program;
 mod read;

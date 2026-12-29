@@ -299,7 +299,7 @@ impl Type1 {
         let (_, code) = self.glyphs.get(glyph as usize)?;
         let mut run = Run {
             font: self,
-            pen: Pen::default(),
+            pen: Pen::new(),
             stack: Vec::with_capacity(24),
             waiting: Vec::new(),
             flex: None,
@@ -716,5 +716,146 @@ impl Run<'_> {
                 .waiting
                 .extend(args.iter().rev().take(POSTSCRIPT_STACK_MAX)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+    use super::super::fixtures::{square, type1};
+    use super::*;
+
+    fn bounds(f: &Type1, name: &str) -> [f64; 4] {
+        let g = f.by_name(name.as_bytes()).expect("name");
+        let (p, _) = f.outline(g).expect("glyph");
+        p.bounds().map(|v| (v * 1e6).round() / 1e3)
+    }
+
+    #[test]
+    fn binary_and_hexadecimal_fonts_draw_the_same() {
+        let a = format!("10 700 hsbw {} endchar", square(5, 20, 30));
+        for (hex, len_iv) in [(false, 4), (true, 4), (false, 0), (true, 1)] {
+            let f = Type1::parse(&type1(
+                &[("A", &a), (".notdef", "0 250 hsbw endchar")],
+                &[],
+                hex,
+                len_iv,
+            ));
+            let f = f.expect("font");
+            assert_eq!(bounds(&f, "A"), [15.0, 0.0, 35.0, 30.0]);
+            assert_eq!(f.code_name(65), Some(&b"A"[..]));
+            assert_eq!(f.code_name(64), None);
+            // The missing glyph is glyph 0.
+            assert_eq!(f.by_name(b".notdef"), Some(0));
+            let w = f.outline(1).expect("glyph").1;
+            assert!((w - 0.7).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn segments_of_a_pfb_are_joined() {
+        let whole = type1(&[("A", "0 9 hsbw 7 hlineto endchar")], &[], false, 4);
+        let cut = whole.len() / 2;
+        let mut pfb = Vec::new();
+        for (kind, part) in [(1, &whole[..cut]), (2, &whole[cut..])] {
+            pfb.extend([0x80, kind]);
+            pfb.extend((part.len() as u32).to_le_bytes());
+            pfb.extend(part);
+        }
+        pfb.extend([0x80, 3]);
+        assert_eq!(
+            bounds(&Type1::parse(&pfb).expect("font"), "A"),
+            [0.0, 0.0, 7.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn flex_hints_and_accents_follow_the_specification() {
+        let subrs = [
+            "3 0 callothersubr pop pop setcurrentpoint return",
+            "0 1 callothersubr return",
+            "0 2 callothersubr return",
+            "return",
+            "1 3 callothersubr pop callsubr return",
+            "30 hlineto return",
+        ];
+        let flex = "0 500 hsbw 0 hmoveto 1 callsubr 50 0 rmoveto 2 callsubr -30 0 rmoveto 2 callsubr \
+            10 5 rmoveto 2 callsubr 20 0 rmoveto 2 callsubr 20 0 rmoveto 2 callsubr 10 -5 rmoveto 2 callsubr \
+            20 0 rmoveto 2 callsubr 50 100 0 0 callsubr 10 vlineto closepath endchar";
+        let glyphs = [
+            (".notdef", "0 0 hsbw endchar"),
+            ("flex", flex),
+            ("hint", "0 9 hsbw 5 4 callsubr endchar"),
+            ("A", "5 9 hsbw 10 hlineto 10 vlineto endchar"),
+            ("acute", "2 9 hsbw 1 hlineto 1 vlineto endchar"),
+            ("Aacute", "5 600 hsbw 2 100 200 65 194 seac"),
+        ];
+        let f = Type1::parse(&type1(&glyphs, &subrs, false, 4)).expect("font");
+        let g = f.by_name(b"flex").expect("name");
+        let p = f.outline(g).expect("glyph").0;
+        let curves = p
+            .verbs
+            .iter()
+            .filter(|v| **v == crate::path::Verb::Curve)
+            .count();
+        assert_eq!((curves, p.pts.len()), (2, 8));
+        assert_eq!(bounds(&f, "flex"), [0.0, 0.0, 100.0, 10.0]);
+        assert_eq!(bounds(&f, "hint"), [0.0, 0.0, 30.0, 0.0]);
+        // The accent's side bearing point goes to 5 + 100.
+        assert_eq!(bounds(&f, "Aacute"), [5.0, 0.0, 106.0, 201.0]);
+        let w = f
+            .outline(f.by_name(b"Aacute").expect("name"))
+            .expect("glyph")
+            .1;
+        assert!((w - 0.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cut_fonts_do_no_harm() {
+        let whole = type1(
+            &[("A", "0 9 hsbw 0 callsubr endchar")],
+            &["5 hlineto return"],
+            false,
+            4,
+        );
+        for n in 0..whole.len() {
+            for d in [
+                whole[..n].to_vec(),
+                [&whole[..n], b"(/", &whole[n..]].concat(),
+            ] {
+                if let Some(f) = Type1::parse(&d) {
+                    let _ = (f.by_name(b"A"), f.code_name(65), f.outline(0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subroutines_that_call_themselves_end() {
+        let f = Type1::parse(&type1(
+            &[("A", "0 9 hsbw 0 callsubr endchar")],
+            &["0 callsubr"],
+            false,
+            4,
+        ));
+        assert!(f.expect("font").outline(0).expect("glyph").0.is_empty());
+        // Ten calls in each of nine levels stop at the limit of steps.
+        let calls: Vec<String> = (0..9)
+            .map(|k| format!("{} callsubr ", k + 1).repeat(10) + "return")
+            .collect();
+        let mut subrs: Vec<&str> = calls.iter().map(String::as_str).collect();
+        subrs.push("1 hlineto return");
+        let f = Type1::parse(&type1(
+            &[("A", "0 9 hsbw 0 callsubr endchar")],
+            &subrs,
+            false,
+            4,
+        ))
+        .expect("font");
+        f.outline(0);
+        assert_eq!(
+            f.steps.load(Ordering::Relaxed),
+            u64::from(GLYPH_STEPS_MAX) + 1
+        );
     }
 }

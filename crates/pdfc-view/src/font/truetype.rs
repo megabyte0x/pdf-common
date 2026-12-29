@@ -683,3 +683,162 @@ pub(super) fn trace(points: &[Point], scale: f64, path: &mut Path) {
         path.close();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+    use super::super::fixtures::{glyf_composite, glyf_square, truetype, words};
+    use super::*;
+    use std::sync::Arc;
+
+    fn parse(d: Vec<u8>) -> TrueType {
+        TrueType::parse(Blob::new(Arc::new(d)), 0).expect("font")
+    }
+    fn bounds(f: &TrueType, g: u32) -> [f64; 4] {
+        f.outline(g).bounds().map(|v| (v * 1e6).round() / 1e3)
+    }
+
+    #[test]
+    fn components_are_scaled_and_placed() {
+        let half = 1 << 13;
+        let glyphs = [
+            glyf_square(0, 100, 200),
+            // Offsets, unscaled and scaled; one scale and two.
+            glyf_composite(&[(0x3 | 0x8, 0, &[10, 20, half])]),
+            glyf_composite(&[(0x3 | 0x808, 0, &[10, 20, half])]),
+            glyf_composite(&[(0x3 | 0x40, 0, &[0, 0, half, 2 * half])]),
+            // A quarter turn.
+            glyf_composite(&[(0x3 | 0x80, 0, &[0, 0, 0, 2 * half, -2 * half, 0])]),
+            // Point 0 of the second on point 2 of the first.
+            glyf_composite(&[(0x3, 0, &[0, 0]), (0x1, 0, &[2, 0])]),
+        ];
+        let f = parse(truetype(&glyphs, &[], &[]));
+        assert_eq!(bounds(&f, 0), [0.0, 0.0, 100.0, 200.0]);
+        assert_eq!(bounds(&f, 1), [10.0, 20.0, 60.0, 120.0]);
+        assert_eq!(bounds(&f, 2), [5.0, 10.0, 55.0, 110.0]);
+        assert_eq!(bounds(&f, 3), [0.0, 0.0, 50.0, 200.0]);
+        assert_eq!(bounds(&f, 4), [-200.0, 0.0, 0.0, 100.0]);
+        assert_eq!(bounds(&f, 5), [0.0, 0.0, 200.0, 400.0]);
+    }
+
+    #[test]
+    fn composites_of_themselves_end() {
+        let part: (u16, u16, &[i16]) = (0x3, 0, &[1, 1]);
+        let f = parse(truetype(&[glyf_composite(&[part; 60])], &[], &[]));
+        assert!(f.outline(0).is_empty());
+        let boxes = |n: usize| {
+            let part: (u16, u16, &[i16]) = (0x3, 0, &[1, 1]);
+            let f = parse(truetype(
+                &[glyf_square(0, 1, 1), glyf_composite(&vec![part; n])],
+                &[],
+                &[],
+            ));
+            f.points(1).len()
+        };
+        let max = COMPONENTS_MAX as usize;
+        assert_eq!((boxes(max), boxes(max + 1)), (max * 4, max * 4));
+    }
+
+    #[test]
+    fn every_format_of_character_map_is_read() {
+        let mut zero = words(&[0, 262, 0]);
+        zero.extend((0..=255).map(|c| u8::from(c == 65)));
+        let mut two = vec![2, 0, 0];
+        two.extend((0..256).map(|b| if b == 0x81 { 8 } else { 0 }));
+        // Subheader 0 for one byte; subheader 1 for two bytes.
+        two.extend([65, 1, 0, 10, 0x40, 2, 1, 4, 1, 1, 1]);
+        let four = [
+            4, 32, 0, 4, 0, 0, 0, 66, 0xffff, 0, 65, 0xffff, 0xffc0, 1, 0, 0,
+        ];
+        let long = |f: u16, v: &[u16]| words(&[&[f, 0, 0, 0, 0, 0], v].concat());
+        let maps = [
+            (1, 0, zero),
+            (3, 2, words(&two)),
+            (3, 1, words(&four)),
+            (1, 9, words(&[6, 14, 0, 65, 2, 1, 2])),
+            (3, 9, long(10, &[0, 65, 0, 2, 1, 2])),
+            (3, 10, long(12, &[0, 1, 1, 0xf600, 1, 0xf601, 0, 1])),
+            (3, 13, long(13, &[0, 1, 0, 65, 0, 80, 0, 2])),
+        ];
+        let glyphs = vec![glyf_square(0, 1, 1); 3];
+        let f = parse(truetype(&glyphs, &maps, &[]));
+        let get = |p, e, c| f.lookup(f.map(p, e).expect("map"), c);
+        assert_eq!([65, 66, 300].map(|c| get(1, 0, c)), [Some(1), None, None]);
+        assert_eq!(
+            [65, 0x8140, 0x8141, 0x8142, 0x81].map(|c| get(3, 2, c)),
+            [Some(1), Some(2), Some(2), None, None]
+        );
+        assert_eq!(
+            [64, 65, 66, 67, 0x1_0041].map(|c| get(3, 1, c)),
+            [None, Some(1), Some(2), None, None]
+        );
+        assert_eq!(
+            [64, 65, 66, 67].map(|c| get(1, 9, c)),
+            [None, Some(1), Some(2), None]
+        );
+        assert_eq!(
+            [64, 65, 66, 67].map(|c| get(3, 9, c)),
+            [None, Some(1), Some(2), None]
+        );
+        assert_eq!(
+            [0x1f600, 0x1f601, 0x1f602].map(|c| get(3, 10, c)),
+            [Some(1), Some(2), None]
+        );
+        assert_eq!(
+            [64, 65, 80, 81].map(|c| get(3, 13, c)),
+            [None, Some(2), Some(2), None]
+        );
+    }
+
+    #[test]
+    fn names_come_from_post() {
+        let mut post = words(&[2, 0]);
+        post.resize(32, 0);
+        post.extend(words(&[3, 0, 36, 258]));
+        post.extend(b"\x03box");
+        let f = parse(truetype(
+            &vec![glyf_square(0, 1, 1); 3],
+            &[],
+            &[(b"post", post)],
+        ));
+        assert!(f.has_names());
+        assert_eq!(
+            [&b"A"[..], b"box", b"B"].map(|n| f.by_name(n)),
+            [Some(1), Some(2), None]
+        );
+    }
+
+    #[test]
+    fn cut_fonts_do_no_harm() {
+        let four = words(&[
+            4, 32, 0, 4, 0, 0, 0, 66, 0xffff, 0, 65, 0xffff, 0xffc0, 1, 0, 0,
+        ]);
+        let glyphs = [
+            glyf_square(0, 9, 9),
+            glyf_composite(&[(0x3, 0, &[1, 1]), (0x1, 0, &[2, 0])]),
+        ];
+        let whole = truetype(&glyphs, &[(3, 1, four)], &[]);
+        for n in 0..whole.len() {
+            let mut odd = whole.clone();
+            odd[n] ^= 0xff;
+            for d in [whole[..n].to_vec(), odd] {
+                if let Some(f) = TrueType::parse(Blob::new(Arc::new(d)), 0) {
+                    let _ = (f.points(0), f.points(1), f.by_name(b"A"));
+                    for m in &f.maps {
+                        f.lookup(m, 65);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_font_without_outlines_is_blank() {
+        let mut d = truetype(&[glyf_square(0, 9, 9)], &[], &[]);
+        for tag in [b"glyf", b"loca"] {
+            let at = d.windows(4).position(|w| w == tag).expect("table");
+            d[at] = b'x';
+        }
+        assert!(parse(d).outline(0).is_empty());
+    }
+}

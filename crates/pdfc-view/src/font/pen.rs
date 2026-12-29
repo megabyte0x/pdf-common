@@ -4,7 +4,7 @@ use crate::path::Path;
 /// Points one glyph may have.
 pub(super) const GLYPH_POINTS_MAX: usize = 1 << 18;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Pen {
     pub(super) path: Path,
     pub(super) at: [f64; 2],
@@ -12,6 +12,16 @@ pub(super) struct Pen {
 }
 
 impl Pen {
+    pub(super) const fn new() -> Self {
+        Self {
+            path: Path {
+                verbs: Vec::new(),
+                pts: Vec::new(),
+            },
+            at: [0.0; 2],
+            open: false,
+        }
+    }
     /// Whether the glyph has as many points as it may.
     pub(super) fn is_full(&self) -> bool {
         self.path.pts.len() >= GLYPH_POINTS_MAX

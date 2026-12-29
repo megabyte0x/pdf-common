@@ -677,3 +677,155 @@ pub(super) fn to_unicode(data: &[u8]) -> Ranges {
     }
     Ranges::new(out)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+    use super::*;
+
+    fn range(low: u32, high: u32, value: u32) -> Range {
+        Range { low, high, value }
+    }
+    fn read(text: &[u8]) -> CMap {
+        CMap::parse(text, None, CMap::predefined)
+    }
+    fn split(map: &CMap, mut text: &[u8]) -> Vec<(u32, u8, u32)> {
+        let mut out = Vec::new();
+        while !text.is_empty() {
+            let c = map.next(text);
+            out.push((c.value, c.len, c.cid));
+            text = &text[usize::from(c.len)..];
+        }
+        out
+    }
+
+    #[test]
+    fn later_ranges_count_more() {
+        let given = [
+            range(0, 100, 0),
+            range(20, 30, 500),
+            range(25, 25, 9),
+            range(90, 200, 1000),
+            range(9, 3, 0),
+        ];
+        let r = Ranges::new(given.to_vec());
+        for code in 0..=201 {
+            let last = given
+                .iter()
+                .rev()
+                .find(|r| (r.low..=r.high).contains(&code));
+            assert_eq!(r.get(code), last.map(|r| r.value + code - r.low), "{code}");
+        }
+        let r = Ranges::new(vec![range(5, u32::MAX, 0), range(0, u32::MAX, 7)]);
+        assert_eq!((r.get(0), r.get(u32::MAX)), (Some(7), Some(6)));
+    }
+
+    #[test]
+    fn codes_of_several_lengths_are_split() {
+        let map = read(
+            b"/WMode 1 def 3 begincodespacerange <00> <7f> <8000> <80ff> <900000> <9000ff> endcodespacerange \
+              1 begincidrange <20> <7e> 32 endcidrange 2 begincidchar <8001> 200 <900002> 300 endcidchar",
+        );
+        assert!(map.vertical);
+        let want = [
+            (0x41, 1, 65),
+            (0x8001, 2, 200),
+            (0x90_0002, 3, 300),
+            (0xff, 1, 0),
+            (0x42, 1, 66),
+        ];
+        assert_eq!(split(&map, b"A\x80\x01\x90\0\x02\xffB"), want);
+    }
+
+    #[test]
+    fn predefined_maps_split_and_map() {
+        let map = CMap::predefined(b"90ms-RKSJ-H").expect("map");
+        assert_eq!(
+            split(&map, b"A\x82\xa0\xb1"),
+            [(0x41, 1, 264), (0x82a0, 2, 843), (0xb1, 1, 343)]
+        );
+        let up = CMap::predefined(b"90ms-RKSJ-V").expect("map");
+        assert!(up.vertical && !map.vertical);
+        assert_eq!(up.cid(0x82a0, 2), 843);
+        assert_ne!(up.cid(0x8141, 2), map.cid(0x8141, 2));
+        let wide = CMap::predefined(b"UniJIS-UTF16-H").expect("map");
+        assert_eq!(
+            split(&wide, &[0x30, 0x42, 0xd8, 0x42, 0xdf, 0xb7]),
+            [(0x3042, 2, 843), (0xd842_dfb7, 4, 13706)]
+        );
+        assert!(CMap::predefined(b"No-Such-Map").is_none());
+    }
+
+    #[test]
+    fn every_member_of_the_archive_unpacks() {
+        let count = usize::from(u16::from_le_bytes([ARCHIVE[4], ARCHIVE[5]]));
+        assert!(count <= MEMBERS_MAX);
+        let mut at = 6;
+        for _ in 0..count {
+            let size = usize::from(ARCHIVE[at]);
+            let name = &ARCHIVE[at + 1..at + 1 + size];
+            at += 9 + size;
+            if !name.starts_with(b"Adobe-") {
+                assert!(
+                    CMap::predefined(name).is_some(),
+                    "{}",
+                    String::from_utf8_lossy(name)
+                );
+            }
+        }
+        for c in [
+            Collection::Gb1,
+            Collection::Cns1,
+            Collection::Japan1,
+            Collection::Korea1,
+        ] {
+            assert_eq!(c.unicode(34), Some(65), "{c:?}");
+        }
+        assert_eq!(Collection::Japan1.unicode(843), Some(0x3042));
+    }
+
+    #[test]
+    fn a_map_adds_to_its_base() {
+        let map = read(b"/90ms-RKSJ-H usecmap 1 begincidchar <41> 7 endcidchar");
+        assert_eq!(
+            split(&map, b"AB\x82\xa0"),
+            [(0x41, 1, 7), (0x42, 1, 265), (0x82a0, 2, 843)]
+        );
+    }
+
+    #[test]
+    fn unicode_values_are_read_from_strings_and_arrays() {
+        let r = to_unicode(
+            b"1 beginbfchar <01> <00660069> endbfchar 2 beginbfrange <02> <04> <0041> <05> <06> [<0061> <d83dde00>] \
+              endbfrange 1 beginbfchar <07> <0062> endbfchar 1 beginbfrange <00000010> <ffffffff> <0030> endbfrange",
+        );
+        let want = [
+            None,
+            Some(0x66),
+            Some(0x41),
+            Some(0x42),
+            Some(0x43),
+            Some(0x61),
+            Some(0x1f600),
+            Some(0x62),
+            None,
+        ];
+        assert_eq!([0, 1, 2, 3, 4, 5, 6, 7, 8].map(|c| r.get(c)), want);
+        assert_eq!(r.get(0x11), Some(0x31));
+    }
+
+    #[test]
+    fn many_codespace_ranges_are_searched() {
+        let mut text = String::from("begincodespacerange ");
+        for k in 0..=CODESPACES_TRIED_MAX {
+            let c = 0x0100_0000 + 2 * k;
+            text.extend([format!("<{c:08x}> <{c:08x}> ")]);
+        }
+        let map = read((text + "<20> <7e> endcodespacerange").as_bytes());
+        assert_eq!(
+            split(&map, b"\x01\0\0\x02 "),
+            [(0x0100_0002, 4, 0), (32, 1, 0)]
+        );
+        assert_eq!(map.next(b"\x01\0\0\x03").len, 1);
+    }
+}

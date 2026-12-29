@@ -1,338 +1,371 @@
-//! Tests on whole documents, and a dump of the text of real files that
-//! `tools/compare_fonts.py` compares with another reader.
+//! Tests on font dictionaries: codes, advances and outlines together.
 #![allow(clippy::expect_used)]
+use super::fixtures::{cff, document, font_dict, glyf_square, square, truetype, type1, words};
 use super::*;
-use crate::lex::{Lexer, Tok};
-use crate::path::{Verb, grow};
-use std::fmt::Write as _;
 
-/// Operators run by the dump.
-const DUMP_OPERATORS_MAX: usize = 2_000_000;
-const DUMP_CHARS_MAX: usize = 200_000;
+type Others<'a> = &'a [(u32, &'a str, Option<&'a [u8]>)];
 
-#[derive(Clone)]
-struct State {
-    ctm: Matrix,
-    font: Option<(Arc<Font>, Arc<Dict>)>,
-    size: f64,
-    char_space: f64,
-    word_space: f64,
-    scale: f64,
-    leading: f64,
-    rise: f64,
+fn load(font: &str, others: Others<'_>) -> Arc<Font> {
+    allow_system_fonts(false);
+    let doc = document(font, others);
+    doc.fonts.get(&doc, &font_dict(&doc))
+}
+fn chars(font: &Font, text: &[u8]) -> Vec<Char> {
+    let mut out = Vec::new();
+    font.decode(text, &mut out);
+    out
+}
+fn widths(font: &Font, text: &[u8]) -> Vec<f64> {
+    chars(font, text)
+        .iter()
+        .map(|c| (c.width * 1e3).round())
+        .collect()
+}
+/// The box of a character in thousandths, or zeros when it is blank.
+fn bounds(font: &Font, text: &[u8]) -> [f64; 4] {
+    let c = chars(font, text)[0];
+    let path = font.outline(c.glyph);
+    path.map_or([0.0; 4], |p| p.bounds().map(|v| (v * 1e3).round()))
 }
 
-struct Dump<'a> {
-    doc: &'a Document,
-    out: String,
-    operators: usize,
-    chars: usize,
-    outline_time: std::time::Duration,
-    load_time: std::time::Duration,
-    loads: usize,
-    seen: std::collections::HashSet<usize>,
-}
-
-/// The box around the drawn curves, without their controls.
-fn extents(p: &Path) -> [f64; 4] {
-    let mut b = crate::path::EMPTY;
-    let mut at = [0.0; 2];
-    let mut points = p.pts.iter();
-    for v in &p.verbs {
-        match v {
-            Verb::Move | Verb::Line => {
-                at = *points.next().expect("point");
-                grow(&mut b, at);
-            }
-            Verb::Curve => {
-                let [a, c, d] = [0; 3].map(|_| *points.next().expect("point"));
-                for i in 1..=32 {
-                    let (t, u) = (f64::from(i) / 32.0, 1.0 - f64::from(i) / 32.0);
-                    let f = |k: usize| {
-                        u * u * u * at[k]
-                            + 3.0 * u * u * t * a[k]
-                            + 3.0 * u * t * t * c[k]
-                            + t * t * t * d[k]
-                    };
-                    grow(&mut b, [f(0), f(1)]);
-                }
-                at = d;
-            }
-            Verb::Close => {}
-        }
-    }
-    b
-}
-
-impl Dump<'_> {
-    fn show(&mut self, s: &State, tm: &mut Matrix, text: &[u8], buffer: &mut Vec<Char>) {
-        let Some((font, dict)) = &s.font else { return };
-        font.decode(text, buffer);
-        for c in buffer.iter() {
-            self.chars += 1;
-            if self.chars > DUMP_CHARS_MAX {
-                return;
-            }
-            let start = std::time::Instant::now();
-            let path = font.outline(c.glyph);
-            self.outline_time += start.elapsed();
-            let at = Matrix([s.size * s.scale, 0.0, 0.0, s.size, 0.0, s.rise])
-                .then(tm)
-                .then(&s.ctm);
-            let o = at.apply([-c.origin[0], -c.origin[1]]);
-            let gid = match &font.kind {
-                Kind::Simple(f) => f.glyph(c.code as u8).map(|g| g.1),
-                Kind::Composite(f) => f.glyph(c.glyph).map(|g| g.1),
-                Kind::None => Some(c.code),
-            };
-            let b = path.map(|p| extents(&p));
-            let _ = writeln!(
-                self.out,
-                "C {:x} {} {} {} {:.3} {:.3} {:.5} {}",
-                Arc::as_ptr(dict) as usize,
-                c.code,
-                c.glyph,
-                gid.map_or(-1, i64::from),
-                o[0],
-                o[1],
-                c.width,
-                b.map_or("-".to_owned(), |b| format!(
-                    "{:.5} {:.5} {:.5} {:.5}",
-                    b[0], b[1], b[2], b[3]
-                )),
-            );
-            let word = if c.len == 1 && c.code == 32 {
-                s.word_space
-            } else {
-                0.0
-            };
-            let (dx, dy) = if font.vertical {
-                (0.0, c.vertical * s.size + s.char_space + word)
-            } else {
-                ((c.width * s.size + s.char_space + word) * s.scale, 0.0)
-            };
-            *tm = Matrix::translate(dx, dy).then(tm);
-        }
-    }
-
-    fn font(&mut self, resources: &Obj, name: &[u8]) -> Option<(Arc<Font>, Arc<Dict>)> {
-        let fonts = self.doc.get(resources.dict()?, b"Font");
-        let dict = self.doc.get(fonts.dict()?, name).dict()?.clone();
-        let start = std::time::Instant::now();
-        let font = self.doc.fonts.get(self.doc, &dict);
-        if self.seen.insert(Arc::as_ptr(&dict) as usize) {
-            self.load_time += start.elapsed();
-            self.loads += 1;
-            let child = match self.doc.get(&dict, b"DescendantFonts") {
-                Obj::Arr(a) => a.first().and_then(|o| self.doc.resolve(o).dict().cloned()),
-                _ => None,
-            };
-            let holder = child.unwrap_or_else(|| dict.clone());
-            let descriptor = self.doc.get(&holder, b"FontDescriptor");
-            let file = descriptor.dict().and_then(|d| {
-                [&b"FontFile"[..], b"FontFile2", b"FontFile3"]
-                    .iter()
-                    .find_map(|k| match d.raw(k) {
-                        Some(Obj::Ref(n)) => Some(*n),
-                        _ => None,
-                    })
-            });
-            let name = self.doc.get(&dict, b"BaseFont");
-            let kind = match &font.kind {
-                Kind::None => "type3",
-                Kind::Simple(_) => "simple",
-                Kind::Composite(_) => "composite",
-            };
-            let _ = writeln!(
-                self.out,
-                "F {:x} {kind} {} {}",
-                Arc::as_ptr(&dict) as usize,
-                file.unwrap_or(0),
-                String::from_utf8_lossy(name.name().unwrap_or(b""))
-                    .replace(char::is_whitespace, "_"),
-            );
-        }
-        Some((font, dict))
-    }
-
-    fn run(&mut self, content: &[u8], resources: &Obj, mut s: State, depth: u32) {
-        let mut stack = Vec::new();
-        let mut args: Vec<Obj> = Vec::new();
-        let (mut tm, mut line) = (Matrix::IDENTITY, Matrix::IDENTITY);
-        let mut buffer = Vec::new();
-        let mut lex = Lexer::new(content, 0);
-        while self.operators < DUMP_OPERATORS_MAX && self.chars < DUMP_CHARS_MAX {
-            if let Some(o) = lex.object(false) {
-                args.push(o);
-                continue;
-            }
-            let op = match lex.token() {
-                Tok::Word(w) => w,
-                Tok::End => break,
-                _ => continue,
-            };
-            self.operators += 1;
-            let n = |k: usize| args.get(k).and_then(Obj::num).unwrap_or(0.0);
-            let matrix = || Matrix([n(0), n(1), n(2), n(3), n(4), n(5)]);
-            let next = |line: &mut Matrix, tm: &mut Matrix, x: f64, y: f64| {
-                *line = Matrix::translate(x, y).then(line);
-                *tm = *line;
-            };
-            match op {
-                b"q" => stack.push(s.clone()),
-                b"Q" => s = stack.pop().unwrap_or(s),
-                b"cm" => s.ctm = matrix().then(&s.ctm),
-                b"BT" => (tm, line) = (Matrix::IDENTITY, Matrix::IDENTITY),
-                b"Tf" => {
-                    if let Some(name) = args.first().and_then(Obj::name) {
-                        s.font = self.font(resources, name);
-                    }
-                    s.size = n(1);
-                }
-                b"Tc" => s.char_space = n(0),
-                b"Tw" => s.word_space = n(0),
-                b"Tz" => s.scale = n(0) / 100.0,
-                b"TL" => s.leading = n(0),
-                b"Ts" => s.rise = n(0),
-                b"Td" => next(&mut line, &mut tm, n(0), n(1)),
-                b"TD" => {
-                    s.leading = -n(1);
-                    next(&mut line, &mut tm, n(0), n(1));
-                }
-                b"Tm" => (tm, line) = (matrix(), matrix()),
-                b"T*" => next(&mut line, &mut tm, 0.0, -s.leading),
-                b"Tj" | b"'" | b"\"" => {
-                    if op != b"Tj" {
-                        next(&mut line, &mut tm, 0.0, -s.leading);
-                    }
-                    if op == b"\"" {
-                        (s.word_space, s.char_space) = (n(0), n(1));
-                    }
-                    if let Some(Obj::Str(t)) = args.last() {
-                        self.show(&s, &mut tm, t, &mut buffer);
-                    }
-                }
-                b"TJ" => {
-                    for o in args.first().and_then(Obj::arr).map_or(&[][..], |a| &a[..]) {
-                        if let Obj::Str(t) = o {
-                            self.show(&s, &mut tm, t, &mut buffer);
-                        } else if let Some(v) = o.num() {
-                            let d = -v / 1000.0 * s.size;
-                            let vertical = s.font.as_ref().is_some_and(|f| f.0.vertical);
-                            let step = if vertical {
-                                [0.0, d]
-                            } else {
-                                [d * s.scale, 0.0]
-                            };
-                            tm = Matrix::translate(step[0], step[1]).then(&tm);
-                        }
-                    }
-                }
-                b"Do" if depth < 8 => {
-                    let form = resources
-                        .dict()
-                        .map(|r| self.doc.get(r, b"XObject"))
-                        .and_then(|x| Some(self.doc.get(x.dict()?, args.first()?.name()?)));
-                    if let Some(f) = form.as_ref().and_then(Obj::stream)
-                        && self.doc.get(&f.dict, b"Subtype").name() == Some(b"Form")
-                    {
-                        let mut s = s.clone();
-                        let m = self.doc.nums(&self.doc.get(&f.dict, b"Matrix"), 6);
-                        if let Some(m) = m.and_then(|m| Matrix::from_slice(&m)) {
-                            s.ctm = m.then(&s.ctm);
-                        }
-                        let own = self.doc.get(&f.dict, b"Resources");
-                        let own = if own.is_null() {
-                            resources.clone()
-                        } else {
-                            own
-                        };
-                        let data = decode_plain(self.doc, f, 1 << 26);
-                        self.run(&data, &own, s, depth + 1);
-                    }
-                }
-                b"BI" => {
-                    // Skip an inline image, roughly.
-                    lex.pos =
-                        crate::doc::find(content, b"EI", lex.pos).map_or(content.len(), |p| p + 2);
-                }
-                _ => {}
-            }
-            args.clear();
-        }
-    }
-}
-
-fn dump(path: &std::path::Path) -> Option<String> {
-    let doc = Document::open(std::fs::read(path).ok()?).ok()?;
-    let page = doc.page(1).ok()?;
-    let mut data = Vec::new();
-    match doc.get(&page.dict, b"Contents") {
-        Obj::Stream(s) => data = decode_plain(&doc, &s, 1 << 27),
-        Obj::Arr(a) => {
-            for o in a.iter() {
-                if let Some(s) = doc.resolve(o).stream() {
-                    data.extend(decode_plain(&doc, s, 1 << 27));
-                    data.push(b'\n');
-                }
-            }
-        }
-        _ => {}
-    }
-    let mut d = Dump {
-        doc: &doc,
-        out: String::new(),
-        operators: 0,
-        chars: 0,
-        outline_time: std::time::Duration::ZERO,
-        load_time: std::time::Duration::ZERO,
-        loads: 0,
-        seen: std::collections::HashSet::new(),
-    };
-    let start = State {
-        ctm: Matrix::IDENTITY,
-        font: None,
-        size: 0.0,
-        char_space: 0.0,
-        word_space: 0.0,
-        scale: 1.0,
-        leading: 0.0,
-        rise: 0.0,
-    };
-    let clock = std::time::Instant::now();
-    d.run(&data, &page.resources, start, 0);
-    let _ = writeln!(
-        d.out,
-        "T fonts {} load_us {} outline_us {} total_us {}",
-        d.loads,
-        d.load_time.as_micros(),
-        d.outline_time.as_micros(),
-        clock.elapsed().as_micros()
-    );
-    Some(d.out)
-}
-
-/// `FONT_DUMP_IN` is a file with one path per line; `FONT_DUMP_OUT` a folder.
 #[test]
-#[ignore = "needs a corpus of its own"]
-fn dump_corpus() {
-    let list = std::fs::read_to_string(std::env::var("FONT_DUMP_IN").expect("list")).expect("list");
-    let out = std::path::PathBuf::from(std::env::var("FONT_DUMP_OUT").expect("folder"));
-    let paths: Vec<&str> = list.lines().collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                while let Some(p) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let p = std::path::Path::new(p);
-                    let clock = std::time::Instant::now();
-                    let text = dump(p).unwrap_or_default();
-                    let ms = clock.elapsed().as_millis();
-                    let name = p.file_stem().expect("name").to_string_lossy().into_owned();
-                    std::fs::write(out.join(name + ".txt"), format!("{text}M {ms}\n"))
-                        .expect("write");
-                }
-            });
+fn standard_fonts_need_nothing_else() {
+    let font = load("/Type/Font/Subtype/Type1/BaseFont/Helvetica", &[]);
+    assert_eq!(
+        widths(&font, b"Ai \xb7\x80"),
+        [667.0, 222.0, 278.0, 350.0, 556.0]
+    );
+    let [x0, y0, x1, y1] = bounds(&font, b"H");
+    assert!(x0 > 50.0 && y0 == 0.0 && x1 < 700.0 && (650.0..750.0).contains(&y1));
+    assert!(font.outline(32).is_none());
+    let font = load(
+        "/Subtype/Type1/BaseFont/Times-Roman/Encoding/WinAnsiEncoding",
+        &[],
+    );
+    // The bundled font has 333 for this one; the standard font, 250.
+    assert_eq!(widths(&font, b"A\xb7\x80"), [722.0, 250.0, 500.0]);
+    let font = load(
+        "/Subtype/Type1/BaseFont/Symbol/Encoding/WinAnsiEncoding",
+        &[],
+    );
+    assert_eq!(widths(&font, b"a\xe5"), [631.0, 713.0]);
+    let font = load("/Subtype/Type1/BaseFont/ZapfDingbats", &[]);
+    assert_eq!(widths(&font, b"\x21l"), [974.0, 791.0]);
+    assert_ne!(bounds(&font, b"l"), [0.0; 4]);
+}
+
+#[test]
+fn substitutes_take_the_widths_of_the_document() {
+    let of = |w: &str| {
+        let font = format!(
+            "/Subtype/TrueType/BaseFont/Foo-Bold/FirstChar 72/Widths[{w}]/Encoding/WinAnsiEncoding"
+        );
+        bounds(&load(&font, &[]), b"H")
+    };
+    let (once, twice) = (of("722"), of("1444"));
+    assert!((twice[2] - 2.0 * once[2]).abs() <= 2.0 && (twice[3] - once[3]).abs() < 1.0);
+    // A width of zero, or none, leaves the glyph as it is.
+    assert_eq!(of("0"), once);
+}
+
+#[test]
+fn widths_start_at_the_first_code_and_may_be_missing() {
+    let font = load(
+        "/Subtype/Type1/BaseFont/Foo/FirstChar 66/LastChar 67/Widths[300 (no) 500]/FontDescriptor 6 0 R",
+        &[(6, "/Type/FontDescriptor/MissingWidth 250/Flags 32", None)],
+    );
+    assert_eq!(widths(&font, b"ABCDE"), [250.0, 300.0, 0.0, 500.0, 250.0]);
+    let font = load(
+        "/Subtype/Type1/BaseFont/Foo/FirstChar -1/Widths[1 2 1e300 4]",
+        &[],
+    );
+    assert_eq!(widths(&font, b"\x00\x01\x02\x03")[0], 2.0);
+}
+
+#[test]
+fn embedded_programs_are_told_by_their_data() {
+    let (a, b) = (
+        format!("{} endchar", square(50, 100, 200)),
+        format!("{} endchar", square(0, 70, 90)),
+    );
+    let bare = cff(
+        &[(".notdef", "endchar"), ("box", &a), ("dot", &b)],
+        &[],
+        None,
+    );
+    let (a, b) = (format!("0 500 hsbw {a}"), format!("0 500 hsbw {b}"));
+    let old = type1(&[("box", &a), ("dot", &b)], &[], false, 4);
+    let roman = (0..=255).map(|c| {
+        if c == 65 {
+            1
+        } else if c == 66 {
+            2
+        } else {
+            0
         }
     });
+    let map = [words(&[0, 262, 0]), roman.collect()].concat();
+    let new = truetype(
+        &[
+            glyf_square(0, 1, 1),
+            glyf_square(50, 100, 200),
+            glyf_square(0, 70, 90),
+        ],
+        &[(1, 0, map)],
+        &[],
+    );
+    for program in [bare, old, new] {
+        for key in ["FontFile", "FontFile2", "FontFile3"] {
+            let descriptor = format!("/Flags 4/{key} 7 0 R");
+            let others: Others<'_> = &[(6, &descriptor, None), (7, "", Some(&program))];
+            let font = load(
+                "/Subtype/Type1/BaseFont/X/FirstChar 65/Widths[500 500]/FontDescriptor 6 0 R",
+                others,
+            );
+            assert_eq!(bounds(&font, b"A"), [50.0, 0.0, 150.0, 200.0]);
+            assert_eq!(bounds(&font, b"B"), [0.0, 0.0, 70.0, 90.0]);
+        }
+    }
+}
+
+#[test]
+fn differences_choose_glyphs_by_name() {
+    let a = format!("{} endchar", square(50, 100, 200));
+    let program = cff(&[(".notdef", "endchar"), ("box", &a)], &[], None);
+    let others: Others<'_> = &[
+        (6, "/Flags 4/FontFile3 7 0 R", None),
+        (7, "/Subtype/Type1C", Some(&program)),
+    ];
+    let font = load(
+        "/Subtype/Type1/FontDescriptor 6 0 R/Encoding<</Differences[9/box/none 300/box -5/box]>>",
+        others,
+    );
+    assert_eq!(bounds(&font, b"\x09"), [50.0, 0.0, 150.0, 200.0]);
+    assert_eq!(bounds(&font, b"\x0a"), [0.0; 4]);
+    // The font's own encoding still counts for the other codes.
+    assert_eq!(bounds(&font, b"A"), [50.0, 0.0, 150.0, 200.0]);
+}
+
+#[test]
+fn symbolic_and_nonsymbolic_truetype_fonts_read_their_maps() {
+    let glyphs = [
+        glyf_square(0, 1, 1),
+        glyf_square(0, 10, 10),
+        glyf_square(0, 20, 20),
+        glyf_square(0, 30, 30),
+    ];
+    let segment = |c: u16, g: u16| {
+        words(&[
+            4,
+            32,
+            0,
+            4,
+            0,
+            0,
+            0,
+            c,
+            0xffff,
+            0,
+            c,
+            0xffff,
+            g.wrapping_sub(c),
+            1,
+            0,
+            0,
+        ])
+    };
+    let mut post = words(&[2, 0]);
+    post.resize(32, 0);
+    post.extend(words(&[4, 0, 0, 0, 258]));
+    post.extend(b"\x04star");
+    let maps = [(3, 0, segment(0xf041, 1)), (3, 1, segment(0x20ac, 2))];
+    let program = truetype(&glyphs, &maps, &[(b"post", post)]);
+    let with = |flags: u32, encoding: &str| {
+        let descriptor = format!("/Flags {flags}/FontFile2 7 0 R");
+        load(
+            &format!("/Subtype/TrueType/FontDescriptor 6 0 R {encoding}"),
+            &[(6, &descriptor, None), (7, "", Some(&program))],
+        )
+    };
+    assert_eq!(bounds(&with(4, ""), b"A")[2], 10.0);
+    let font = with(
+        32,
+        "/Encoding<</BaseEncoding/WinAnsiEncoding/Differences[1/star/uni20AC/g3]>>",
+    );
+    assert_eq!(bounds(&font, b"\x80")[2], 20.0);
+    assert_eq!(
+        [b"\x01", b"\x02", b"\x03"].map(|t| bounds(&font, t)[2]),
+        [30.0, 20.0, 30.0]
+    );
+    assert_eq!(bounds(&font, b"B")[2], 1.0);
+}
+
+#[test]
+fn a_broken_program_is_replaced() {
+    let others: Others<'_> = &[
+        (6, "/Flags 32/FontFile2 7 0 R", None),
+        (7, "", Some(b"\0\x01\0\0 nothing")),
+    ];
+    let font = load(
+        "/Subtype/TrueType/BaseFont/Arial/FirstChar 65/Widths[667]/FontDescriptor 6 0 R/Encoding/WinAnsiEncoding",
+        others,
+    );
+    assert_ne!(bounds(&font, b"A"), [0.0; 4]);
+}
+
+#[test]
+fn composite_fonts_map_codes_to_cids_to_glyphs() {
+    let program = truetype(
+        &[
+            glyf_square(0, 1, 1),
+            glyf_square(0, 10, 10),
+            glyf_square(0, 20, 20),
+        ],
+        &[],
+        &[],
+    );
+    let child = "/Subtype/CIDFontType2/FontDescriptor 8 0 R/CIDToGIDMap 10 0 R/DW 700\
+        /W[1[100 200] 4 6 400 -5 0 9 7 99999999999 5 3 [300]]/DW2[800 -900]/W2[2 2 -500 50 60 5[-1 2 3]]";
+    let others: Others<'_> = &[
+        (7, child, None),
+        (8, "/Flags 4/FontFile2 9 0 R", None),
+        (9, "", Some(&program)),
+        (10, "", Some(b"\0\0\0\x02\0\x01")),
+    ];
+    let font = load(
+        "/Subtype/Type0/Encoding/Identity-H/DescendantFonts[7 0 R]",
+        others,
+    );
+    let text = b"\0\x00\0\x01\0\x02\0\x03\0\x05\0\x07\xff\xff";
+    assert_eq!(
+        widths(&font, text),
+        [9.0, 100.0, 200.0, 300.0, 400.0, 5.0, 5.0]
+    );
+    assert_eq!(
+        (bounds(&font, b"\0\x01")[2], bounds(&font, b"\0\x02")[2]),
+        (20.0, 10.0)
+    );
+    // A CID beyond the map is glyph 0, and half a code is still a code.
+    assert_eq!(bounds(&font, b"\0\x03")[2], 1.0);
+    assert_eq!(chars(&font, b"\0\x01\0").len(), 2);
+
+    let font = load(
+        "/Subtype/Type0/Encoding/Identity-V/DescendantFonts 7 0 R",
+        others,
+    );
+    assert!(font.vertical);
+    let c = chars(&font, b"\0\x01\0\x02\0\x05");
+    assert_eq!((c[0].vertical, c[0].origin), (-0.9, [0.05, 0.8]));
+    assert_eq!((c[1].vertical, c[1].origin), (-0.5, [0.05, 0.06]));
+    assert_eq!((c[2].vertical, c[2].origin), (-0.001, [0.002, 0.003]));
+}
+
+#[test]
+fn cids_go_through_the_charset_of_a_cid_keyed_font() {
+    let a = format!("{} endchar", square(0, 40, 50));
+    let program = cff(&[("", "endchar"), ("", &a)], &[], Some(&[500]));
+    let cmap =
+        b"1 begincodespacerange <00> <ff> endcodespacerange 1 begincidchar <41> 500 endcidchar";
+    let others: Others<'_> = &[
+        (7, "/Subtype/CIDFontType0/FontDescriptor 8 0 R", None),
+        (8, "/Flags 4/FontFile3 9 0 R", None),
+        (9, "/Subtype/CIDFontType0C", Some(&program)),
+        (10, "/Type/CMap", Some(cmap)),
+    ];
+    let font = load(
+        "/Subtype/Type0/Encoding 10 0 R/DescendantFonts[7 0 R]",
+        others,
+    );
+    assert_eq!(bounds(&font, b"A"), [0.0, 0.0, 40.0, 50.0]);
+    assert_eq!(
+        (chars(&font, b"AB")[1].len, bounds(&font, b"B")),
+        (1, [0.0; 4])
+    );
+}
+
+#[test]
+fn composite_fonts_that_are_not_embedded_use_unicode() {
+    let child = "/Subtype/CIDFontType2/BaseFont/ArialMT/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)>>/DW 667";
+    let map = b"1 beginbfchar <0007> <0041> endbfchar";
+    let mapped = load(
+        "/Subtype/Type0/BaseFont/ArialMT/Encoding/Identity-H/DescendantFonts[7 0 R]/ToUnicode 8 0 R",
+        &[(7, child, None), (8, "", Some(map))],
+    );
+    // Without a map: glyph 36 of Arial is its A.
+    let plain = load(
+        "/Subtype/Type0/BaseFont/ArialMT/Encoding/Identity-H/DescendantFonts[7 0 R]",
+        &[(7, child, None)],
+    );
+    let simple = load(
+        "/Subtype/TrueType/BaseFont/ArialMT/Encoding/WinAnsiEncoding",
+        &[],
+    );
+    assert_eq!(bounds(&mapped, b"\0\x07"), bounds(&simple, b"A"));
+    assert_eq!(bounds(&plain, b"\0\x24"), bounds(&simple, b"A"));
+    // CID 34 of the Japanese collection is A as well.
+    let child = "/Subtype/CIDFontType0/BaseFont/Nobody/CIDSystemInfo<</Ordering(Japan1)>>/DW 667/FontDescriptor<</Flags 4>>";
+    let cjk = load(
+        "/Subtype/Type0/Encoding/90ms-RKSJ-H/DescendantFonts[7 0 R]",
+        &[(7, child, None)],
+    );
+    let a = bounds(&cjk, b"A");
+    assert!(a[3] > 600.0 && a[2] <= 667.0, "{a:?}");
+}
+
+#[test]
+fn type_3_fonts_have_procedures() {
+    let font = load(
+        "/Subtype/Type3/FontMatrix[0.01 0 0 0.01 0 0]/FontBBox[0 0 10 10]/FirstChar 97/Widths[50]\
+         /CharProcs<</sq 6 0 R>>/Encoding<</Differences[97/sq/lost]>>",
+        &[(6, "", Some(b"50 0 d0 0 0 10 10 re f"))],
+    );
+    let t = font.type3.as_ref().expect("type 3");
+    assert_eq!(t.procs.iter().filter(|p| p.is_some()).count(), 1);
+    assert!(t.procs[97].is_some() && t.bbox == Some([0.0, 0.0, 10.0, 10.0]));
+    assert_eq!(widths(&font, b"ab"), [500.0, 0.0]);
+    assert!(font.outline(97).is_none());
+}
+
+#[test]
+fn a_dictionary_is_loaded_once() {
+    let doc = document("/Subtype/Type1/BaseFont/Helvetica", &[]);
+    let dict = font_dict(&doc);
+    let fonts: Vec<Arc<Font>> = std::thread::scope(|s| {
+        let load = || doc.fonts.get(&doc, &dict);
+        let threads: Vec<_> = (0..8).map(|_| s.spawn(load)).collect();
+        threads
+            .into_iter()
+            .map(|t| t.join().expect("thread"))
+            .collect()
+    });
+    assert!(fonts.iter().all(|f| Arc::ptr_eq(f, &fonts[0])));
+    let (a, b) = (fonts[0].outline(65), fonts[1].outline(65));
+    assert!(Arc::ptr_eq(&a.expect("glyph"), &b.expect("glyph")));
+    // Another dictionary with the same words is another font.
+    let other = Arc::new(Dict::new(dict.entries().to_vec()));
+    assert!(!Arc::ptr_eq(&doc.fonts.get(&doc, &other), &fonts[0]));
+}
+
+#[test]
+fn nonsense_still_gives_a_font() {
+    for font in [
+        "",
+        "/Subtype/Type0",
+        "/Subtype/Type0/DescendantFonts[5 0 R]",
+        "/Subtype/Type0/DescendantFonts[7 0 R]/Encoding 5 0 R",
+        "/Subtype/Type3",
+        "/Subtype/Type3/CharProcs 3/Encoding/Nothing/FontMatrix[0 0 0 0 0 0]/Widths[1]",
+        "/Subtype/CIDFontType2/W[1 2]/BaseFont/Arial",
+        "/Subtype/Type1/Widths 5 0 R/Encoding<</Differences 7>>/FontDescriptor 5 0 R",
+    ] {
+        let font = load(
+            font,
+            &[(7, "/Subtype/CIDFontType2/W[[1] 1 1 1 [2]]/W2 3", None)],
+        );
+        for c in chars(&font, b"Ab\0\xff\x80") {
+            font.outline(c.glyph);
+            assert!(c.width.is_finite());
+        }
+        font.outline(u32::MAX);
+    }
 }

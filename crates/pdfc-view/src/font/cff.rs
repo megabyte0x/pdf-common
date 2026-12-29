@@ -465,18 +465,7 @@ impl Cff {
     pub(super) fn outline(&self, glyph: u32) -> Option<(Path, f64)> {
         let font = self.font_of(glyph);
         let code = self.glyphs.get(self.data.bytes(), glyph as usize)?;
-        let mut run = Type2 {
-            font: self,
-            subrs: font.private.subrs,
-            pen: Pen::default(),
-            stack: [0.0; STACK_MAX],
-            n: 0,
-            hints: 0,
-            width: None,
-            steps: 0,
-            memory: [0.0; 32],
-            accent: false,
-        };
+        let mut run = Type2::new(self, font.private.subrs);
         run.call(code, 0);
         run.pen.close();
         self.steps
@@ -598,7 +587,21 @@ enum Flow {
     End,
 }
 
-impl Type2<'_> {
+impl<'a> Type2<'a> {
+    const fn new(font: &'a Cff, subrs: Index) -> Self {
+        Self {
+            font,
+            subrs,
+            pen: Pen::new(),
+            stack: [0.0; STACK_MAX],
+            n: 0,
+            hints: 0,
+            width: None,
+            steps: 0,
+            memory: [0.0; 32],
+            accent: false,
+        }
+    }
     fn push(&mut self, v: f64) {
         if self.n < STACK_MAX {
             self.stack[self.n] = v;
@@ -964,5 +967,153 @@ fn lines(pen: &mut Pen, a: &[f64]) {
 fn curves(pen: &mut Pen, a: &[f64]) {
     for c in a.as_chunks::<6>().0 {
         pen.curve_by(*c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+    use super::super::fixtures::{cff, charstring, square};
+    use super::*;
+    use std::sync::Arc;
+
+    fn parse(d: Vec<u8>) -> Cff {
+        Cff::parse(&Blob::new(Arc::new(d))).expect("font")
+    }
+    fn bounds(f: &Cff, g: u32) -> [f64; 4] {
+        let (p, _) = f.outline(g).expect("glyph");
+        p.bounds().map(|v| (v * 1e6).round() / 1e3)
+    }
+
+    #[test]
+    fn names_codes_and_widths_are_read() {
+        let (a, b) = (
+            format!("600 {} endchar", square(50, 100, 200)),
+            format!("{} endchar", square(0, 7, 9)),
+        );
+        let f = parse(cff(
+            &[(".notdef", "endchar"), ("box", &a), ("dot", &b)],
+            &[],
+            None,
+        ));
+        assert_eq!(
+            (f.by_name(b"box"), f.by_name(b"dot"), f.by_name(b"no")),
+            (Some(1), Some(2), None)
+        );
+        let codes = f.encoding();
+        assert_eq!((codes[65], codes[66], codes[67]), (1, 2, 0));
+        assert_eq!(bounds(&f, 1), [50.0, 0.0, 150.0, 200.0]);
+        assert!((f.outline(1).expect("glyph").1 - 0.6).abs() < 1e-9);
+        assert!(f.outline(3).is_none());
+    }
+
+    #[test]
+    fn cids_choose_glyphs() {
+        let a = format!("{} endchar", square(0, 10, 10));
+        let f = parse(cff(
+            &[("", "endchar"), ("", &a), ("", "endchar")],
+            &[],
+            Some(&[7, 900]),
+        ));
+        assert!(f.by_cid);
+        assert_eq!(
+            [0, 7, 900, 1, 901].map(|c| f.cid_glyph(c)),
+            [Some(0), Some(1), Some(2), None, None]
+        );
+        assert_eq!(bounds(&f, 1), [0.0, 0.0, 10.0, 10.0]);
+    }
+
+    #[test]
+    fn hints_flexes_and_subroutines_draw() {
+        // One hint mask byte for three stems, the last two implied.
+        let mut masked = charstring("1 2 hstemhm 3 4 5 6 hintmask");
+        masked.push(0xe0);
+        masked.extend(charstring("10 hmoveto 5 hlineto endchar"));
+        let glyphs = [
+            (".notdef", "endchar"),
+            (
+                "flex",
+                "0 hmoveto 10 0 10 5 10 5 10 0 10 -5 10 flex1 endchar",
+            ),
+            ("call", "-107 callsubr endchar"),
+            ("deep", "-106 callsubr endchar"),
+        ];
+        let f = parse(cff(
+            &glyphs,
+            &["20 hmoveto 30 vlineto return", "-106 callsubr"],
+            None,
+        ));
+        assert_eq!(bounds(&f, 1), [0.0, 0.0, 60.0, 10.0]);
+        assert_eq!(bounds(&f, 2), [20.0, 0.0, 20.0, 30.0]);
+        // A subroutine that calls itself ends.
+        assert!(f.outline(3).expect("glyph").0.is_empty());
+        let mut run = Type2::new(&f, Index::default());
+        run.call(&masked, 0);
+        assert_eq!(run.pen.path.pts, [[10.0, 0.0], [15.0, 0.0]]);
+        assert_eq!(run.hints, 3);
+    }
+
+    #[test]
+    fn an_accented_glyph_of_itself_ends() {
+        let f = parse(cff(
+            &[(".notdef", "endchar"), ("A", "0 0 65 65 endchar")],
+            &[],
+            None,
+        ));
+        assert!(f.outline(1).expect("glyph").0.is_empty());
+    }
+
+    #[test]
+    fn the_operand_stack_and_steps_have_limits() {
+        let f = parse(cff(&[(".notdef", "endchar")], &[], None));
+        let mut run = Type2::new(&f, Index::default());
+        run.call(&vec![139; STACK_MAX + 1], 0);
+        assert_eq!(run.n, STACK_MAX);
+        let mut run = Type2::new(&f, Index::default());
+        run.call(&vec![139; GLYPH_STEPS_MAX as usize + 9], 0);
+        assert_eq!(run.steps, GLYPH_STEPS_MAX + 1);
+    }
+
+    #[test]
+    fn cut_fonts_do_no_harm() {
+        let a = format!("{} endchar", square(50, 100, 200));
+        for cids in [None, Some(&[5u16][..])] {
+            let whole = cff(&[(".notdef", "endchar"), ("box", &a)], &["return"], cids);
+            for n in 0..whole.len() {
+                if let Some(f) = Cff::parse(&Blob::new(Arc::new(whole[..n].to_vec()))) {
+                    f.encoding();
+                    let _ = (
+                        f.by_name(b"box"),
+                        f.cid_glyph(5),
+                        f.outline(0),
+                        f.outline(1),
+                    );
+                }
+                // And with a byte of it changed.
+                let mut odd = whole.clone();
+                odd[n] = odd[n].wrapping_add(0x55);
+                if let Some(f) = Cff::parse(&Blob::new(Arc::new(odd))) {
+                    f.encoding();
+                    let _ = (
+                        f.by_name(b"box"),
+                        f.cid_glyph(5),
+                        f.outline(0),
+                        f.outline(1),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn predefined_charsets_and_the_expert_encoding_agree() {
+        assert_eq!(EXPERT.iter().map(|r| r.1 - r.0 + 1).sum::<u16>(), 166);
+        assert_eq!(EXPERT_SUBSET.iter().map(|r| r.1 - r.0 + 1).sum::<u16>(), 87);
+        let name = |c| expert_code(c).map(|s| CFF_STRINGS[usize::from(s)]);
+        assert_eq!(name(33), Some("exclamsmall"));
+        assert_eq!(name(97), Some("Asmall"));
+        assert_eq!(name(188), Some("onequarter"));
+        assert_eq!(name(255), Some("Ydieresissmall"));
+        assert_eq!(name(35), None);
     }
 }

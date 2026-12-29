@@ -377,9 +377,9 @@ fn in_font(font: &Program, c: u32) -> Option<u32> {
         .find_map(|e| font.by_name(e.glyph_name(e.code_for_char(c)?)?.as_bytes()))
 }
 
-/// The characters of Wingdings that other fonts have too.
+/// The characters of Wingdings that other fonts have too, or similar ones.
 pub(super) fn wingdings(code: u8) -> Option<u32> {
-    const CHARACTERS: [(u8, u16); 84] = [
+    const CHARACTERS: [(u8, u16); 82] = [
         (0x21, 0x270f),
         (0x22, 0x2702),
         (0x23, 0x2701),
@@ -389,10 +389,8 @@ pub(super) fn wingdings(code: u8) -> Option<u32> {
         (0x3e, 0x2707),
         (0x3f, 0x270d),
         (0x41, 0x270c),
-        (0x45, 0x261c),
         (0x46, 0x261e),
         (0x4a, 0x263a),
-        (0x4c, 0x2639),
         (0x51, 0x2708),
         (0x52, 0x263c),
         (0x54, 0x2744),
@@ -411,7 +409,7 @@ pub(super) fn wingdings(code: u8) -> Option<u32> {
         (0x75, 0x25c6),
         (0x76, 0x2756),
         (0x77, 0x25c6),
-        (0x78, 0x2612),
+        (0x78, 0x2717),
         (0x7b, 0x2740),
         (0x7c, 0x273f),
         (0x7d, 0x275d),
@@ -456,14 +454,14 @@ pub(super) fn wingdings(code: u8) -> Option<u32> {
         (0xe1, 0x2191),
         (0xe2, 0x2193),
         (0xe8, 0x2794),
-        (0xef, 0x21e6),
-        (0xf0, 0x21e8),
-        (0xf1, 0x21e7),
-        (0xf2, 0x21e9),
+        (0xef, 0x2190),
+        (0xf0, 0x2192),
+        (0xf1, 0x2191),
+        (0xf2, 0x2193),
         (0xfb, 0x2717),
         (0xfc, 0x2713),
-        (0xfd, 0x2612),
-        (0xfe, 0x2611),
+        (0xfd, 0x2717),
+        (0xfe, 0x2713),
     ];
     let i = CHARACTERS.binary_search_by_key(&code, |&(c, _)| c).ok()?;
     Some(u32::from(CHARACTERS[i].1))
@@ -510,10 +508,9 @@ mod tests {
             ..Wanted::default()
         };
         let s = Substitute::choose(&w).expect("substitute");
-        for code in 0..=255 {
-            if let Some(c) = wingdings(code) {
-                assert!(!s.wingdings || s.by_unicode(c).is_some(), "{code:x} {c:x}");
-            }
-        }
+        let lost: Vec<u8> = (0..=255)
+            .filter(|&code| wingdings(code).is_some_and(|c| s.by_unicode(c).is_none()))
+            .collect();
+        assert!(!s.wingdings || lost.is_empty(), "{lost:x?}");
     }
 }
