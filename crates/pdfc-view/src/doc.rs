@@ -29,6 +29,8 @@ const SHARDS: usize = 64;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
+    /// The file cannot be read.
+    File(std::io::ErrorKind),
     /// The bytes hold no readable PDF.
     NotPdf,
     /// The document needs a password.
@@ -44,6 +46,7 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::File(kind) => write!(f, "cannot read the file: {kind}"),
             Self::NotPdf => f.write_str("not a readable PDF"),
             Self::Password => f.write_str("the document needs a password"),
             Self::NoPage => f.write_str("no such page"),
@@ -243,6 +246,15 @@ fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 impl Document {
+    /// Opens a file, which is read whole.
+    ///
+    /// # Errors
+    /// [`Error::File`] when it cannot be read, and those of [`Self::open`].
+    pub fn open_file(path: impl AsRef<std::path::Path>) -> Result<Self, Error> {
+        let data = crate::files::read(path.as_ref()).map_err(|e| Error::File(e.kind()))?;
+        Self::open(data)
+    }
+
     /// Opens a document. Objects are read when they are needed, so this is
     /// quick even for very large files.
     ///

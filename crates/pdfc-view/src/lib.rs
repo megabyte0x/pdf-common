@@ -30,6 +30,7 @@ mod crypt;
 mod doc;
 mod edges;
 mod feed;
+mod files;
 mod filter;
 mod font;
 mod func;

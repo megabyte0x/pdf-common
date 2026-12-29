@@ -20,6 +20,11 @@ const FOLDER_DEPTH_MAX: u32 = 5;
 const COLLECTION_FONTS_MAX: u32 = 64;
 /// Bytes of a table directory and of a `name` table.
 const NAME_TABLE_BYTES_MAX: usize = 1 << 18;
+/// Bytes read at once from the start of a file: more than the header of the
+/// largest collection, and as a rule the table directory.
+const FIRST_BYTES: usize = 4096;
+/// Files worth a thread.
+const FILES_EACH_MIN: usize = 8;
 /// Bytes of a font file.
 const FILE_BYTES_MAX: u64 = 256 << 20;
 
@@ -89,18 +94,25 @@ fn read_at(f: &mut File, at: u64, len: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The names one font of a file goes by.
-fn names_at(f: &mut File, start: u64) -> Option<Vec<String>> {
-    let head = read_at(f, start, 12)?;
+/// The names one font of a file goes by. `first` is how the file begins.
+fn names_at(f: &mut File, first: &[u8], start: u64) -> Option<Vec<String>> {
+    let mut part = |at: u64, len: usize| {
+        let from = at as usize;
+        match first.get(from..from.saturating_add(len)) {
+            Some(b) => Some(b.to_vec()),
+            None => read_at(f, at, len),
+        }
+    };
+    let head = part(start, 12)?;
     let count = usize::from(u16_at(&head, 4)?).min(256);
-    let records = read_at(f, start + 12, count * 16)?;
+    let records = part(start + 12, count * 16)?;
     let r = records
         .as_chunks::<16>()
         .0
         .iter()
         .find(|r| r.starts_with(b"name"))?;
     let len = (u32_at(r, 12)? as usize).min(NAME_TABLE_BYTES_MAX);
-    let table = read_at(f, u64::from(u32_at(r, 8)?), len)?;
+    let table = part(u64::from(u32_at(r, 8)?), len)?;
     let count = usize::from(u16_at(&table, 2)?);
     let base = usize::from(u16_at(&table, 4)?);
     let (mut families, mut styles, mut full) = (Vec::new(), Vec::new(), Vec::new());
@@ -153,6 +165,26 @@ fn names_at(f: &mut File, start: u64) -> Option<Vec<String>> {
     Some(full)
 }
 
+/// The names in a file, each with the number of its font.
+fn names_of(path: &Path) -> Option<Vec<(String, u32)>> {
+    let mut f = File::open(path).ok()?;
+    let first = read_at(&mut f, 0, FIRST_BYTES)?;
+    let starts: Vec<u64> = if first.starts_with(b"ttcf") {
+        let n = u32_at(&first, 8)?.min(COLLECTION_FONTS_MAX);
+        (0..n as usize)
+            .filter_map(|k| u32_at(&first, 12 + 4 * k).map(u64::from))
+            .collect()
+    } else {
+        vec![0]
+    };
+    let mut out = Vec::new();
+    for (k, &start) in (0..).zip(&starts) {
+        let names = names_at(&mut f, &first, start).unwrap_or_default();
+        out.extend(names.into_iter().map(|n| (n, k)));
+    }
+    Some(out)
+}
+
 fn catalog() -> &'static Catalog {
     static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(|| {
@@ -160,25 +192,28 @@ fn catalog() -> &'static Catalog {
         for f in folders() {
             list(&f, 0, &mut c.files);
         }
-        for (i, path) in c.files.iter().enumerate() {
-            let Ok(mut f) = File::open(path) else {
-                continue;
-            };
-            let Some(head) = read_at(&mut f, 0, 12 + 4 * COLLECTION_FONTS_MAX as usize) else {
-                continue;
-            };
-            let starts: Vec<u64> = if head.starts_with(b"ttcf") {
-                let n = u32_at(&head, 8).unwrap_or(0).min(COLLECTION_FONTS_MAX);
-                (0..n as usize)
-                    .filter_map(|k| u32_at(&head, 12 + 4 * k).map(u64::from))
-                    .collect()
-            } else {
-                vec![0]
-            };
-            for (k, &start) in starts.iter().enumerate() {
-                for name in names_at(&mut f, start).unwrap_or_default() {
-                    c.names.entry(name).or_insert((i as u32, k as u32));
-                }
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let part = c.files.len().div_ceil(threads).max(FILES_EACH_MIN);
+        let read = |files: &[PathBuf]| -> Vec<_> {
+            files
+                .iter()
+                .map(|p| names_of(p).unwrap_or_default())
+                .collect()
+        };
+        let names: Vec<_> = std::thread::scope(|s| {
+            let parts: Vec<_> = c
+                .files
+                .chunks(part)
+                .map(|files| s.spawn(move || read(files)))
+                .collect();
+            parts
+                .into_iter()
+                .flat_map(|p| p.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
+        });
+        for (i, names) in (0..).zip(names) {
+            for (name, k) in names {
+                c.names.entry(name).or_insert((i, k));
             }
         }
         c
@@ -201,7 +236,7 @@ pub(super) fn find(names: &[&str]) -> Option<Arc<Program>> {
             if std::fs::metadata(path).ok()?.len() > FILE_BYTES_MAX {
                 return None;
             }
-            let data = std::fs::read(path).ok()?;
+            let data = crate::files::read(path).ok()?;
             Program::parse(Arc::new(data), place.1).map(Arc::new)
         })
         .clone()

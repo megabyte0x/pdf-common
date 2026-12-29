@@ -16,38 +16,6 @@ fn quoted(e: impl Display) -> String {
     format!("\"{}\"", e.to_string().replace(['"', '\\'], "'"))
 }
 
-/// Reads a file on several threads: most of the time goes to filling fresh
-/// memory.
-fn read_file(name: &str) -> std::io::Result<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
-    const PART_BYTES: usize = 1 << 20;
-    let size = std::fs::metadata(name)?.len() as usize;
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let part = size.div_ceil(threads).max(PART_BYTES);
-    if size <= part {
-        return std::fs::read(name);
-    }
-    let mut data = vec![0; size];
-    std::thread::scope(|s| {
-        let parts: Vec<_> = data
-            .chunks_mut(part)
-            .enumerate()
-            .map(|(i, to)| {
-                s.spawn(move || {
-                    let mut file = std::fs::File::open(name)?;
-                    file.seek(SeekFrom::Start((i * part) as u64))?;
-                    file.read_exact(to)
-                })
-            })
-            .collect();
-        parts.into_iter().try_for_each(|p| match p.join() {
-            Ok(r) => r,
-            Err(_) => Err(std::io::ErrorKind::Other.into()),
-        })
-    })?;
-    Ok(data)
-}
-
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let [_, file, side, prefix, pages @ ..] = &args[..] else {
@@ -60,9 +28,7 @@ fn main() -> ExitCode {
     );
     let side: f64 = side.parse().unwrap_or(1000.0);
     let start = Instant::now();
-    let doc = read_file(file)
-        .map_err(|e| e.to_string())
-        .and_then(|b| Document::open(b).map_err(|e| e.to_string()));
+    let doc = Document::open_file(file);
     let doc = match doc {
         Ok(d) => Arc::new(d),
         Err(e) => {
