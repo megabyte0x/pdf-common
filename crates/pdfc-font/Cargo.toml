@@ -10,6 +10,7 @@ readme.workspace = true
 
 [dependencies]
 pdfc-flate.workspace = true
+pdfc-brotli.workspace = true
 
 # Same as the workspace lints plus `inline_always`; keep in sync.
 [lints.rust]

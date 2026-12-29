@@ -30,12 +30,16 @@ fonts = ["dep:pdfc-font", "dep:pdfc-shape", "dep:pdfc-encoding"]
 ocr = ["dep:pdfc-ocr"]
 # Convert DOCX, XLSX and PPTX to PDF, and write PowerPoint files.
 office = ["dep:pdfc-office", "dep:pdfc-pptx"]
-# DEFLATE, zlib and ZIP.
-archives = ["dep:pdfc-flate", "dep:pdfc-zip"]
+# DEFLATE, zlib, Brotli and ZIP.
+archives = ["dep:pdfc-flate", "dep:pdfc-brotli", "dep:pdfc-zip"]
+# With `pdf` or `read`: PDF streams compressed with Brotli, an extension
+# to PDF 2.0. Adds about 120 KB for the format's built-in dictionary.
+brotli = ["pdfc-core?/brotli", "pdfc-ops?/brotli"]
 # Small HTTP server and HTML, SVG and MathML sanitizer.
 web = ["dep:pdfc-http", "dep:pdfc-sanitize"]
 
 [dependencies]
+pdfc-brotli = { workspace = true, optional = true }
 pdfc-build = { workspace = true, optional = true }
 pdfc-ccitt = { workspace = true, optional = true }
 pdfc-color = { workspace = true, optional = true }

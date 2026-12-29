@@ -93,7 +93,8 @@ second table.
 | Transparency rules of 2.0, blending colour space | part | yes | n/a | 5 |
 | ICC version 2 and 4 profiles | part | yes | n/a | 5 |
 | CAdES signatures, timestamps, long-term validation data | yes | part | yes | 6 |
-| AES-GCM, the integrity check, the Brotli filter (extensions) | no | part | no | 8 |
+| The Brotli stream filter (extension), with the `brotli` feature | yes | yes | yes | 8 |
+| AES-GCM and the integrity check (extensions) | no | part | no | 8 |
 
 ## Writing PDF 2.0
 
@@ -113,6 +114,51 @@ operation keeps a 2.0 file at 2.0.
   descriptor. A file below 2.0 is written exactly as before.
 - **Extensions:** `pdfc_ops::pdf20::read_extensions` and `add_extension` read
   and declare developer extensions, such as an ISO technical specification.
+
+## Brotli streams
+
+"Brotli compression in PDF" (PDF Association) adds a stream filter to
+PDF 2.0, `BrotliDecode`. It holds a bare Brotli stream (RFC 7932) and takes
+the same parameters as `FlateDecode`, predictors included. Readers must
+accept the large window form of RFC 9841; inline images may not use the
+filter. A file that uses it declares the extension in its catalog.
+
+Brotli is in its own crate, `pdfc-brotli`, which also serves WOFF2 fonts.
+For PDF streams it is opt-in, because the format's built-in dictionary adds
+about 120 KB to a binary: the `brotli` feature of `pdfc-core` and
+`pdfc-ops`, or of `pdfc` beside `pdf` or `read`. The browser build leaves it
+out.
+
+- **Read:** with the feature, a `BrotliDecode` stream decodes like any
+  other, under the same decoded-size limit. Without it, decoding such a
+  stream fails with a reason that names the feature; the rest of the file
+  still loads, and the stream is kept byte for byte on save, merge and
+  split.
+- **Write:** `pdfc_core::Stream::compress_brotli` compresses one stream when
+  that makes it smaller. `pdfc_ops::pdf20::compress_streams_with_brotli`
+  does it for a PDF 2.0 document: streams without a filter and streams with
+  `FlateDecode` alone are recompressed where Brotli is smaller, and the
+  extension is declared (`DeveloperExtension::brotli()`). XMP metadata stays
+  uncompressed, and the cross-reference and object streams that
+  `save_modern` writes keep `FlateDecode`, so every reader still finds the
+  catalog and the declaration.
+- **How small:** the encoder uses a 4 MiB window, hash chains and one prefix
+  code per kind of symbol; it does not use the built-in dictionary or
+  context modelling. On PDF page content it lands within a few percent of
+  zlib level 6 and of the reference encoder at quality 5, smaller on long
+  streams and on plain text. The reference encoder at quality 11 is
+  smaller still, at many times the work.
+- **How fast:** against the Rust port of the reference library, compressing
+  is level with its quality 5 on plain text and about two thirds of its
+  speed on page content; decompressing runs at about two thirds of its
+  speed. Against this repository's own DEFLATE, a Brotli stream takes
+  about 2.6 times the instructions to read and about as many to write
+  (zlib level 6), for output of about the same size. So today the filter
+  is for reading Brotli files and for writing them where a workflow asks
+  for it, not a way to make files smaller or faster.
+- **Who reads it:** readers without the extension cannot show such a file.
+  Of the tools tried here, MuPDF 1.28 reads the output; qpdf 12 opens the
+  file and keeps the streams but cannot decode them.
 
 ## Signed files
 

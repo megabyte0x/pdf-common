@@ -1,5 +1,6 @@
 //! pdfc-flate against system zlib 1.4 (target, `industry-refs`) and flate2
-//! (`miniz_oxide`), `crc32fast`, `adler2` (Rust context).
+//! (`miniz_oxide`), `crc32fast`, `adler2` (Rust context); pdfc-brotli against
+//! the Rust port of the reference Brotli library.
 #![allow(missing_docs, clippy::expect_used)]
 
 use std::hint::black_box;
@@ -110,11 +111,68 @@ fn checksums(h: &mut Harness) {
     adler_group.context("adler2", || adler2::adler32_slice(black_box(&data)));
 }
 
+fn reference_brotli_compress(data: &[u8], quality: i32) -> Vec<u8> {
+    let params = brotli::enc::BrotliEncoderParams {
+        quality,
+        lgwin: 22,
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    brotli::BrotliCompress(&mut &data[..], &mut out, &params).expect("compress");
+    out
+}
+
+fn reference_brotli_decompress(data: &[u8], size_hint: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(size_hint);
+    brotli::Decompressor::new(data, 1 << 16)
+        .read_to_end(&mut out)
+        .expect("decompress");
+    out
+}
+
+/// Brotli as the `BrotliDecode` filter of PDF uses it. The reference
+/// encoder runs at quality 5, the nearest to what pdfc-brotli does (hash
+/// chains, one prefix code per kind, no context modelling).
+fn brotli_races(h: &mut Harness) {
+    for (name, data) in [
+        ("content-stream-2MB", content_stream_bytes(2 << 20)),
+        ("text-4MB", text_bytes(4 << 20)),
+    ] {
+        let ours = pdfc_brotli::compress(&data);
+        assert_eq!(reference_brotli_decompress(&ours, data.len()), data);
+        let mut group = h.group(format!("brotli-compress/{name}"));
+        group
+            .throughput(Throughput::Bytes(data.len() as u64))
+            .sample_size(10);
+        group.ours("pdfc-brotli", || pdfc_brotli::compress(black_box(&data)));
+        group.context("brotli/5", || {
+            reference_brotli_compress(black_box(&data), 5)
+        });
+        drop(group);
+
+        let compressed = reference_brotli_compress(&data, 9);
+        assert_eq!(
+            pdfc_brotli::decompress(&compressed, data.len()).expect("brotli"),
+            data
+        );
+        let mut group = h.group(format!("brotli-decompress/{name}"));
+        group
+            .throughput(Throughput::Bytes(data.len() as u64))
+            .ours("pdfc-brotli", || {
+                pdfc_brotli::decompress(black_box(&compressed), data.len()).expect("brotli")
+            })
+            .context("brotli", || {
+                reference_brotli_decompress(black_box(&compressed), data.len())
+            });
+    }
+}
+
 fn main() {
     pdfc_bench::check_industry_refs();
     let mut h = Harness::from_args();
     compress(&mut h);
     decompress(&mut h);
     checksums(&mut h);
+    brotli_races(&mut h);
     h.finish();
 }

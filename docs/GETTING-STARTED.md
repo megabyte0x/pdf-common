@@ -22,7 +22,8 @@ cargo add pdfc --features pdf,read
 | `fonts` | Fonts, text shaping and character encodings | `pdfc-font`, `pdfc-shape`, `pdfc-encoding` |
 | `ocr` | Read printed text from images | `pdfc-ocr` |
 | `office` | Convert DOCX, XLSX and PPTX to PDF, and write PowerPoint files | `pdfc-office`, `pdfc-pptx` |
-| `archives` | DEFLATE, zlib and ZIP | `pdfc-flate`, `pdfc-zip` |
+| `archives` | DEFLATE, zlib, Brotli and ZIP | `pdfc-flate`, `pdfc-brotli`, `pdfc-zip` |
+| `brotli` | PDF streams compressed with Brotli, an extension to PDF 2.0 (adds to `pdf` and `read`) | `pdfc-brotli` |
 | `web` | Small HTTP server and HTML, SVG and MathML sanitizer | `pdfc-http`, `pdfc-sanitize` |
 
 Each crate also installs by itself. If you only need PNG images, for example:

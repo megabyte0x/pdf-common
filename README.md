@@ -24,7 +24,8 @@ cargo add pdfc --features pdf,images
 | `fonts` | `pdfc-font`, `pdfc-shape`, `pdfc-encoding` | Fonts, text shaping and character encodings |
 | `ocr` | `pdfc-ocr` | Read printed text from images |
 | `office` | `pdfc-office`, `pdfc-pptx` | Convert DOCX, XLSX and PPTX to PDF, and write PowerPoint files |
-| `archives` | `pdfc-flate`, `pdfc-zip` | DEFLATE, zlib and ZIP |
+| `archives` | `pdfc-flate`, `pdfc-brotli`, `pdfc-zip` | DEFLATE, zlib, Brotli and ZIP |
+| `brotli` | adds to `pdf` and `read` | PDF streams compressed with Brotli, an extension to PDF 2.0 |
 | `web` | `pdfc-http`, `pdfc-sanitize` | Small HTTP server and HTML, SVG and MathML sanitizer |
 
 A group also brings in the crates it's built on. For example, `read` needs the image and font crates to draw pages.
@@ -34,6 +35,7 @@ A group also brings in the crates it's built on. For example, `read` needs the i
 | Crate | Reference or use | What it covers today |
 | --- | --- | --- |
 | `pdfc-flate` | flate2, miniz_oxide, zlib-rs, crc32fast, adler2 (Rust); pako (JS) | Raw DEFLATE and zlib compress/decompress (levels 0–9), CRC-32, Adler-32, output limits, tolerant mode for truncated PDF streams |
+| `pdfc-brotli` | brotli, brotli-decompressor | Brotli compress and decompress (RFC 7932), the large window of RFC 9841, output limits; behind PDF's `BrotliDecode` filter and WOFF2 fonts |
 | `pdfc-crypto` | md-5, sha2, aes, cbc, ecb (via lopdf); spark-md5 (JS) | MD5, SHA-1, SHA-256/384/512, SHA-3, HMAC, RC4, constant-time AES-128/192/256 with hardware acceleration and a bit-sliced fallback, CBC/ECB, and signature verification (RSA, ECDSA, Ed25519, Ed448), for PDF security handlers, fingerprints and signatures |
 | `pdfc-core` | lopdf 0.47, nom, weezl | PDF object model, hardened parser (xref tables and streams, object streams, incremental updates, xref recovery), filters (Flate + predictors, LZW, ASCIIHex, ASCII85, RunLength), Standard Security Handler decryption R2–R6, classic and compressed (object-stream) writer |
 | `pdfc-ops` | lopdf, pdf-lib, coherentpdf, PyMuPDF | Size analysis, merge that keeps bookmarks, links, forms, attachments, layers and tags, splitting and page extraction that keep tags, rotation, page selection, crop and scale, imposition, stamps, redaction, bookmarks, labels, metadata and attachments. Encryption on save lives in `pdfc-core` |
@@ -111,4 +113,4 @@ The other groups are `flate`, `crypto`, `zip`, `jpeg`, `jpeg_decode`, `png`, `we
 
 [Apache-2.0](LICENSE). You can use pdf-common in open or closed products. If you distribute it, or something built from it, include a copy of the licence and the credit in [NOTICE](NOTICE), which names this repository.
 
-Generated data tables in `pdfc-encoding`, `pdfc-font`, `pdfc-ops`, `pdfc-sanitize` and `pdfc-text` come from Adobe, Unicode, WHATWG and IETF sources. Their notices are in those crates and keep their own terms.
+Generated data tables in `pdfc-brotli`, `pdfc-encoding`, `pdfc-font`, `pdfc-ops`, `pdfc-sanitize` and `pdfc-text` come from Adobe, Unicode, WHATWG and IETF sources. Their notices are in those crates and keep their own terms.

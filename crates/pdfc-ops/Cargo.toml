@@ -8,7 +8,15 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 
+[features]
+default = []
+# Recompress streams with Brotli (`pdf20::compress_streams_with_brotli`),
+# and read such streams. Off by default: the format's built-in dictionary
+# adds about 120 KB to a binary.
+brotli = ["pdfc-core/brotli", "dep:pdfc-brotli"]
+
 [dependencies]
+pdfc-brotli = { workspace = true, optional = true }
 pdfc-core.workspace = true
 pdfc-encoding.workspace = true
 pdfc-flate.workspace = true

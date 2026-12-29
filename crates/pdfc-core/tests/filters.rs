@@ -679,3 +679,80 @@ fn stream_compress_and_set_content() {
     s.set_content(b"abc".to_vec());
     assert_eq!(s.dict.get(b"Length").unwrap().as_i64().unwrap(), 3);
 }
+
+/// A Brotli stream of "hello hello hello hello\n" written by the reference
+/// encoder (quality 5, window 22).
+const BROTLI_HELLO: [u8; 16] = [
+    0x1b, 0x17, 0x00, 0x00, 0xa4, 0x14, 0x40, 0x72, 0x10, 0x45, 0x94, 0xa9, 0xc3, 0x73, 0xfa, 0x0b,
+];
+
+#[cfg(not(feature = "brotli"))]
+#[test]
+fn brotli_needs_its_feature() {
+    // Without the feature the stream is refused with a reason that names
+    // it, and the document around it is untouched.
+    let error = decode("BrotliDecode", None, BROTLI_HELLO.to_vec()).unwrap_err();
+    assert!(matches!(error, Error::Unsupported(reason) if reason.contains("brotli")));
+
+    let mut document = pdfc_core::Document::with_version("2.0");
+    let id = document.add_object(stream(
+        Object::name("BrotliDecode"),
+        None,
+        BROTLI_HELLO.to_vec(),
+    ));
+    let saved = document.save();
+    let reloaded = pdfc_core::Document::load(&saved).unwrap();
+    let kept = reloaded.get_object(id).unwrap().as_stream().unwrap();
+    assert_eq!(&*kept.content, BROTLI_HELLO);
+    assert_eq!(kept.filters(), vec![&b"BrotliDecode"[..]]);
+}
+
+#[cfg(feature = "brotli")]
+#[test]
+fn brotli_round_trip_predictor_and_limits() {
+    assert_eq!(
+        decode("BrotliDecode", None, BROTLI_HELLO.to_vec()).unwrap(),
+        b"hello hello hello hello\n"
+    );
+    for sample in samples() {
+        let mut s = Stream::new(Dictionary::new(), sample.clone());
+        s.compress_brotli();
+        if sample.len() > 200 && sample.iter().all(|&byte| byte == sample[0]) {
+            assert_eq!(s.filters(), vec![&b"BrotliDecode"[..]]);
+        }
+        assert_eq!(s.decoded_content().unwrap().into_data().unwrap(), sample);
+        // Already filtered: untouched.
+        let before = s.clone();
+        s.compress_brotli();
+        assert_eq!(s, before);
+    }
+    // The same predictors as FlateDecode.
+    let rows: Vec<u8> = (0..4000u32).map(|i| (i / 40) as u8).collect();
+    let predicted = png_encode(&rows, 40, 1, Some(2));
+    let packed = {
+        let mut s = Stream::new(Dictionary::new(), predicted);
+        s.compress_brotli();
+        s.content.to_vec()
+    };
+    assert_eq!(
+        decode(
+            "BrotliDecode",
+            Some(params([("Predictor", 12), ("Columns", 40)])),
+            packed.clone()
+        )
+        .unwrap(),
+        rows
+    );
+    // Too much output and damaged data are errors.
+    assert!(matches!(
+        decode_capped("BrotliDecode", packed.clone(), 100),
+        Err(Error::Limit(_))
+    ));
+    assert!(matches!(
+        decode("BrotliDecode", None, packed[..packed.len() - 3].to_vec()),
+        Err(Error::Filter {
+            filter: "BrotliDecode",
+            ..
+        })
+    ));
+}

@@ -1,37 +1,55 @@
-//! A Brotli decoder (RFC 7932, "Brotli Compressed Data Format"), used for
-//! WOFF2 and available on its own.
+//! The decoder (RFC 7932).
 //!
 //! The whole output is kept in memory, so back-references read straight
 //! from it. Every size and count from the stream is checked, the output is
 //! capped by the caller, and a work budget bounds the time spent on
 //! streams that decode many prefix codes or emit empty dictionary words.
 
-mod bits;
-mod huffman;
-mod tables;
-mod transform;
+use crate::bits::BitReader;
+use crate::huffman::Group;
+use crate::tables::CONTEXT_LOOKUP;
+use crate::{BrotliError, Result};
 
-use bits::BitReader;
-use huffman::Group;
-use tables::CONTEXT_LOOKUP;
+/// Smallest and largest window of the large window format (RFC 9841).
+const LARGE_WINDOW_BITS: std::ops::RangeInclusive<u32> = 10..=30;
+/// Largest distance of the large window format.
+const LARGE_DISTANCE_MAX: u32 = 0x7fff_fffc;
+/// Distance codes beyond the short and direct ones, per postfix: 24 bits
+/// of extra in RFC 7932, 31 in the large window format.
+const DISTANCE_BITS: u32 = 24;
+const LARGE_DISTANCE_BITS: u32 = 62;
 
-use crate::error::{FontError, Result};
-
-/// Decompresses a complete Brotli stream, failing with
-/// [`FontError::LimitExceeded`] if the output would exceed `max_output`
+/// Decompresses a complete Brotli stream (RFC 7932), failing with
+/// [`BrotliError::LimitExceeded`] if the output would exceed `max_output`
 /// bytes.
 ///
 /// # Errors
 ///
-/// [`FontError::Truncated`] when the stream ends early,
-/// [`FontError::Invalid`] for malformed streams and
-/// [`FontError::LimitExceeded`] for oversized output or excessive work.
+/// [`BrotliError::Truncated`] when the stream ends early,
+/// [`BrotliError::Invalid`] for malformed streams and
+/// [`BrotliError::LimitExceeded`] for oversized output or excessive work.
 pub fn decompress(data: &[u8], max_output: usize) -> Result<Vec<u8>> {
+    decode(data, max_output, false)
+}
+
+/// As [`decompress`], and also accepts the large window format of
+/// RFC 9841 (windows up to 2^30), which PDF's `BrotliDecode` filter
+/// requires readers to support.
+///
+/// # Errors
+///
+/// As [`decompress`].
+pub fn decompress_large_window(data: &[u8], max_output: usize) -> Result<Vec<u8>> {
+    decode(data, max_output, true)
+}
+
+fn decode(data: &[u8], max_output: usize, allow_large_window: bool) -> Result<Vec<u8>> {
     let mut d = Decoder {
         r: BitReader::new(data),
         out: Vec::with_capacity(max_output.min(data.len().saturating_mul(4)).min(1 << 24)),
         max_output,
         window: 0,
+        large_window: false,
         distances: [16, 15, 11, 4],
         distance_at: 3,
         work: max_output
@@ -39,7 +57,8 @@ pub fn decompress(data: &[u8], max_output: usize) -> Result<Vec<u8>> {
             .saturating_mul(64)
             .saturating_add(1 << 24),
     };
-    d.window = (1usize << d.read_window_bits()?) - 16;
+    let bits = d.read_window_bits(allow_large_window)?;
+    d.window = (1usize << bits) - 16;
     while !d.meta_block()? {}
     Ok(d.out)
 }
@@ -51,6 +70,9 @@ struct Decoder<'a> {
     max_output: usize,
     /// Largest backward distance (window size).
     window: usize,
+    /// Whether the stream is in the large window format, which widens
+    /// the distance alphabet.
+    large_window: bool,
     /// Ring buffer of the last four distances; `distances[distance_at]` is
     /// the last one.
     distances: [usize; 4],
@@ -101,7 +123,7 @@ const BLOCK_COUNTS: [(u32, u32); 26] = [
 ];
 
 /// Insert length codes: (base, extra bits) (section 5).
-const INSERT_LENGTHS: [(u32, u32); 24] = [
+pub(crate) const INSERT_LENGTHS: [(u32, u32); 24] = [
     (0, 0),
     (1, 0),
     (2, 0),
@@ -129,7 +151,7 @@ const INSERT_LENGTHS: [(u32, u32); 24] = [
 ];
 
 /// Copy length codes: (base, extra bits) (section 5).
-const COPY_LENGTHS: [(u32, u32); 24] = [
+pub(crate) const COPY_LENGTHS: [(u32, u32); 24] = [
     (2, 0),
     (3, 0),
     (4, 0),
@@ -207,7 +229,7 @@ impl Blocks {
 
     fn switch(&mut self, r: &mut BitReader<'_>) -> Result<()> {
         let (Some(types), Some(counts)) = (&self.type_codes, &self.count_codes) else {
-            return Err(FontError::Invalid("brotli block switch"));
+            return Err(BrotliError::Invalid("brotli block switch"));
         };
         let next = match types.decode(0, r)? {
             0 => self.previous,
@@ -215,7 +237,7 @@ impl Blocks {
             n => usize::from(n) - 2,
         };
         if next >= self.types {
-            return Err(FontError::Invalid("brotli block type"));
+            return Err(BrotliError::Invalid("brotli block type"));
         }
         self.previous = self.current;
         self.current = next;
@@ -240,6 +262,27 @@ struct Literals {
     codes: Group,
 }
 
+/// The number of distance symbols that can occur in the large window
+/// format: those whose distances stay within [`LARGE_DISTANCE_MAX`]
+/// (RFC 9841; the same rule as the reference decoder's distance code
+/// limit).
+fn large_distance_alphabet(postfix_bits: u32, direct: u32) -> usize {
+    let max_distance = LARGE_DISTANCE_MAX;
+    if max_distance <= direct {
+        return (max_distance + 16) as usize;
+    }
+    let offset = ((max_distance - direct) >> postfix_bits) + 4;
+    let bits = u32::BITS - 1 - (offset / 2).leading_zeros();
+    let half = (offset >> bits) & 1;
+    let group = ((bits - 1) << 1) | half;
+    if group == 0 {
+        return (direct + 16) as usize;
+    }
+    let group = group - 1;
+    let postfix = (1u32 << postfix_bits) - 1;
+    (((group << postfix_bits) | postfix) + direct + 16 + 1) as usize
+}
+
 /// Distance parameters of a meta-block (section 4).
 struct DistanceCode {
     postfix_bits: u32,
@@ -247,8 +290,9 @@ struct DistanceCode {
 }
 
 impl Decoder<'_> {
-    /// WBITS (section 9.1).
-    fn read_window_bits(&mut self) -> Result<u32> {
+    /// WBITS (section 9.1), and its large window form (RFC 9841).
+    fn read_window_bits(&mut self, allow_large_window: bool) -> Result<u32> {
+        let invalid = BrotliError::Invalid("brotli window size");
         if !self.r.flag()? {
             return Ok(16);
         }
@@ -258,7 +302,20 @@ impl Decoder<'_> {
         }
         match self.r.read(3)? {
             0 => Ok(17),
-            1 => Err(FontError::Invalid("brotli window size")),
+            // The pattern RFC 7932 leaves unused opens the large window
+            // format: a zero bit, then the window in six bits.
+            1 if allow_large_window => {
+                if self.r.flag()? {
+                    return Err(invalid);
+                }
+                let bits = self.r.read(6)?;
+                if !LARGE_WINDOW_BITS.contains(&bits) {
+                    return Err(invalid);
+                }
+                self.large_window = true;
+                Ok(bits)
+            }
+            1 => Err(invalid),
             m => Ok(8 + m),
         }
     }
@@ -280,7 +337,7 @@ impl Decoder<'_> {
         self.work = self
             .work
             .checked_sub(n)
-            .ok_or(FontError::LimitExceeded("brotli work"))?;
+            .ok_or(BrotliError::LimitExceeded("brotli work"))?;
         Ok(())
     }
 
@@ -297,7 +354,7 @@ impl Decoder<'_> {
         };
         if nibbles == 0 {
             if last {
-                return Err(FontError::Invalid("brotli last metadata block"));
+                return Err(BrotliError::Invalid("brotli last metadata block"));
             }
             self.skip_metadata()?;
             return Ok(false);
@@ -306,13 +363,13 @@ impl Decoder<'_> {
         for i in 0..nibbles {
             let nibble = self.r.read(4)? as usize;
             if i + 1 == nibbles && nibbles > 4 && nibble == 0 {
-                return Err(FontError::Invalid("brotli meta-block length"));
+                return Err(BrotliError::Invalid("brotli meta-block length"));
             }
             length |= nibble << (4 * i);
         }
         length += 1;
         if length > self.max_output - self.out.len() {
-            return Err(FontError::LimitExceeded("brotli output size"));
+            return Err(BrotliError::LimitExceeded("brotli output size"));
         }
         if !last && self.r.flag()? {
             self.r.align()?;
@@ -325,14 +382,14 @@ impl Decoder<'_> {
     /// A metadata meta-block: skipped.
     fn skip_metadata(&mut self) -> Result<()> {
         if self.r.flag()? {
-            return Err(FontError::Invalid("brotli reserved bit"));
+            return Err(BrotliError::Invalid("brotli reserved bit"));
         }
         let bytes = self.r.read(2)?;
         let mut length = 0usize;
         for i in 0..bytes {
             let b = self.r.read(8)? as usize;
             if i + 1 == bytes && bytes > 1 && b == 0 {
-                return Err(FontError::Invalid("brotli metadata length"));
+                return Err(BrotliError::Invalid("brotli metadata length"));
             }
             length |= b << (8 * i);
         }
@@ -365,7 +422,7 @@ impl Decoder<'_> {
             } else if s <= rle_max {
                 let run = (1 << s) + self.r.read(s as u32)? as usize;
                 if i + run > size {
-                    return Err(FontError::Invalid("brotli context map run"));
+                    return Err(BrotliError::Invalid("brotli context map run"));
                 }
                 i += run;
             } else {
@@ -377,7 +434,7 @@ impl Decoder<'_> {
             inverse_move_to_front(&mut map);
         }
         if map.iter().any(|&t| usize::from(t) >= trees) {
-            return Err(FontError::Invalid("brotli context map"));
+            return Err(BrotliError::Invalid("brotli context map"));
         }
         Ok((map, trees))
     }
@@ -397,10 +454,19 @@ impl Decoder<'_> {
         let (distance_map, distance_trees) = self.context_map(4 * distance_blocks.types)?;
         let literal_codes = Group::read(&mut self.r, 256, literal_trees, &mut self.work)?;
         let commands = Group::read(&mut self.r, 704, command_blocks.types, &mut self.work)?;
-        let distance_alphabet = 16 + direct as usize + (48 << postfix_bits);
-        let distances = Group::read(
+        let (distance_alphabet, nominal) = if self.large_window {
+            (
+                large_distance_alphabet(postfix_bits, direct),
+                16 + direct as usize + ((LARGE_DISTANCE_BITS as usize) << (postfix_bits + 1)),
+            )
+        } else {
+            let alphabet = 16 + direct as usize + ((DISTANCE_BITS as usize) << (postfix_bits + 1));
+            (alphabet, alphabet)
+        };
+        let distances = Group::read_limited(
             &mut self.r,
             distance_alphabet,
+            nominal,
             distance_trees,
             &mut self.work,
         )?;
@@ -427,7 +493,7 @@ impl Decoder<'_> {
             let (base, extra) = COPY_LENGTHS[copy_code];
             let copy = (base + self.r.read(extra)?) as usize;
             if insert > end - self.out.len() {
-                return Err(FontError::Invalid("brotli insert length"));
+                return Err(BrotliError::Invalid("brotli insert length"));
             }
             self.insert_literals(&mut literals, insert)?;
             if self.out.len() == end {
@@ -481,7 +547,7 @@ impl Decoder<'_> {
             };
             let d = last(from) as i64 + delta;
             if d <= 0 {
-                return Err(FontError::Invalid("brotli distance"));
+                return Err(BrotliError::Invalid("brotli distance"));
             }
             return Ok(d as usize);
         }
@@ -493,10 +559,16 @@ impl Decoder<'_> {
         let high = d >> code.postfix_bits;
         let low = d & ((1 << code.postfix_bits) - 1);
         let offset = ((2 + u64::from(high & 1)) << extra_bits) - 4;
-        let extra = u64::from(self.r.read(extra_bits)?);
+        // At most 24 bits in RFC 7932 and 31 in the large window format;
+        // the reader hands out 24 at a time.
+        let low_bits = extra_bits.min(24);
+        let mut extra = u64::from(self.r.read(low_bits)?);
+        if extra_bits > low_bits {
+            extra |= u64::from(self.r.read(extra_bits - low_bits)?) << low_bits;
+        }
         let distance =
             ((offset + extra) << code.postfix_bits) + u64::from(low) + u64::from(code.direct) + 1;
-        usize::try_from(distance).map_err(|_| FontError::Invalid("brotli distance"))
+        usize::try_from(distance).map_err(|_| BrotliError::Invalid("brotli distance"))
     }
 
     /// Copies `length` bytes from `distance` back, or emits a dictionary
@@ -506,13 +578,13 @@ impl Decoder<'_> {
         if distance > max_distance {
             let word_id = distance - max_distance - 1;
             if !(4..=24).contains(&length) {
-                return Err(FontError::Invalid("brotli dictionary reference"));
+                return Err(BrotliError::Invalid("brotli dictionary reference"));
             }
             let before = self.out.len();
-            transform::append_word(length, word_id, &mut self.out)
-                .ok_or(FontError::Invalid("brotli dictionary reference"))?;
+            crate::transform::append_word(length, word_id, &mut self.out)
+                .ok_or(BrotliError::Invalid("brotli dictionary reference"))?;
             if self.out.len() > end {
-                return Err(FontError::Invalid("brotli dictionary word length"));
+                return Err(BrotliError::Invalid("brotli dictionary word length"));
             }
             self.charge(self.out.len() - before)?;
             return Ok(());
@@ -521,7 +593,7 @@ impl Decoder<'_> {
             self.push_distance(distance);
         }
         if length > end - self.out.len() {
-            return Err(FontError::Invalid("brotli copy length"));
+            return Err(BrotliError::Invalid("brotli copy length"));
         }
         let start = self.out.len() - distance;
         if distance >= length {

@@ -8,7 +8,7 @@
 //! Word transforms (RFC 7932 appendix B) and literal context lookup
 //! tables (RFC 7932 section 7.1).
 
-use super::transform::{Kind, Transform};
+use crate::transform::{Kind, Transform};
 
 /// The 121 dictionary word transforms, by transform id.
 pub(super) const TRANSFORMS: [Transform; 121] = [

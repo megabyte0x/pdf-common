@@ -1641,6 +1641,7 @@ dependencies = [
 name = "pdfc"
 version = "0.1.0"
 dependencies = [
+ "pdfc-brotli",
  "pdfc-build",
  "pdfc-ccitt",
  "pdfc-color",
@@ -1709,6 +1710,7 @@ dependencies = [
  "moxcms",
  "openssl",
  "p256",
+ "pdfc-brotli",
  "pdfc-build",
  "pdfc-ccitt",
  "pdfc-color",
@@ -1758,6 +1760,10 @@ dependencies = [
  "zune-core",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "pdfc-brotli"
+version = "0.1.0"
 
 [[package]]
 name = "pdfc-build"
@@ -1815,6 +1821,7 @@ dependencies = [
 name = "pdfc-core"
 version = "0.1.0"
 dependencies = [
+ "pdfc-brotli",
  "pdfc-crypto",
  "pdfc-flate",
 ]
@@ -1835,6 +1842,7 @@ version = "0.1.0"
 name = "pdfc-font"
 version = "0.1.0"
 dependencies = [
+ "pdfc-brotli",
  "pdfc-flate",
 ]
 
@@ -1886,6 +1894,7 @@ dependencies = [
 name = "pdfc-ops"
 version = "0.1.0"
 dependencies = [
+ "pdfc-brotli",
  "pdfc-core",
  "pdfc-encoding",
  "pdfc-flate",
