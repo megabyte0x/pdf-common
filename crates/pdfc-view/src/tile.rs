@@ -10,10 +10,18 @@ use std::sync::{Arc, OnceLock};
 
 /// Cells no longer than this, in pixels, are painted as their mean color.
 const AVERAGE_CELL_MAX: f64 = 0.3;
+/// Cells up to this side go through a texture: painted one by one, pixels
+/// that several of them share would let the background through.
+const SMALL_CELL_MAX: f64 = 16.0;
 /// With more cells than this in view, a texture is made.
 const COPIES_MAX: f64 = 300.0;
 /// Texels per pixel, and samples of a pixel along each side.
 const SAMPLES: usize = 4;
+/// Textures with fewer texels along a side are averaged from larger ones:
+/// painted that small, shapes that only touch would seem to overlap.
+const PAINTED_SIDE_MIN: i32 = 48;
+/// Cells that may reach into one.
+const NEIGHBOURS_MAX: usize = 4096;
 /// Texels along a side.
 const TEXTURE_SIDE_MAX: f64 = 2048.0;
 /// Rows of pixels of copies painted at once.
@@ -154,7 +162,7 @@ impl Tile {
         }
         Plan {
             average: a.max(b) <= AVERAGE_CELL_MAX,
-            texture: seen > COPIES_MAX * area,
+            texture: a.min(b) <= SMALL_CELL_MAX || seen > COPIES_MAX * area,
             cell_view,
         }
     }
@@ -178,9 +186,20 @@ impl Tile {
             (lo.max(-1e15) as i64, hi.min(1e15) as i64)
         };
         let ((x0, x1), (y0, y1)) = (range(0), range(1));
+        // Apart along an axis of the cells, or below along one of the page.
+        let near = |i: i64, k: usize| {
+            let o = i as f64 * self.step[k];
+            self.bbox[k] + o < r[k + 2] && self.bbox[k + 2] + o > r[k]
+        };
         let mut out = Vec::new();
-        for j in y0..=y1 {
-            for i in x0..=x1 {
+        // Cells looked at: hostile steps put any number of them in view.
+        let mut left = max.saturating_mul(4);
+        for j in (y0..=y1).filter(|j| near(*j, 1)) {
+            for i in (x0..=x1).filter(|i| near(*i, 0)) {
+                left -= 1;
+                if left < 0 {
+                    return out;
+                }
                 let o = self.offset(i, j);
                 let c = self.matrix.bounds(self.bbox);
                 if c[0] + o[0] < b[2] && c[2] + o[0] > b[0] && c[1] + o[1] < b[3] && c[3] + o[1] > b[1] {
@@ -212,9 +231,15 @@ impl Tile {
     }
 
     pub(crate) fn texture(&self, _view: Box4) -> Sheet {
-        let size = self
-            .sides()
-            .map(|s| (s * SAMPLES as f64).ceil().clamp(1.0, TEXTURE_SIDE_MAX) as i32);
+        let size = self.sides().map(|s| {
+            // An even number, since many cells have an edge at their half.
+            let n = (s * SAMPLES as f64 * 0.5).ceil() * 2.0;
+            let mut n = n.clamp(2.0, TEXTURE_SIDE_MAX) as i32;
+            while n < PAINTED_SIDE_MIN {
+                n *= 2;
+            }
+            n
+        });
         self.sheet(size)
     }
 
@@ -272,7 +297,10 @@ impl Sheet {
         for j in (0 - v[3]).div_euclid(h)..=(h - v[1]).div_euclid(h) {
             for i in (0 - v[2]).div_euclid(w)..=(w - v[0]).div_euclid(w) {
                 let (x, y) = (i * w, j * h);
-                if v[0] + x < w && v[2] + x > 0 && v[1] + y < h && v[3] + y > 0 && at.len() < 4096 {
+                if at.len() >= NEIGHBOURS_MAX {
+                    break;
+                }
+                if v[0] + x < w && v[2] + x > 0 && v[1] + y < h && v[3] + y > 0 {
                     at.push([f64::from(x), f64::from(y)]);
                 }
             }
@@ -292,13 +320,29 @@ impl Sheet {
     }
 
     pub(crate) fn placed(self, list: Arc<List>, tile: &Tile) -> Textured {
-        // From pixels to texels.
+        // From pixels to texels, once the texture has its final size.
+        let sides = tile.sides();
+        let mut halvings = [0; 2];
+        for k in 0..2 {
+            let wanted = sides[k] * SAMPLES as f64;
+            while f64::from(self.size[k] >> (halvings[k] + 1)) >= wanted
+                && self.size[k] >> halvings[k] & 1 == 0
+            {
+                halvings[k] += 1;
+            }
+        }
         let to = tile
             .matrix
             .invert()
             .unwrap_or(Matrix::IDENTITY)
-            .then(&self.matrix);
+            .then(&self.matrix)
+            .then(&Matrix::scale(
+                0.5f64.powi(halvings[0]),
+                0.5f64.powi(halvings[1]),
+            ));
         Textured {
+            size: [self.size[0] >> halvings[0], self.size[1] >> halvings[1]],
+            halvings,
             sheet: self,
             list,
             to,
@@ -318,23 +362,52 @@ impl Shade for Flat {
 
 pub(crate) struct Textured {
     sheet: Sheet,
+    // How many times the texture is halved, and what is left of it.
+    halvings: [i32; 2],
+    size: [i32; 2],
     list: Arc<List>,
     to: Matrix,
     texels: OnceLock<Vec<Px>>,
 }
 
+impl Textured {
+    fn paint(&self) -> Vec<Px> {
+        let mut px = self.sheet.paint(&self.list, &mut Painter::default());
+        let [mut w, mut h] = self.sheet.size.map(|v| v as usize);
+        let mean = |a: Px, b: Px| {
+            let mut m = a;
+            for (m, b) in m.iter_mut().zip(b) {
+                *m = f32::midpoint(*m, b);
+            }
+            m
+        };
+        for _ in 0..self.halvings[0] {
+            px = px.chunks_exact(2).map(|p| mean(p[0], p[1])).collect();
+            w /= 2;
+        }
+        for _ in 0..self.halvings[1] {
+            px = (0..h / 2 * w)
+                .map(|i| {
+                    let at = i / w * 2 * w + i % w;
+                    mean(px[at], px[at + w])
+                })
+                .collect();
+            h /= 2;
+        }
+        px
+    }
+}
+
 impl Shade for Textured {
     fn prepare(&self) {
-        self.texels
-            .get_or_init(|| self.sheet.paint(&self.list, &mut Painter::default()));
+        self.texels.get_or_init(|| self.paint());
     }
 
     fn row(&self, x: i32, y: i32, cov: &[f32], out: &mut [Px], scratch: &mut ShadeScratch) {
-        let texels = self
-            .texels
-            .get_or_init(|| self.sheet.paint(&self.list, &mut Painter::default()));
-        let [w, h] = self.sheet.size;
+        let texels = self.texels.get_or_init(|| self.paint());
+        let [w, h] = self.size;
         let (fw, fh) = (f64::from(w), f64::from(h));
+        let (w, h) = (w as usize, h as usize);
         let (sx, sy) = (scratch.shift[0], scratch.shift[1]);
         let s = SAMPLES as f64;
         // Steps between samples, in texels.
@@ -358,11 +431,22 @@ impl Shade for Textured {
             for j in 0..SAMPLES {
                 for i in 0..SAMPLES {
                     let (a, b) = (i as f64, j as f64);
-                    let u = wrap(p[0] + a * dx[0] + b * dy[0], fw) as usize;
-                    let v = wrap(p[1] + a * dx[1] + b * dy[1], fh) as usize;
-                    let t = &texels[v.min(h as usize - 1) * w as usize + u.min(w as usize - 1)];
-                    for (s, t) in sum.iter_mut().zip(t) {
-                        *s += t;
+                    let u = wrap(p[0] + a * dx[0] + b * dy[0] - 0.5, fw);
+                    let v = wrap(p[1] + a * dx[1] + b * dy[1] - 0.5, fh);
+                    let (fu, fv) = ((u - u.floor()) as f32, (v - v.floor()) as f32);
+                    let (u, v) = ((u as usize).min(w - 1), (v as usize).min(h - 1));
+                    let u1 = if u + 1 == w { 0 } else { u + 1 };
+                    let v1 = if v + 1 == h { 0 } else { v + 1 };
+                    let (r0, r1) = (&texels[v * w..][..w], &texels[v1 * w..][..w]);
+                    let k = [
+                        (1.0 - fu) * (1.0 - fv),
+                        fu * (1.0 - fv),
+                        (1.0 - fu) * fv,
+                        fu * fv,
+                    ];
+                    let t = [&r0[u], &r0[u1], &r1[u], &r1[u1]];
+                    for (c, s) in sum.iter_mut().enumerate() {
+                        *s += t[0][c] * k[0] + t[1][c] * k[1] + t[2][c] * k[2] + t[3][c] * k[3];
                     }
                 }
             }

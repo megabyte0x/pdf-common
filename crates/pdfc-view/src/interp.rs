@@ -16,6 +16,7 @@ use crate::obj::{Data, Dict, Obj, Stream};
 use crate::path::{EMPTY, Matrix, Path, Verb, grow, intersect, is_empty};
 use crate::render::Stage;
 use crate::shade::Shading;
+use crate::stamp;
 use crate::tile::{self, Tile};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -95,6 +96,7 @@ pub(crate) struct Shared {
     images: HashMap<usize, Option<Arc<Image>>>,
     masks: HashMap<(usize, [u64; 6]), Option<Arc<SoftMask>>>,
     pub(crate) tiles: tile::Memo,
+    stamps: stamp::Book,
     shadings: HashMap<(usize, [u64; 6], Box4), Paint>,
     pub(crate) deadline: Option<Instant>,
 }
@@ -1400,6 +1402,107 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
     }
 
+    /// Paints a small isolated group from a picture of it, if it can be.
+    fn stamp(&mut self, s: &Arc<Stream>, bbox: &[f64; 4]) -> bool {
+        let m = self.state.ctm;
+        let side = f64::from(stamp::SIDE_MAX);
+        let b = m.bounds(*bbox);
+        if !(b[2] - b[0] <= side && b[3] - b[1] <= side) {
+            return false;
+        }
+        let form = Arc::as_ptr(s) as usize;
+        if !self.shared.stamps.used(form) || self.hidden > 0 {
+            return false;
+        }
+        let Some(inherited) = self.inherited() else {
+            return false;
+        };
+        let doc = self.doc.clone();
+        let group = doc.get(&s.dict, b"Group");
+        let Some(g) = group.dict() else {
+            return false;
+        };
+        let flag = |k: &[u8]| matches!(doc.get(g, k), Obj::Bool(true));
+        if doc.get(g, b"S").name() != Some(b"Transparency") || !flag(b"I") || flag(b"K") {
+            return false;
+        }
+        if doc.get(&s.dict, b"Resources").dict().is_none() {
+            return false;
+        }
+        let Some(at) = stamp::Spot::new(form, &m, bbox, inherited) else {
+            return false;
+        };
+        let picture = match self.shared.stamps.get(&at) {
+            Some(Some(p)) => p,
+            Some(None) => return false,
+            None => {
+                if !self.shared.stamps.open() || self.depth >= NESTING_DEPTH_MAX {
+                    return false;
+                }
+                // Against forms that paint themselves.
+                self.shared.stamps.refuse(&at);
+                let whole = [i32::MIN / 2, i32::MIN / 2, i32::MAX / 2, i32::MAX / 2];
+                let view = outward(at.matrix.bounds(*bbox), whole);
+                let state = self.state.clone();
+                let uncolored = self.uncolored;
+                // The form's own matrix is in `at.matrix` already.
+                let mut sub = self.child(at.matrix, view, view.map(f64::from));
+                sub.state.fill = state.fill;
+                sub.state.stroke = state.stroke;
+                sub.state.line = state.line;
+                sub.state.font = state.font;
+                sub.uncolored = uncolored;
+                sub.clip_box(*bbox);
+                let data = sub.content(s);
+                let own = doc.get(&s.dict, b"Resources").dict().cloned();
+                sub.run(&data, &own);
+                let stopped = sub.stopped;
+                let list = sub.finish();
+                self.stopped |= stopped;
+                match list {
+                    Some(l) if !stopped => self.shared.stamps.add(&at, &l, view),
+                    _ => return false,
+                }
+            }
+        };
+        let placed = stamp::Stamped {
+            stamp: picture,
+            origin: at.origin,
+            scale: at.scale,
+        };
+        if let Some(bounds) = self.seen(placed.bounds()) {
+            let paint = Paint::Shader(Arc::new(placed));
+            let look = self.add_look(paint, self.state.fill_alpha);
+            self.item(bounds, look, Shape::All);
+        }
+        true
+    }
+
+    /// What a form's content can see of the state around it, as a number;
+    /// `None` when it is too much to tell.
+    fn inherited(&self) -> Option<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let st = &self.state;
+        if st.fill.pattern.is_some() || st.stroke.pattern.is_some() {
+            return None;
+        }
+        let mut h = DefaultHasher::new();
+        for ink in [&st.fill, &st.stroke] {
+            ink.rgb.map(f32::to_bits).hash(&mut h);
+            ink.none.hash(&mut h);
+        }
+        // Few forms start by painting in a color space they never named.
+        let l = &st.line;
+        [l.width, l.miter, l.phase].map(f64::to_bits).hash(&mut h);
+        (l.cap as u8, l.join as u8).hash(&mut h);
+        for d in &l.dash {
+            d.to_bits().hash(&mut h);
+        }
+        st.font.as_ref().map(|f| Arc::as_ptr(f) as usize).hash(&mut h);
+        self.uncolored.hash(&mut h);
+        Some(h.finish())
+    }
+
     /// Paints a form: its matrix, its clip, its group and its content.
     pub(crate) fn form(&mut self, s: &Arc<Stream>, res: &Res) {
         if self.depth >= NESTING_DEPTH_MAX {
@@ -1423,8 +1526,11 @@ impl<'a, 'b> Interp<'a, 'b> {
         let mut empty = false;
         if let Some(b) = doc.nums(&doc.get(d, b"BBox"), 4).filter(|b| b.len() == 4) {
             let b = [b[0].min(b[2]), b[1].min(b[3]), b[0].max(b[2]), b[1].max(b[3])];
-            self.clip_box(b);
-            empty = is_empty(self.state.clip.rect);
+            empty = self.stamp(s, &b);
+            if !empty {
+                self.clip_box(b);
+                empty = is_empty(self.state.clip.rect);
+            }
         }
         if !empty && self.seen(self.state.clip.rect).is_some() {
             self.base = self.state.ctm;

@@ -25,6 +25,7 @@ mod psfunc;
 mod raster;
 mod render;
 mod shade;
+mod stamp;
 mod store;
 mod sync;
 mod tile;
