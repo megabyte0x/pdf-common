@@ -5,7 +5,7 @@ use crate::filter;
 use crate::func::Functions;
 use crate::list::{Box4, Px, Shade, ShadeScratch, hollow, outward};
 use crate::obj::{Dict, Obj};
-use crate::path::{EMPTY, Matrix, grow};
+use crate::path::{Back, EMPTY, Matrix, grow};
 use crate::psfunc::LANES;
 use std::sync::{Arc, OnceLock};
 
@@ -173,6 +173,7 @@ impl Shading {
             shading: self.clone(),
             inverse: matrix.invert(),
             matrix,
+            exact: None,
             view,
             background: self.background.filter(|_| with_background),
             mesh: OnceLock::new(),
@@ -192,6 +193,8 @@ pub(crate) struct Placed {
     shading: Arc<Shading>,
     inverse: Option<Matrix>,
     matrix: Matrix,
+    // From pixels to the space the matrix starts from.
+    exact: Option<Back>,
     view: Box4,
     background: Option<Rgb>,
     mesh: OnceLock<Mesh>,
@@ -201,6 +204,14 @@ pub(crate) struct Placed {
 struct Mesh {
     bounds: Box4,
     px: Vec<Px>,
+}
+
+impl Placed {
+    /// Knows the way back from the pixels of a page.
+    pub(crate) fn from_page(mut self, back: Option<Back>) -> Self {
+        self.exact = back;
+        self
+    }
 }
 
 const fn opaque(c: Rgb) -> Px {
@@ -228,15 +239,21 @@ impl Shade for Placed {
             Geometry::Function { matrix, domain } => {
                 // Functions can magnify the smallest error of a coordinate:
                 // go back from where the origin lands, in one step.
-                let m = matrix.then(&self.matrix).0;
+                let exact = self.exact.filter(|_| scratch.shift == [0.0; 2]);
+                let m = matrix.then(exact.as_ref().map_or(&self.matrix, |e| &e.then)).0;
                 let Some(back) = Matrix([m[0], m[1], m[2], m[3], 0.0, 0.0]).invert() else {
                     return;
                 };
-                let from = [
-                    f64::from(x) + 0.5 - (m[4] + sx),
-                    f64::from(y) + 0.5 - (m[5] + sy),
-                ];
-                self.function(&back, from, domain, cov, out, scratch);
+                let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let point = |i: usize| {
+                    let x = x + i as f64;
+                    let p = match &exact {
+                        Some(e) => e.page([x, y]),
+                        None => [x - sx, y - sy],
+                    };
+                    back.apply([p[0] - m[4], p[1] - m[5]])
+                };
+                self.function(&point, domain, cov, out, scratch);
             }
             Geometry::Axial {
                 from,
@@ -340,8 +357,7 @@ impl Shade for Placed {
 impl Placed {
     fn function(
         &self,
-        back: &Matrix,
-        from: [f64; 2],
+        point: &dyn Fn(usize) -> [f64; 2],
         domain: &[f64; 4],
         cov: &[f32],
         out: &mut [Px],
@@ -403,7 +419,7 @@ impl Placed {
             if *cov <= 0.0 {
                 continue;
             }
-            let q = back.apply([from[0] + i as f64, from[1]]);
+            let q = point(i);
             if q[0] < domain[0] || q[0] > domain[1] || q[1] < domain[2] || q[1] > domain[3] {
                 continue;
             }

@@ -6,7 +6,7 @@ use crate::layers::Layers;
 use crate::list::{BAND_ROWS, Batch, Blend, Box4, Shape};
 use crate::obj::Obj;
 use crate::paint::{Layer, Painter, finish};
-use crate::path::Matrix;
+use crate::path::{Back, Matrix};
 use crate::sync::lock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::collections::VecDeque;
@@ -376,6 +376,12 @@ impl Document {
             view.map(f64::from),
             0,
         );
+        run.back = Some(Back {
+            page: b,
+            rotate: page.rotate,
+            size: [fw, fh],
+            then: Matrix::IDENTITY,
+        });
         let res = page.resources.dict().cloned();
         let contents = page.dict.raw(b"Contents").cloned().unwrap_or(Obj::Null);
         run.page(&contents, &res);

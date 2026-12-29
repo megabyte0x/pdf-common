@@ -872,6 +872,7 @@ impl Sink {
         }
     }
 
+    // Square and round ends are not counted.
     fn thin_path(&mut self, verbs: &[Verb], pts: &[[f64; 2]], m: &Matrix, width: f64) {
         let det = m.det().abs();
         let Some(back) = Matrix([m.0[0], m.0[1], m.0[2], m.0[3], 0.0, 0.0]).invert() else {
@@ -942,7 +943,7 @@ pub(crate) fn stroke(
         return;
     }
     let dash = style.dash_ink(m).is_none() && !style.dash.is_empty();
-    if sink.small && !dash && r * 2.0 <= THIN_MAX {
+    if sink.small && !dash && style.cap == Cap::Butt && r * 2.0 <= THIN_MAX {
         sink.thin_path(verbs, pts, m, half * 2.0);
         return;
     }

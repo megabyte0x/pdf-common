@@ -15,7 +15,7 @@ use crate::list::{
     Pen, Shade, Shape, SoftMask, fresh_id, hollow, outward,
 };
 use crate::obj::{Data, Dict, Obj, Stream};
-use crate::path::{EMPTY, Matrix, Path, Verb, grow, intersect, is_empty};
+use crate::path::{Back, EMPTY, Matrix, Path, Verb, grow, intersect, is_empty};
 use crate::render::Press;
 use crate::shade::Shading;
 use crate::stamp;
@@ -72,6 +72,8 @@ impl Ink {
 #[derive(Clone)]
 struct State {
     ctm: Matrix,
+    // The same from the space of the page on, if it started there.
+    user: Matrix,
     fill: Ink,
     stroke: Ink,
     fill_alpha: f32,
@@ -127,10 +129,13 @@ pub(crate) struct Interp<'a, 'b> {
     batch: Batch,
     batch_id: u64,
     view: Box4,
+    /// The way back to the page, for what is painted straight onto it.
+    pub(crate) back: Option<Back>,
     state: State,
     saved: Vec<State>,
     // The matrix patterns start from.
     base: Matrix,
+    base_user: Matrix,
     trace: Tracer,
     // Operands whose operator is still to come.
     rest: (Vec<f64>, Vec<Obj>),
@@ -199,8 +204,10 @@ impl<'a, 'b> Interp<'a, 'b> {
             batch: Batch::default(),
             batch_id: fresh_id(),
             view,
+            back: None,
             state: State {
                 ctm,
+                user: Matrix::IDENTITY,
                 fill: Ink::black(),
                 stroke: Ink::black(),
                 fill_alpha: 1.0,
@@ -224,6 +231,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             },
             saved: Vec::new(),
             base: ctm,
+            base_user: Matrix::IDENTITY,
             trace: Tracer::default(),
             rest: Default::default(),
             clip_next: None,
@@ -579,9 +587,11 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
             b"cm" => {
                 if let Some(m) = tail(6).and_then(Matrix::from_slice) {
+                    let user = m.then(&self.state.user);
                     let m = m.then(&self.state.ctm);
                     if m.is_finite() {
                         self.state.ctm = m;
+                        self.state.user = user;
                         self.state.looks[1] = None;
                     }
                 }
@@ -1016,18 +1026,21 @@ impl<'a, 'b> Interp<'a, 'b> {
         let rgb = ink.rgb;
         let d = p.dict()?.clone();
         let doc = self.doc.clone();
-        let m = doc
+        let own = doc
             .nums(&doc.get(&d, b"Matrix"), 6)
             .and_then(|v| Matrix::from_slice(&v))
-            .unwrap_or(Matrix::IDENTITY)
-            .then(&self.base);
+            .unwrap_or(Matrix::IDENTITY);
+        let m = own.then(&self.base);
         if doc.int(&d, b"PatternType") == Some(2) {
             let key = (Arc::as_ptr(&d) as usize, bits(&m), self.view);
             if let Some(p) = self.shared.shadings.get(&key) {
                 return Some(p.clone());
             }
             let s = Shading::load(&doc, &doc.get(&d, b"Shading"), None)?;
-            let p = Paint::Shader(Arc::new(s.placed(m, self.view, true)));
+            // Patterns inside a form start from the form, not from the page.
+            let back = self.back.filter(|_| self.base_user == Matrix::IDENTITY);
+            let back = back.map(|b| Back { then: own, ..b });
+            let p = Paint::Shader(Arc::new(s.placed(m, self.view, true).from_page(back)));
             self.shared.shadings.insert(key, p.clone());
             return Some(p);
         }
@@ -1421,7 +1434,11 @@ impl<'a, 'b> Interp<'a, 'b> {
         let Some(bounds) = self.seen(b) else {
             return;
         };
-        let paint = Paint::Shader(Arc::new(s.placed(m, bounds, false)));
+        let back = self.back.map(|b| Back {
+            then: self.state.user,
+            ..b
+        });
+        let paint = Paint::Shader(Arc::new(s.placed(m, bounds, false).from_page(back)));
         let look = self.add_look(paint, self.state.fill_alpha);
         self.item(bounds, look, Shape::All);
     }
@@ -1568,7 +1585,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let doc = self.doc.clone();
         let d = &s.dict;
         let keep = self.state.clone();
-        let base = self.base;
+        let base = (self.base, self.base_user);
         let old_path = std::mem::take(&mut self.trace.path);
         let old_box = std::mem::replace(&mut self.trace.bounds, EMPTY);
         let (tm, tlm) = (self.tm, self.tlm);
@@ -1579,6 +1596,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             .and_then(|v| Matrix::from_slice(&v))
         {
             self.state.ctm = m.then(&self.state.ctm);
+            self.state.user = m.then(&self.state.user);
         }
         let mut empty = false;
         if let Some(b) = doc.nums(&doc.get(d, b"BBox"), 4).filter(|b| b.len() == 4) {
@@ -1591,6 +1609,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         if !empty && self.seen(self.state.clip.rect).is_some() {
             self.base = self.state.ctm;
+            self.base_user = self.state.user;
             let group = doc.get(d, b"Group");
             let group = group
                 .dict()
@@ -1644,7 +1663,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
         }
         self.state = keep;
-        self.base = base;
+        (self.base, self.base_user) = base;
         self.trace.path = old_path;
         self.trace.bounds = old_box;
         self.tm = tm;
@@ -1963,6 +1982,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let marks = std::mem::take(&mut self.marks);
         let hidden = self.hidden;
         self.state.ctm = t3.matrix.then(at);
+        let back = self.back.take();
         self.state.touch();
         if self.state.ctm.is_finite() {
             let data = self.content(proc);
@@ -1973,6 +1993,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             self.depth -= 1;
             self.uncolored = uncolored;
         }
+        self.back = back;
         self.state = keep;
         self.tm = tm;
         self.tlm = tlm;
@@ -2033,6 +2054,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let fit = Matrix([sx, 0.0, 0.0, sy, r[0] - t[0] * sx, r[1] - t[1] * sy]);
         let keep = self.state.clone();
         self.state.ctm = fit.then(&self.state.ctm);
+        self.back = None;
         self.state.touch();
         self.form(&form, &None);
         self.state = keep;

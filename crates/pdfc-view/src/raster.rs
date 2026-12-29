@@ -18,6 +18,9 @@ const GRID: usize = 64;
 /// Slices are halved at crossings down to this height.
 const SLICE_MIN: f32 = 1.0 / 16.0;
 
+/// What is narrower than this many pixels cannot be sampled well.
+const THIN: f32 = 1.5;
+
 /// Scratch space, reused between shapes.
 #[derive(Default)]
 pub(crate) struct Raster {
@@ -30,8 +33,11 @@ pub(crate) struct Raster {
     live: Vec<Active>,
     pending: Vec<Active>,
     cuts: Vec<f32>,
+    ended: Vec<Active>,
     slice: Vec<Cross>,
     grid: Vec<i32>,
+    /// Ask only whether the middle of a pixel is inside.
+    pub(crate) sampled: bool,
     // Specks of the rows being filled.
     specks: Vec<f32>,
 }
@@ -226,6 +232,25 @@ impl Raster {
                     .iter()
                     .map(|i| Active::new(&edges[*i as usize], fx)),
             );
+            if self.sampled
+                && let Some(mut any) = self.sample_row(even_odd, top + 0.5)
+            {
+                if !specks.is_empty() {
+                    for (c, s) in self.cov.iter_mut().zip(&self.specks[r * w..]) {
+                        *c += s;
+                    }
+                    any = clamp(&mut self.cov);
+                }
+                if any {
+                    emit(Row {
+                        y: y0 + r as i32,
+                        x0,
+                        cov: &mut self.cov,
+                    });
+                }
+                self.pending.retain(|e| e.bottom > bottom);
+                continue;
+            }
             let count = self.live.len() + self.pending.len();
             if count == 0 && specks.is_empty() {
                 continue;
@@ -262,6 +287,62 @@ impl Raster {
             self.live.retain(|e| e.bottom > bottom);
             self.pending.retain(|e| e.bottom > bottom);
         }
+    }
+
+    // The pixels of a row whose middle is inside; whether there are any.
+    // `None` when most of what is inside is too thin for that.
+    fn sample_row(&mut self, even_odd: bool, y: f32) -> Option<bool> {
+        self.cov.fill(0.0);
+        self.ended.clear();
+        for e in self.live.iter().chain(&self.pending) {
+            if e.bottom <= y {
+                self.ended.push(*e);
+            }
+        }
+        self.order(y);
+        let (mut wind, mut from, mut any) = (0i32, 0usize, false);
+        let (mut left, mut thin, mut thick) = (0.0, 0u32, 0u32);
+        let w = self.cov.len();
+        for e in &self.live {
+            let before = inside(wind, even_odd);
+            wind += e.dir;
+            let after = inside(wind, even_odd);
+            if before != after {
+                // The first pixel whose middle is not to the left.
+                let x = ((e.key + 0.5).max(0.0) as usize).min(w);
+                if after {
+                    from = x;
+                    left = e.key;
+                    continue;
+                }
+                if e.key - left < THIN {
+                    thin += 1;
+                } else {
+                    thick += 1;
+                }
+                if x > from {
+                    self.cov[from..x].fill(1.0);
+                    any = true;
+                }
+            }
+        }
+        if inside(wind, even_odd) && from < w {
+            self.cov[from..].fill(1.0);
+            any = true;
+        }
+        if thin > thick {
+            // As it was: those that begin in this row wait again.
+            let (ended, pending) = (&mut self.ended, &mut self.pending);
+            pending.append(ended);
+            self.live.retain(|e| {
+                if e.top > y - 0.5 {
+                    pending.push(*e);
+                }
+                e.top <= y - 0.5
+            });
+            return None;
+        }
+        Some(any)
     }
 
     fn row(&mut self, even_odd: bool, top: f32) {
