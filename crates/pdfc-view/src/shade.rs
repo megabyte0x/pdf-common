@@ -16,7 +16,7 @@ const MESH_BYTES_MAX: usize = 1 << 30;
 
 #[derive(Debug)]
 enum Geometry {
-    Function { inverse: Option<Matrix>, domain: [f64; 4] },
+    Function { matrix: Matrix, domain: [f64; 4] },
     Axial { from: [f64; 2], to: [f64; 2], domain: [f64; 2], extend: [bool; 2] },
     Radial { c0: [f64; 3], c1: [f64; 3], domain: [f64; 2], extend: [bool; 2] },
     Mesh(MeshData),
@@ -73,7 +73,7 @@ impl Shading {
                 let v = nums(b"Domain", 4).unwrap_or(vec![0.0, 1.0, 0.0, 1.0]);
                 funcs.as_ref()?;
                 Geometry::Function {
-                    inverse: m.invert(),
+                    matrix: m,
                     domain: [v[0], v[1], v[2], v[3]],
                 }
             }
@@ -225,13 +225,18 @@ impl Shade for Placed {
         let step = [inv.0[0], inv.0[1]];
         let at = |i: usize| [start[0] + step[0] * i as f64, start[1] + step[1] * i as f64];
         match &s.geometry {
-            Geometry::Function { inverse, domain } => {
-                let Some(inner) = inverse else {
+            Geometry::Function { matrix, domain } => {
+                // Functions can magnify the smallest error of a coordinate:
+                // go back from where the origin lands, in one step.
+                let m = matrix.then(&self.matrix).0;
+                let Some(back) = Matrix([m[0], m[1], m[2], m[3], 0.0, 0.0]).invert() else {
                     return;
                 };
-                let (p, q) = (inner.apply(at(0)), inner.apply(at(1)));
-                let d = [q[0] - p[0], q[1] - p[1]];
-                self.function(p, d, domain, cov, out, scratch);
+                let from = [
+                    f64::from(x) + 0.5 - (m[4] + sx),
+                    f64::from(y) + 0.5 - (m[5] + sy),
+                ];
+                self.function(&back, from, domain, cov, out, scratch);
             }
             Geometry::Axial {
                 from,
@@ -335,8 +340,8 @@ impl Shade for Placed {
 impl Placed {
     fn function(
         &self,
-        p: [f64; 2],
-        d: [f64; 2],
+        back: &Matrix,
+        from: [f64; 2],
         domain: &[f64; 4],
         cov: &[f32],
         out: &mut [Px],
@@ -398,7 +403,7 @@ impl Placed {
             if *cov <= 0.0 {
                 continue;
             }
-            let q = [p[0] + d[0] * i as f64, p[1] + d[1] * i as f64];
+            let q = back.apply([from[0] + i as f64, from[1]]);
             if q[0] < domain[0] || q[0] > domain[1] || q[1] < domain[2] || q[1] > domain[3] {
                 continue;
             }

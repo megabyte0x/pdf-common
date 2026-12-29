@@ -5,6 +5,7 @@ use crate::lex::{Lexer, Tok, is_regular, is_space, number};
 use crate::obj::{Data, Dict, Name, Obj, Stream};
 use crate::sync::lock;
 use std::collections::{HashMap, HashSet};
+use std::thread::ThreadId;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -147,6 +148,11 @@ pub struct Document {
     cached: AtomicU64,
     objstms: Mutex<HashMap<u32, Option<Arc<ObjStm>>>>,
     objstm_bytes: AtomicU64,
+    // Object streams being opened, and by which thread: one can ask for an
+    // object it holds itself.
+    opening: Mutex<Vec<(ThreadId, u32)>>,
+    // The thread that is repairing the table, which reads objects as it goes.
+    repairing: Mutex<Option<ThreadId>>,
     // From here on there is no `endstream` in the file.
     no_endstream: AtomicUsize,
     root: Obj,
@@ -246,6 +252,8 @@ impl Document {
             cached: AtomicU64::new(0),
             objstms: Mutex::default(),
             objstm_bytes: AtomicU64::new(0),
+            opening: Mutex::default(),
+            repairing: Mutex::default(),
             no_endstream: AtomicUsize::new(usize::MAX),
             root: Obj::Null,
             pages: OnceLock::new(),
@@ -510,8 +518,13 @@ impl Document {
 
     /// Rebuilds the table by looking for objects in the whole file.
     fn repair(&self) -> Option<&(Xref, Vec<(Name, Obj)>)> {
+        let me = std::thread::current().id();
+        if self.repaired.get().is_none() && *lock(&self.repairing) == Some(me) {
+            return None;
+        }
         self.repaired
             .get_or_init(|| {
+                *lock(&self.repairing) = Some(me);
                 let d = &self.data;
                 let mut xref = Xref::default();
                 let mut trailer: Vec<(Name, Obj)> = Vec::new();
@@ -845,18 +858,16 @@ impl Document {
         if depth >= LOAD_DEPTH_MAX {
             return None;
         }
-        // Only a stream of the file itself can hold objects.
-        let got = match self.entry(s) {
-            Entry::At(off) => self
-                .parse_at((off as usize).checked_add(self.shift)?, Some(s), depth + 1)
-                .or_else(|| match self.repair()?.0.get(s) {
-                    Entry::At(off) => self.parse_at(off as usize, Some(s), depth + 1),
-                    _ => None,
-                })
-                .and_then(|(_, o)| o.stream().and_then(|s| self.parse_objstm(s)))
-                .map(Arc::new),
-            _ => None,
-        };
+        let me = (std::thread::current().id(), s);
+        {
+            let mut opening = lock(&self.opening);
+            if opening.contains(&me) {
+                return None;
+            }
+            opening.push(me);
+        }
+        let got = self.open_objstm(s, depth).map(Arc::new);
+        lock(&self.opening).retain(|o| *o != me);
         let bytes = got.as_ref().map_or(0, |o| o.data.len() + o.index.len() * 8) as u64;
         let mut map = lock(&self.objstms);
         if self.objstm_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes
@@ -869,8 +880,25 @@ impl Document {
         got
     }
 
+    fn open_objstm(&self, s: u32, depth: u32) -> Option<ObjStm> {
+        // Only a stream of the file itself can hold objects.
+        match self.entry(s) {
+            Entry::At(off) => self
+                .parse_at((off as usize).checked_add(self.shift)?, Some(s), depth + 1)
+                .or_else(|| match self.repair()?.0.get(s) {
+                    Entry::At(off) => self.parse_at(off as usize, Some(s), depth + 1),
+                    _ => None,
+                })
+                .and_then(|(_, o)| o.stream().and_then(|s| self.parse_objstm(s))),
+            _ => None,
+        }
+    }
+
     fn parse_objstm(&self, s: &Arc<Stream>) -> Option<ObjStm> {
-        let count = self.int(&s.dict, b"N").unwrap_or(0).max(0) as usize;
+        // Without a count, everything that looks like an index is one.
+        let count = self
+            .int(&s.dict, b"N")
+            .map_or(usize::MAX, |n| n.max(0) as usize);
         let first = usize::try_from(self.int(&s.dict, b"First")?).ok()?;
         let data = filter::decode_plain(self, s, OBJECT_STREAM_BYTES_MAX);
         let head = &data[..first.min(data.len())];
