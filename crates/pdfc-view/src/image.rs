@@ -1,5 +1,5 @@
 //! Images: decoding, color conversion and scaling to the pixels they cover.
-use crate::color::{COMPONENTS_MAX, Rgb, Space};
+use crate::color::{COMPONENTS_MAX, InkTables, Rgb, Space};
 use crate::doc::Document;
 use crate::filter::{self, Codec, Pipe};
 use crate::list::{Box4, Paint, Px, Shade, ShadeScratch, hollow, outward};
@@ -649,6 +649,7 @@ enum Convert {
     /// Three components as they are, or through a table for each.
     Rgb,
     RgbTable(Box<[[u8; 256]; 3]>),
+    Cmyk(Arc<InkTables>),
     Any,
 }
 
@@ -717,6 +718,8 @@ impl Converter {
                 }
                 Convert::RgbTable(t)
             }
+        } else if matches!(**space, Space::Cmyk) && bits == 8 && comps == 4 {
+            Convert::Cmyk(Arc::new(InkTables::new(|k, v| at(k, v) as f32)))
         } else {
             Convert::Any
         };
@@ -773,6 +776,10 @@ impl Converter {
             match &self.kind {
                 Convert::Rgb if self.bits == 8 => {
                     out.extend_from_slice(&row[..w * 3]);
+                    return;
+                }
+                Convert::Cmyk(t) => {
+                    t.row(&row[..w * 4], out);
                     return;
                 }
                 Convert::Gray(t) if self.bits == 8 => {
@@ -860,7 +867,7 @@ impl Converter {
                     ]);
                 }
             }
-            Convert::Any => {
+            Convert::Any | Convert::Cmyk(_) => {
                 let max = f64::from((1u32 << self.bits.min(8)) - 1);
                 let mut c = [0.0; COMPONENTS_MAX];
                 let small = self.comps <= 7;

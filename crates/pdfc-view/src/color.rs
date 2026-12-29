@@ -72,6 +72,56 @@ pub(crate) fn cmyk(c: [f32; 4]) -> Rgb {
     out
 }
 
+/// The same for bytes: how much each ink counts, looked up.
+pub(crate) struct InkTables {
+    // By color, ink and byte.
+    share: Box<[[[f32; 256]; 4]; 3]>,
+}
+
+impl InkTables {
+    /// `at` gives the share of an ink a byte stands for.
+    pub(crate) fn new(at: impl Fn(usize, usize) -> f32) -> Self {
+        let mut share = Box::new([[[0.0; 256]; 4]; 3]);
+        for (t, p) in share.iter_mut().zip(&INKS) {
+            for (i, t) in t.iter_mut().enumerate() {
+                for (v, t) in t.iter_mut().enumerate() {
+                    let x = at(i, v).clamp(0.0, 1.0);
+                    *t = x.powf(p[16 + i]) + p[20 + i] * x * (1.0 - x);
+                }
+            }
+        }
+        Self { share }
+    }
+
+    /// Converts a row of pixels.
+    pub(crate) fn row(&self, src: &[u8], out: &mut Vec<u8>) {
+        const N: usize = 16;
+        let start = out.len();
+        out.resize(start + src.len() / 4 * 3, 0);
+        for (px, out) in src.chunks(N * 4).zip(out[start..].chunks_mut(N * 3)) {
+            for (c, (t, p)) in self.share.iter().zip(&INKS).enumerate() {
+                let mut k = [[0.0f32; N]; 4];
+                for (l, q) in px.chunks_exact(4).enumerate() {
+                    for i in 0..4 {
+                        k[i][l] = t[i][usize::from(q[i])];
+                    }
+                }
+                let mut v = [0.0f32; N];
+                for l in 0..N {
+                    let mix = |i: usize| p[2 * i] + (p[2 * i + 1] - p[2 * i]) * k[3][l];
+                    let y = |i: usize| mix(2 * i) + (mix(2 * i + 1) - mix(2 * i)) * k[2][l];
+                    let m0 = y(0) + (y(1) - y(0)) * k[1][l];
+                    let m1 = y(2) + (y(3) - y(2)) * k[1][l];
+                    v[l] = (m0 + (m1 - m0) * k[0][l]).max(0.0).min(1.0) * 255.0 + 0.5;
+                }
+                for (o, v) in out.iter_mut().skip(c).step_by(3).zip(v) {
+                    *o = v as u8;
+                }
+            }
+        }
+    }
+}
+
 fn to_srgb(v: f64) -> f32 {
     let v = if v <= 0.003_130_8 {
         12.92 * v

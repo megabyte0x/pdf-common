@@ -25,15 +25,51 @@ pub(crate) struct Raster {
     cov: Vec<f32>,
     order: Vec<u32>,
     starts: Vec<u32>,
-    active: Vec<u32>,
+    active: Vec<Active>,
     cuts: Vec<f32>,
     slice: Vec<Cross>,
     grid: Vec<i32>,
 }
 
+/// An edge that reaches the current row.
+#[derive(Clone, Copy)]
+struct Active {
+    top: f32,
+    bottom: f32,
+    // Its x at its top, and how that grows with y.
+    x: f32,
+    slope: f32,
+    dir: i32,
+    // Where it was in the last slice: slices follow each other closely, so
+    // their order hardly changes.
+    key: f32,
+}
+
+impl Active {
+    fn new(e: &Edge, fx: f32) -> Self {
+        let down = e.y0 < e.y1;
+        let (x0, y0, x1, y1) = if down {
+            (e.x0, e.y0, e.x1, e.y1)
+        } else {
+            (e.x1, e.y1, e.x0, e.y0)
+        };
+        Self {
+            top: y0,
+            bottom: y1,
+            x: x0 - fx,
+            slope: (x1 - x0) / (y1 - y0),
+            dir: if down { 1 } else { -1 },
+            key: x0 - fx,
+        }
+    }
+    #[inline]
+    fn at(&self, y: f32) -> f32 {
+        self.x + (y - self.top) * self.slope
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Cross {
-    mid: f32,
     top: f32,
     bottom: f32,
     dir: i32,
@@ -149,16 +185,18 @@ impl Raster {
         for r in 0..rows {
             let top = (y0 + r as i32) as f32;
             let bottom = top + 1.0;
-            self.active.extend_from_slice(
-                &self.order[self.starts[r] as usize..self.starts[r + 1] as usize],
+            self.active.extend(
+                self.order[self.starts[r] as usize..self.starts[r + 1] as usize]
+                    .iter()
+                    .map(|i| Active::new(&edges[*i as usize], fx)),
             );
             if self.active.is_empty() {
                 continue;
             }
             if self.active.len() >= GRID_EDGES_MIN {
-                self.grid_row(edges, even_odd, top, fx);
+                self.grid_row(even_odd, top);
             } else {
-                self.row(edges, even_odd, top, fx);
+                self.row(even_odd, top);
             }
             // From border areas to coverage.
             let mut sum = 0.0;
@@ -178,20 +216,18 @@ impl Raster {
                     cov: &mut self.cov,
                 });
             }
-            self.active
-                .retain(|&i| edges[i as usize].y0.max(edges[i as usize].y1) > bottom);
+            self.active.retain(|e| e.bottom > bottom);
         }
     }
 
-    fn row(&mut self, edges: &[Edge], even_odd: bool, top: f32, fx: f32) {
+    fn row(&mut self, even_odd: bool, top: f32) {
         let bottom = top + 1.0;
         // Two whole borders: the inside of nearly every simple shape.
-        if let [i, j] = self.active[..] {
-            let (a, b) = (&edges[i as usize], &edges[j as usize]);
-            let whole = |e: &Edge| e.y0.min(e.y1) <= top && e.y0.max(e.y1) >= bottom;
-            if whole(a) && whole(b) && (a.y0 < a.y1) != (b.y0 < b.y1) {
-                let (at, ab) = (at_y(a, top) - fx, at_y(a, bottom) - fx);
-                let (bt, bb) = (at_y(b, top) - fx, at_y(b, bottom) - fx);
+        if let [a, b] = &self.active[..] {
+            let whole = |e: &Active| e.top <= top && e.bottom >= bottom;
+            if whole(a) && whole(b) && a.dir != b.dir {
+                let (at, ab) = (a.at(top), a.at(bottom));
+                let (bt, bb) = (b.at(top), b.at(bottom));
                 if (at <= bt && ab <= bb) || (at >= bt && ab >= bb) {
                     let s = if at + ab <= bt + bb { 1.0 } else { -1.0 };
                     border(&mut self.acc, at, ab, s);
@@ -204,9 +240,8 @@ impl Raster {
         self.cuts.push(top);
         self.cuts.push(bottom);
         let mut busy = false;
-        for &i in &self.active {
-            let e = &edges[i as usize];
-            for y in [e.y0, e.y1] {
+        for e in &self.active {
+            for y in [e.top, e.bottom] {
                 if y > top && y < bottom {
                     self.cuts.push(y);
                 }
@@ -229,31 +264,54 @@ impl Raster {
             let h = 1.0 / EVEN_CUTS as f32;
             for k in 0..EVEN_CUTS {
                 let a = top + k as f32 * h;
-                self.slice(edges, even_odd, a, a + h, fx, false);
+                self.slice(even_odd, a, a + h, false);
             }
         } else {
             for k in 1..self.cuts.len() {
                 let (a, b) = (self.cuts[k - 1], self.cuts[k]);
                 if b > a {
-                    self.slice(edges, even_odd, a, b, fx, true);
+                    self.slice(even_odd, a, b, true);
                 }
             }
         }
     }
 
+    // Puts the active edges in the order they have at a height.
+    fn order(&mut self, y: f32) {
+        let v = &mut self.active[..];
+        let mut moved = 0usize;
+        for i in 0..v.len() {
+            let mut e = v[i];
+            e.key = e.at(y);
+            let mut j = i;
+            while j > 0 && v[j - 1].key > e.key {
+                v[j] = v[j - 1];
+                j -= 1;
+            }
+            v[j] = e;
+            moved += i - j;
+            // Far from sorted: new edges come in any order.
+            if moved > 8 * v.len() + 64 {
+                for e in &mut v[i + 1..] {
+                    e.key = e.at(y);
+                }
+                v.sort_unstable_by(|a, b| a.key.total_cmp(&b.key));
+                return;
+            }
+        }
+    }
+
     // One slice of a row. With `split`, it is halved where edges cross.
-    fn slice(&mut self, edges: &[Edge], even_odd: bool, a: f32, b: f32, fx: f32, split: bool) {
+    fn slice(&mut self, even_odd: bool, a: f32, b: f32, split: bool) {
         let mid = f32::midpoint(a, b);
+        self.order(mid);
         self.slice.clear();
-        for &i in &self.active {
-            let e = &edges[i as usize];
-            let (lo, hi) = (e.y0.min(e.y1), e.y0.max(e.y1));
-            if lo <= mid && hi > mid {
+        for e in &self.active {
+            if e.top <= mid && e.bottom > mid {
                 self.slice.push(Cross {
-                    mid: at_y(e, mid) - fx,
-                    top: at_y(e, a.max(lo)) - fx,
-                    bottom: at_y(e, b.min(hi)) - fx,
-                    dir: if e.y0 < e.y1 { 1 } else { -1 },
+                    top: e.at(a.max(e.top)),
+                    bottom: e.at(b.min(e.bottom)),
+                    dir: e.dir,
                 });
             }
         }
@@ -262,27 +320,13 @@ impl Raster {
         if s.is_empty() {
             return;
         }
-        if s.len() <= 12 {
-            // Insertion sort: short and often nearly sorted.
-            for i in 1..s.len() {
-                let v = s[i];
-                let mut j = i;
-                while j > 0 && s[j - 1].mid > v.mid {
-                    s[j] = s[j - 1];
-                    j -= 1;
-                }
-                s[j] = v;
-            }
-        } else {
-            s.sort_unstable_by(|p, q| p.mid.total_cmp(&q.mid));
-        }
         if split && b - a > SLICE_MIN {
             let crosses = s
                 .windows(2)
                 .any(|w| w[0].top > w[1].top + 0.02 || w[0].bottom > w[1].bottom + 0.02);
             if crosses {
-                self.slice(edges, even_odd, a, mid, fx, true);
-                self.slice(edges, even_odd, mid, b, fx, true);
+                self.slice(even_odd, a, mid, true);
+                self.slice(even_odd, mid, b, true);
                 return;
             }
         }
@@ -303,7 +347,7 @@ impl Raster {
         }
     }
 
-    fn grid_row(&mut self, edges: &[Edge], even_odd: bool, top: f32, fx: f32) {
+    fn grid_row(&mut self, even_odd: bool, top: f32) {
         let w = self.cov.len();
         let cols = w * GRID;
         self.grid.clear();
@@ -312,13 +356,11 @@ impl Raster {
         let unit = h / GRID as f32;
         for k in 0..EVEN_CUTS {
             let y = top + (k as f32 + 0.5) * h;
-            for &i in &self.active {
-                let e = &edges[i as usize];
-                let (lo, hi) = (e.y0.min(e.y1), e.y0.max(e.y1));
-                if lo <= y && hi > y {
-                    let x = (at_y(e, y) - fx) * GRID as f32 + 0.5;
+            for e in &self.active {
+                if e.top <= y && e.bottom > y {
+                    let x = e.at(y) * GRID as f32 + 0.5;
                     let x = (x.max(0.0) as usize).min(cols);
-                    self.grid[x] += if e.y0 < e.y1 { 1 } else { -1 };
+                    self.grid[x] += e.dir;
                 }
             }
             let mut wind = 0i32;
@@ -341,11 +383,6 @@ impl Raster {
 #[inline]
 const fn inside(wind: i32, even_odd: bool) -> bool {
     if even_odd { wind & 1 != 0 } else { wind != 0 }
-}
-
-#[inline]
-fn at_y(e: &Edge, y: f32) -> f32 {
-    e.x0 + (e.x1 - e.x0) * ((y - e.y0) / (e.y1 - e.y0))
 }
 
 /// The coverage of a pixel column or row by an interval.
