@@ -88,8 +88,8 @@ const TRANSITIONS: [u64; STATE_SLOTS] = {
 
 /// Looks up the transitions of a packed context state.
 #[inline(always)]
-pub(super) fn transitions(state: u8) -> u64 {
-    TRANSITIONS[usize::from(state)]
+pub(super) const fn transitions(state: u8) -> u64 {
+    TRANSITIONS[state as usize]
 }
 
 /// MQ decoder using the inverted code register of T.88 Annex G.

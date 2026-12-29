@@ -5,6 +5,9 @@
 //! an explicit exit within a row. [`decode_with_recovery`] optionally repairs
 //! EOL-framed Group 3 rows. [`decode_mmr`] always uses strict Group 4 decoding.
 //! Inputs are limited to 32 MiB, 16,384 pixels per side and 2²⁴ pixels total.
+//! [`decode_mmr_rows`] is the tolerant Group 4 entry point of viewers. It keeps
+//! the rows before an error and takes rows of up to 2²² pixels and any height
+//! that the caller's output budget allows.
 
 mod runs;
 #[cfg(test)]
@@ -12,7 +15,9 @@ mod tests;
 use runs::run;
 
 const MAX_SIDE: u32 = 16_384;
-const _: () = assert!(MAX_SIDE <= u16::MAX as u32);
+/// Widest row of [`decode_mmr_rows`]. Two rows of color changes take 32 MiB.
+const MAX_ROW_PIXELS: u32 = 1 << 22;
+const _: () = assert!(MAX_SIDE <= u16::MAX as u32 && MAX_SIDE <= MAX_ROW_PIXELS);
 const MAX_PIXELS: u32 = 16_777_216;
 const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
 /// Output set to white at a time, just before its rows are painted. A band
@@ -253,17 +258,18 @@ pub fn decode_with_recovery(
     {
         return Err(Error::Malformed);
     }
-    let (output, pos, repaired) = rows(
+    check_size(data, width, height, max_bytes)?;
+    let (output, pos, repaired) = rows::<u16>(
         data,
         width,
         height,
         Some(params),
-        max_bytes,
         if params.k >= 0 && params.end_of_line {
             damaged_rows_before_error
         } else {
             0
         },
+        false,
     )?;
     let mut bits = Bits { data, pos };
     if params.end_of_block {
@@ -274,6 +280,54 @@ pub fn decode_with_recovery(
         }
     }
     Ok((output, repaired))
+}
+
+/// Raw Group 4 rows decoded up to the first error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MmrRows {
+    /// MSB-first rows with black set and zero padding.
+    pub samples: Vec<u8>,
+    /// Complete rows in `samples`, fewer than requested after an error.
+    pub rows: u32,
+    /// Input bits consumed by the complete rows.
+    pub bits: usize,
+}
+
+/// Decode raw Group 4 rows like [`decode_mmr`], but keep the rows before the
+/// first invalid or missing code. Rows may have up to 2²² pixels, and
+/// `max_bytes` bounds the height. The work is proportional to the input and
+/// the rows decoded from it, not to the requested height.
+///
+/// # Errors
+/// Rejects empty dimensions, wider rows, inputs over 32 MiB and outputs over
+/// `max_bytes`.
+pub fn decode_mmr_rows(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    max_bytes: usize,
+) -> Result<MmrRows, Error> {
+    if width == 0 || height == 0 {
+        return Err(Error::Malformed);
+    }
+    let stride = width.div_ceil(8) as usize;
+    let fits = (height as usize)
+        .checked_mul(stride)
+        .is_some_and(|size| size <= max_bytes);
+    if data.len() > MAX_INPUT_BYTES || width > MAX_ROW_PIXELS || !fits {
+        return Err(Error::Limit);
+    }
+    let (samples, bits, _) = if width <= u16::MAX.into() {
+        rows::<u16>(data, width, height, None, 0, true)?
+    } else {
+        rows::<u32>(data, width, height, None, 0, true)?
+    };
+    debug_assert!(samples.len().is_multiple_of(stride));
+    Ok(MmrRows {
+        rows: (samples.len() / stride) as u32,
+        samples,
+        bits,
+    })
 }
 
 /// Decode raw Group 4 rows with black set and return the exact number of
@@ -288,7 +342,8 @@ pub fn decode_mmr(
     height: u32,
     max_bytes: usize,
 ) -> Result<(Vec<u8>, usize), Error> {
-    rows(data, width, height, None, max_bytes, 0).map(|(pixels, pos, _)| (pixels, pos))
+    check_size(data, width, height, max_bytes)?;
+    rows::<u16>(data, width, height, None, 0, false).map(|(pixels, pos, _)| (pixels, pos))
 }
 
 fn consume_eol(bits: &mut Bits<'_>, p: Params) -> Result<(), Error> {
@@ -308,15 +363,8 @@ fn consume_eol(bits: &mut Bits<'_>, p: Params) -> Result<(), Error> {
     Ok(())
 }
 
-fn rows(
-    data: &[u8],
-    width: u32,
-    height: u32,
-    params: Option<Params>,
-    max_bytes: usize,
-    mut allowance: u32,
-) -> Result<(Vec<u8>, usize, u32), Error> {
-    let initial = allowance;
+/// Apply the limits of the strict entry points.
+fn check_size(data: &[u8], width: u32, height: u32, max_bytes: usize) -> Result<(), Error> {
     if width == 0 || height == 0 {
         return Err(Error::Malformed);
     }
@@ -327,11 +375,62 @@ fn rows(
     {
         return Err(Error::Limit);
     }
-    let stride = width.div_ceil(8) as usize;
-    let size = stride * height as usize;
-    if size > max_bytes {
+    if width.div_ceil(8) as usize * height as usize > max_bytes {
         return Err(Error::Limit);
     }
+    Ok(())
+}
+
+/// Storage of a pixel position. Half the size decodes narrow rows faster.
+trait Position: Copy {
+    const ZERO: Self;
+    fn new(x: usize) -> Self;
+    fn get(self) -> usize;
+}
+
+impl Position for u16 {
+    const ZERO: Self = 0;
+    #[inline]
+    fn new(x: usize) -> Self {
+        debug_assert!(x <= Self::MAX.into());
+        x as Self
+    }
+    #[inline]
+    fn get(self) -> usize {
+        self.into()
+    }
+}
+
+impl Position for u32 {
+    const ZERO: Self = 0;
+    #[inline]
+    fn new(x: usize) -> Self {
+        debug_assert!(x <= MAX_ROW_PIXELS as usize);
+        x as Self
+    }
+    #[inline]
+    fn get(self) -> usize {
+        self as usize
+    }
+}
+
+/// Decode rows of a size that the caller has checked. With `partial` set, the
+/// first error ends the output instead of discarding it.
+fn rows<P: Position>(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    params: Option<Params>,
+    mut allowance: u32,
+    partial: bool,
+) -> Result<(Vec<u8>, usize, u32), Error> {
+    assert!(width > 0 && width <= MAX_ROW_PIXELS && height > 0);
+    assert!(size_of::<P>() > 2 || width <= u16::MAX.into());
+    let initial = allowance;
+    let stride = width.div_ceil(8) as usize;
+    let size = stride * height as usize;
+    let band = BAND_BYTES.max(stride);
+    let mut decoded = height as usize;
     let mut output = Vec::new();
     output.try_reserve_exact(size).map_err(|_| Error::Limit)?;
     let white = match params {
@@ -341,12 +440,12 @@ fn rows(
     let mut bits = Bits { data, pos: 0 };
     // Short rows fit on the stack. The heap holds two rows of any kind, which
     // change color at most once per pixel boundary.
-    let mut short = [[0; ROW_CHANGES_SHORT]; 2];
+    let mut short = [[P::ZERO; ROW_CHANGES_SHORT]; 2];
     let mut long = Vec::new();
     let mut long = Some(&mut long);
     let [previous, current] = &mut short;
-    let mut previous: &mut [u16] = previous;
-    let mut current: &mut [u16] = current;
+    let mut previous: &mut [P] = previous;
+    let mut current: &mut [P] = current;
     let mut changes = 0;
     let mut damaged = false;
     for y in 0..height {
@@ -359,7 +458,7 @@ fn rows(
             let changes_max = width as usize + 1;
             long.try_reserve_exact(2 * changes_max)
                 .map_err(|_| Error::Limit)?;
-            long.resize(2 * changes_max, 0);
+            long.resize(2 * changes_max, P::ZERO);
             let (reference, target) = long.split_at_mut(changes_max);
             reference[..changes].copy_from_slice(&previous[..changes]);
             previous = reference;
@@ -379,6 +478,10 @@ fn rows(
                     changes = line.changes;
                 }
             }
+            Err(_) if partial => {
+                decoded = y as usize;
+                break;
+            }
             result => {
                 let error = result.err().unwrap_or(Error::Malformed);
                 let Some(p) = params.filter(|_| allowance > 0 && error == Error::Malformed) else {
@@ -395,7 +498,7 @@ fn rows(
         }
         let base = y as usize * stride;
         if output.len() < base + stride {
-            let filled = (output.len() + BAND_BYTES).min(size);
+            let filled = (output.len() + band).min(size);
             output.resize(filled, white);
         }
         // The rows after this one in the band are white, so a span may be
@@ -408,7 +511,8 @@ fn rows(
             !white,
         );
     }
-    assert_eq!(output.len(), size);
+    assert!(output.len() >= decoded * stride);
+    output.truncate(decoded * stride);
     Ok((output, bits.pos, initial - allowance))
 }
 
@@ -426,13 +530,13 @@ struct Line {
 
 /// Decode the framing and changes of one line.
 #[inline]
-fn next_line(
+fn next_line<P: Position>(
     mut bits: Bits<'_>,
     params: Option<Params>,
     first: bool,
     width: usize,
-    reference: &[u16],
-    target: &mut [u16],
+    reference: &[P],
+    target: &mut [P],
 ) -> Result<Line, Error> {
     if let Some(p) = params {
         if p.end_of_line || p.encoded_byte_align {
@@ -536,24 +640,24 @@ fn mode(bits: &mut Window<'_>) -> Result<Mode, Error> {
 ///
 /// A change that does not fit is counted without being stored, and no later
 /// change can then bring `len` back into range.
-struct Edges<'a> {
-    at: &'a mut [u16],
+struct Edges<'a, P> {
+    at: &'a mut [P],
     len: usize,
 }
 
-impl<'a> Edges<'a> {
-    fn new(at: &'a mut [u16]) -> Self {
+impl<'a, P: Position> Edges<'a, P> {
+    fn new(at: &'a mut [P]) -> Self {
         Self { at, len: 0 }
     }
 }
 
-impl Edges<'_> {
+impl<P: Position> Edges<'_, P> {
     /// Append a change at `x`, to the right of every earlier one.
     #[inline]
     fn push(&mut self, x: usize) {
-        debug_assert!(x <= MAX_SIDE as usize);
+        debug_assert!(x <= MAX_ROW_PIXELS as usize);
         if let Some(slot) = self.at.get_mut(self.len) {
-            *slot = x as u16;
+            *slot = P::new(x);
         }
         self.len += 1;
     }
@@ -563,7 +667,7 @@ impl Edges<'_> {
     #[inline]
     fn toggle(&mut self, x: usize) {
         let last = self.at.get(self.len.wrapping_sub(1));
-        if last.is_some_and(|&last| usize::from(last) == x) {
+        if last.is_some_and(|&last| last.get() == x) {
             self.len -= 1;
         } else {
             self.push(x);
@@ -574,7 +678,7 @@ impl Edges<'_> {
     #[inline]
     fn finish(mut self, width: usize) -> usize {
         let last = self.at.get(self.len.wrapping_sub(1));
-        if last.is_some_and(|&last| usize::from(last) == width) {
+        if last.is_some_and(|&last| last.get() == width) {
             self.len -= 1;
         }
         self.len
@@ -585,12 +689,12 @@ impl Edges<'_> {
 /// `black` as the byte of eight black pixels. The row is the first `stride`
 /// bytes of `rows`. Bytes after it must be white and stay unchanged.
 #[inline]
-fn paint_row(rows: &mut [u8], stride: usize, edges: &[u16], width: usize, black: u8) {
+fn paint_row<P: Position>(rows: &mut [u8], stride: usize, edges: &[P], width: usize, black: u8) {
     debug_assert_eq!(stride, width.div_ceil(8));
     debug_assert!(rows.len() >= stride);
     for span in edges.chunks(2) {
-        let start = usize::from(span[0]);
-        let end = span.get(1).map_or(width, |&x| usize::from(x));
+        let start = span[0].get();
+        let end = span.get(1).map_or(width, |&x| x.get());
         debug_assert!(start <= end && end <= width);
         if start < end {
             paint(rows, start, end, black);
@@ -644,11 +748,11 @@ fn paint(rows: &mut [u8], start: usize, end: usize, black: u8) {
 /// Decode a two-dimensional line.
 // Kept out of line so that its few live values stay in registers.
 #[inline(never)]
-fn line_2d(
+fn line_2d<P: Position>(
     start: Bits<'_>,
     width: usize,
-    previous: &[u16],
-    target: &mut [u16],
+    previous: &[P],
+    target: &mut [P],
 ) -> Result<Line, Error> {
     let mut bits = Window::new(start.data, start.pos);
     let mut edges = Edges::new(target);
@@ -701,7 +805,7 @@ fn line_2d(
             }
             Mode::Pass => {
                 opposite(previous, &mut next, minimum, width);
-                x = previous.get(next + 1).map_or(width, |&v| usize::from(v));
+                x = previous.get(next + 1).map_or(width, |&v| v.get());
             }
             Mode::Extension => {
                 if bits.peek() >> 61 != 7 {
@@ -739,9 +843,9 @@ fn line_2d(
 
 /// Advance `next` by whole spans to the first change at or after `minimum`.
 #[inline]
-fn opposite(previous: &[u16], next: &mut usize, minimum: usize, width: usize) -> usize {
+fn opposite<P: Position>(previous: &[P], next: &mut usize, minimum: usize, width: usize) -> usize {
     while let Some(&change) = previous.get(*next) {
-        let change = usize::from(change);
+        let change = change.get();
         if change >= minimum {
             return change;
         }
@@ -752,7 +856,7 @@ fn opposite(previous: &[u16], next: &mut usize, minimum: usize, width: usize) ->
 
 /// Decode a one-dimensional line.
 #[inline(never)]
-fn line_1d(start: Bits<'_>, width: usize, target: &mut [u16]) -> Result<Line, Error> {
+fn line_1d<P: Position>(start: Bits<'_>, width: usize, target: &mut [P]) -> Result<Line, Error> {
     let mut bits = Window::new(start.data, start.pos);
     let mut edges = Edges::new(target);
     let mut x = 0;
@@ -808,9 +912,9 @@ struct RawEnd {
 // expose theirs to memory.
 #[cold]
 #[inline(never)]
-fn raw(
+fn raw<P: Position>(
     mut bits: Bits<'_>,
-    at: &mut [u16],
+    at: &mut [P],
     len: usize,
     mut x: usize,
     width: usize,
