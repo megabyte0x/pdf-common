@@ -1,6 +1,6 @@
 [package]
 name = "pdfc-ua"
-description = "PDF/UA checks and a structure tree reader for tagged PDFs"
+description = "PDF/UA checks, a structure tree reader, and tags for PDFs without them"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

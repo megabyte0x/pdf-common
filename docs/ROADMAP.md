@@ -26,7 +26,7 @@ Local PDF already uses the shared Rust implementations for size analysis, merge,
 
 - Improve the slow rows in the [benchmark report](benchmarks/RESULTS-x86.md). Recheck accuracy, file size and peak memory alongside throughput.
 - Extend font shaping and PDF graphics coverage before replacing a full viewer. Expand reference comparisons beyond synthetic pages.
-- Accessible PDF: tag files that already exist, and keep tags in the remaining split functions.
+- Accessible PDF: keep tags in the remaining split functions, and find tables without lines when tagging a file.
 - Extend Office layout fidelity, document styling and non-Latin coverage. Keep a full Office renderer for complex documents.
 - Evaluate placement-aware downsampling, PDF/A and additional OCR languages separately.
 
