@@ -1456,10 +1456,7 @@ dependencies = [
 name = "pdfc-arena"
 version = "0.1.0"
 dependencies = [
- "pdfc-content",
- "pdfc-core",
- "pdfc-raster",
- "pdfc-render",
+ "pdfc-view",
 ]
 
 [[package]]

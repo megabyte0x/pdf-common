@@ -8,7 +8,7 @@ use crate::list::{
 use crate::path::{Matrix, Path};
 use crate::raster::{Raster, Row, overlap};
 use std::collections::{HashMap, VecDeque};
-use std::rc::Rc;
+
 use std::sync::Arc;
 
 /// Clip and mask planes kept for the band being painted.
@@ -103,7 +103,7 @@ type GlyphKey = (usize, [u32; 4], u8, u8);
 /// What limits the coverage of an item, for one band.
 struct Limits {
     rect: [f64; 4],
-    planes: [Option<Rc<Plane>>; 2],
+    planes: [Option<Arc<Plane>>; 2],
 }
 
 impl Limits {
@@ -143,9 +143,9 @@ pub(crate) struct Painter {
     cov: Vec<f32>,
     row: Vec<Px>,
     pool: Vec<Vec<Px>>,
-    planes: HashMap<(u64, [u64; 2]), Rc<Plane>>,
+    planes: HashMap<(u64, [u64; 2]), Arc<Plane>>,
     plane_order: VecDeque<(u64, [u64; 2])>,
-    glyphs: HashMap<GlyphKey, Rc<GlyphMask>>,
+    glyphs: HashMap<GlyphKey, Arc<GlyphMask>>,
     glyph_pixels: usize,
     scratch: ShadeScratch,
     shift: [f64; 2],
@@ -207,6 +207,22 @@ impl Painter {
         }
     }
 
+    /// Paints copies of a list onto a transparent canvas.
+    pub(crate) fn canvas(&mut self, b: Box4, list: &List, at: &[[f64; 2]]) -> Vec<Px> {
+        self.enter(b);
+        let shift = std::mem::take(&mut self.shift);
+        let mut layers = vec![self.layer(b)];
+        for s in at {
+            self.shift = *s;
+            self.list(list, &mut layers);
+            while layers.len() > 1 {
+                self.pop(&mut layers);
+            }
+        }
+        self.shift = shift;
+        layers.pop().map_or_else(Vec::new, |l| l.buf)
+    }
+
     fn list(&mut self, list: &List, layers: &mut Vec<Layer>) {
         for b in &list.batches {
             for item in &b.items {
@@ -260,8 +276,13 @@ impl Painter {
         let mut row = std::mem::take(&mut self.row);
         let mut scratch = std::mem::take(&mut self.scratch);
         scratch.shift = self.shift;
+        let ink = match &item.shape {
+            Shape::Stroke { style, .. } => batch.pens[*style as usize].ink,
+            _ => 1.0,
+        };
         let mut emit = |r: Row<'_>| {
             limits.apply(r.y, r.x0, r.cov);
+            scale(r.cov, ink);
             lay(layer, r, look, &mut row, &mut scratch);
         };
         match &item.shape {
@@ -423,7 +444,7 @@ impl Painter {
         }
     }
 
-    fn glyph(&mut self, outline: &Arc<Path>, m: &Matrix, sx: u8, sy: u8) -> Rc<GlyphMask> {
+    fn glyph(&mut self, outline: &Arc<Path>, m: &Matrix, sx: u8, sy: u8) -> Arc<GlyphMask> {
         let m = Matrix([
             m.0[0],
             m.0[1],
@@ -453,7 +474,7 @@ impl Painter {
             });
             self.edges = s.edges;
         }
-        Rc::new(g)
+        Arc::new(g)
     }
 
     // ------------------------------------------------- clips and masks
@@ -474,7 +495,7 @@ impl Painter {
         (id, [self.shift[0].to_bits(), self.shift[1].to_bits()])
     }
 
-    fn keep(&mut self, key: (u64, [u64; 2]), p: Rc<Plane>) {
+    fn keep(&mut self, key: (u64, [u64; 2]), p: Arc<Plane>) {
         if self.planes.insert(key, p).is_none() {
             self.plane_order.push_back(key);
         }
@@ -486,14 +507,14 @@ impl Painter {
         }
     }
 
-    fn clip_plane(&mut self, node: &Arc<ClipNode>, _b: Box4) -> Rc<Plane> {
+    fn clip_plane(&mut self, node: &Arc<ClipNode>, _b: Box4) -> Arc<Plane> {
         let key = self.key(node.id);
         if let Some(p) = self.planes.get(&key) {
             return p.clone();
         }
         // Down to the nearest ancestor that is known, then back up.
         let mut todo: Vec<&Arc<ClipNode>> = vec![node];
-        let mut plane: Option<Rc<Plane>> = None;
+        let mut plane: Option<Arc<Plane>> = None;
         let mut cur = node.parent.as_ref();
         while let Some(n) = cur {
             if let Some(p) = self.planes.get(&self.key(n.id)) {
@@ -504,12 +525,12 @@ impl Painter {
             cur = n.parent.as_ref();
         }
         for n in todo.into_iter().rev() {
-            let p = Rc::new(self.clip_shape(n, plane.as_deref()));
+            let p = Arc::new(self.clip_shape(n, plane.as_deref()));
             self.keep(self.key(n.id), p.clone());
             plane = Some(p);
         }
         plane.unwrap_or_else(|| {
-            Rc::new(Plane {
+            Arc::new(Plane {
                 bounds: [0; 4],
                 data: Vec::new(),
                 outside: 1.0,
@@ -575,7 +596,7 @@ impl Painter {
         }
     }
 
-    fn mask_plane(&mut self, mask: &Arc<SoftMask>) -> Rc<Plane> {
+    fn mask_plane(&mut self, mask: &Arc<SoftMask>) -> Arc<Plane> {
         let key = self.key(mask.id);
         if let Some(p) = self.planes.get(&key) {
             return p.clone();
@@ -612,7 +633,7 @@ impl Painter {
         } else {
             0.0
         });
-        let p = Rc::new(Plane {
+        let p = Arc::new(Plane {
             bounds,
             data,
             outside,

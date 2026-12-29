@@ -1,0 +1,1847 @@
+//! Runs content streams and turns them into display lists.
+use crate::color::{BLACK, COMPONENTS_MAX, Rgb, Space};
+use crate::doc::Document;
+use crate::edges::{Cap, Join, StrokeStyle};
+use crate::filter;
+use crate::font::{Char, Font};
+use crate::func::Function;
+use crate::image::{self, Image};
+use crate::layers::Layers;
+use crate::lex::{Lexer, is_regular, number};
+use crate::list::{
+    Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look, Paint,
+    Pen, Shade, Shape, SoftMask, fresh_id, hollow, outward,
+};
+use crate::obj::{Data, Dict, Obj, Stream};
+use crate::path::{EMPTY, Matrix, Path, Verb, grow, intersect, is_empty};
+use crate::render::Stage;
+use crate::shade::Shading;
+use crate::tile::{self, Tile};
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+/// Forms, patterns, glyph procedures and masks inside one another.
+const NESTING_DEPTH_MAX: u32 = 200;
+/// Saved graphics states.
+const STATES_MAX: usize = 1 << 20;
+/// Bytes of one content stream.
+const CONTENT_BYTES_MAX: usize = 2 << 30;
+/// Decoded contents of forms kept for reuse.
+const KEPT_BYTES_MAX: usize = 64 << 20;
+/// Operands of one operator.
+const OPERANDS_MAX: usize = 1 << 16;
+/// A batch is painted when it has this many path points or items.
+const BATCH_POINTS_MAX: usize = 6_000_000;
+const BATCH_ITEMS_MAX: usize = 400_000;
+/// Operators between two looks at the clock.
+const CLOCK_STEPS: u32 = 2048;
+
+#[derive(Clone, Debug)]
+struct Ink {
+    space: Arc<Space>,
+    rgb: Rgb,
+    pattern: Option<Obj>,
+    /// The ink leaves no mark.
+    none: bool,
+}
+
+impl Ink {
+    fn black() -> Self {
+        Self {
+            space: Arc::new(Space::Gray),
+            rgb: BLACK,
+            pattern: None,
+            none: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct State {
+    ctm: Matrix,
+    fill: Ink,
+    stroke: Ink,
+    fill_alpha: f32,
+    stroke_alpha: f32,
+    blend: Blend,
+    mask: Option<Arc<SoftMask>>,
+    clip: Clip,
+    line: Arc<StrokeStyle>,
+    font: Option<Arc<Font>>,
+    size: f64,
+    char_space: f64,
+    word_space: f64,
+    stretch: f64,
+    leading: f64,
+    rise: f64,
+    mode: i64,
+    // The looks made from this state, for fills and strokes: batch and index.
+    looks: [Option<(u64, u32)>; 2],
+}
+
+impl State {
+    const fn touch(&mut self) {
+        self.looks = [None; 2];
+    }
+}
+
+/// What a run of the interpreter shares with the ones it starts.
+#[derive(Default)]
+pub(crate) struct Shared {
+    contents: HashMap<usize, (Arc<Stream>, Arc<Vec<u8>>)>,
+    content_bytes: usize,
+    images: HashMap<usize, Option<Arc<Image>>>,
+    masks: HashMap<(usize, [u64; 6]), Option<Arc<SoftMask>>>,
+    pub(crate) tiles: tile::Memo,
+    shadings: HashMap<(usize, [u64; 6], Box4), Paint>,
+    pub(crate) deadline: Option<Instant>,
+}
+
+/// Where finished batches go.
+pub(crate) enum Output<'a, 'b> {
+    Stage(&'a mut Stage<'b>),
+    List(List),
+}
+
+pub(crate) struct Interp<'a, 'b> {
+    pub(crate) doc: Arc<Document>,
+    pub(crate) shared: &'a mut Shared,
+    layers: Arc<Layers>,
+    output: Output<'a, 'b>,
+    batch: Batch,
+    batch_id: u64,
+    view: Box4,
+    state: State,
+    saved: Vec<State>,
+    // The matrix patterns start from.
+    base: Matrix,
+    path: Path,
+    path_box: [f64; 4],
+    path_is_rect: bool,
+    start: [f64; 2],
+    clip_next: Option<bool>,
+    tm: Matrix,
+    tlm: Matrix,
+    text_clip: Vec<(Arc<Path>, Matrix)>,
+    // Marked content that is hidden: how deep it began, and the depth now.
+    marks: Vec<bool>,
+    hidden: u32,
+    depth: u32,
+    // Whether something was blended other than normally since the last look.
+    blended: bool,
+    // Colors are fixed: an uncolored pattern or glyph.
+    uncolored: bool,
+    steps: u32,
+    pub(crate) stopped: bool,
+    chars: Vec<Char>,
+}
+
+fn bits(m: &Matrix) -> [u64; 6] {
+    m.0.map(f64::to_bits)
+}
+
+pub(crate) fn blend_mode(name: &[u8]) -> Option<Blend> {
+    Some(match name {
+        b"Normal" | b"Compatible" => Blend::Normal,
+        b"Multiply" => Blend::Multiply,
+        b"Screen" => Blend::Screen,
+        b"Overlay" => Blend::Overlay,
+        b"Darken" => Blend::Darken,
+        b"Lighten" => Blend::Lighten,
+        b"ColorDodge" => Blend::ColorDodge,
+        b"ColorBurn" => Blend::ColorBurn,
+        b"HardLight" => Blend::HardLight,
+        b"SoftLight" => Blend::SoftLight,
+        b"Difference" => Blend::Difference,
+        b"Exclusion" => Blend::Exclusion,
+        b"Hue" => Blend::Hue,
+        b"Saturation" => Blend::Saturation,
+        b"Color" => Blend::Color,
+        b"Luminosity" => Blend::Luminosity,
+        _ => return None,
+    })
+}
+
+/// Resources of the content being run.
+type Res = Option<Arc<Dict>>;
+
+impl<'a, 'b> Interp<'a, 'b> {
+    pub(crate) fn new(
+        doc: Arc<Document>,
+        shared: &'a mut Shared,
+        layers: Arc<Layers>,
+        output: Output<'a, 'b>,
+        ctm: Matrix,
+        view: Box4,
+        clip: [f64; 4],
+        depth: u32,
+    ) -> Self {
+        Self {
+            doc,
+            shared,
+            layers,
+            output,
+            batch: Batch::default(),
+            batch_id: fresh_id(),
+            view,
+            state: State {
+                ctm,
+                fill: Ink::black(),
+                stroke: Ink::black(),
+                fill_alpha: 1.0,
+                stroke_alpha: 1.0,
+                blend: Blend::Normal,
+                mask: None,
+                clip: Clip {
+                    rect: clip,
+                    chain: None,
+                },
+                line: Arc::new(StrokeStyle::default()),
+                font: None,
+                size: 0.0,
+                char_space: 0.0,
+                word_space: 0.0,
+                stretch: 1.0,
+                leading: 0.0,
+                rise: 0.0,
+                mode: 0,
+                looks: [None; 2],
+            },
+            saved: Vec::new(),
+            base: ctm,
+            path: Path::default(),
+            path_box: EMPTY,
+            path_is_rect: false,
+            start: [0.0; 2],
+            clip_next: None,
+            tm: Matrix::IDENTITY,
+            tlm: Matrix::IDENTITY,
+            text_clip: Vec::new(),
+            marks: Vec::new(),
+            hidden: 0,
+            depth,
+            blended: false,
+            uncolored: false,
+            steps: 0,
+            stopped: false,
+            chars: Vec::new(),
+        }
+    }
+
+    /// An interpreter that makes a list of its own.
+    fn child(&mut self, ctm: Matrix, view: Box4, clip: [f64; 4]) -> Interp<'_, 'static> {
+        let depth = self.depth + 1;
+        Interp::new(
+            self.doc.clone(),
+            self.shared,
+            self.layers.clone(),
+            Output::List(List {
+                id: fresh_id(),
+                batches: Vec::new(),
+            }),
+            ctm,
+            view,
+            clip,
+            depth,
+        )
+    }
+
+    /// Hands over what is left.
+    pub(crate) fn finish(mut self) -> Option<List> {
+        self.flush(true);
+        match self.output {
+            Output::List(l) => Some(l),
+            Output::Stage(_) => None,
+        }
+    }
+
+    fn flush(&mut self, last: bool) {
+        let batch = std::mem::take(&mut self.batch);
+        self.batch_id = fresh_id();
+        self.state.touch();
+        match &mut self.output {
+            Output::Stage(s) => s.paint(batch, last),
+            Output::List(l) => {
+                if !batch.items.is_empty() {
+                    l.batches.push(batch);
+                }
+            }
+        }
+    }
+
+    fn out_of_time(&mut self) -> bool {
+        self.steps += 1;
+        if self.steps >= CLOCK_STEPS {
+            self.steps = 0;
+            if self.shared.deadline.is_some_and(|d| Instant::now() > d) {
+                self.stopped = true;
+            }
+        }
+        self.stopped
+    }
+
+    // --------------------------------------------------------- content
+
+    fn content(&mut self, s: &Arc<Stream>) -> Arc<Vec<u8>> {
+        let key = Arc::as_ptr(s) as usize;
+        if let Some((_, d)) = self.shared.contents.get(&key) {
+            return d.clone();
+        }
+        let d = Arc::new(filter::decode_plain(&self.doc, s, CONTENT_BYTES_MAX));
+        if self.shared.content_bytes + d.len() <= KEPT_BYTES_MAX {
+            self.shared.content_bytes += d.len();
+            self.shared.contents.insert(key, (s.clone(), d.clone()));
+        }
+        d
+    }
+
+    /// Runs a page's `/Contents`: one stream or several as if joined.
+    pub(crate) fn page(&mut self, contents: &Obj, res: &Res) {
+        let doc = self.doc.clone();
+        match doc.resolve(contents) {
+            Obj::Stream(s) => {
+                let d = filter::decode_plain(&doc, &s, CONTENT_BYTES_MAX);
+                self.run(&d, res);
+            }
+            Obj::Arr(a) => {
+                let mut all = Vec::new();
+                for o in a.iter() {
+                    if let Obj::Stream(s) = doc.resolve(o) {
+                        let left = CONTENT_BYTES_MAX.saturating_sub(all.len());
+                        all.extend(filter::decode_plain(&doc, &s, left));
+                        all.push(b'\n');
+                    }
+                }
+                self.run(&all, res);
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs one content stream. States it saved and did not restore go.
+    pub(crate) fn run(&mut self, data: &[u8], res: &Res) {
+        let floor = self.saved.len();
+        let mut lex = Lexer { buf: data, pos: 0 };
+        let mut nums: Vec<f64> = Vec::new();
+        let mut objs: Vec<Obj> = Vec::new();
+        loop {
+            lex.skip_space();
+            let Some(&b) = data.get(lex.pos) else {
+                break;
+            };
+            match b {
+                b'0'..=b'9' | b'+' | b'-' | b'.' => {
+                    if let Some((v, _, _, n)) = number(&data[lex.pos..]) {
+                        lex.pos += n;
+                        if nums.len() < OPERANDS_MAX {
+                            nums.push(v);
+                        }
+                        continue;
+                    }
+                    lex.pos += 1;
+                    continue;
+                }
+                b'/' | b'(' | b'<' | b'[' => {
+                    let before = lex.pos;
+                    if let Some(o) = lex.object(false)
+                        && objs.len() < OPERANDS_MAX
+                    {
+                        objs.push(o);
+                    }
+                    if lex.pos == before {
+                        lex.pos += 1;
+                    }
+                    continue;
+                }
+                _ if !is_regular(b) => {
+                    lex.pos += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            let at = lex.pos;
+            while data.get(lex.pos).is_some_and(|c| is_regular(*c)) {
+                lex.pos += 1;
+            }
+            let word = &data[at..lex.pos];
+            if self.out_of_time() {
+                break;
+            }
+            if word == b"BI" {
+                self.inline_image(&mut lex, res);
+            } else {
+                self.operator(word, &nums, &objs, res, floor);
+            }
+            nums.clear();
+            objs.clear();
+        }
+        while self.saved.len() > floor {
+            self.restore();
+        }
+    }
+
+    fn restore(&mut self) {
+        if let Some(s) = self.saved.pop() {
+            self.state = s;
+        }
+    }
+
+    #[allow(clippy::cognitive_complexity)]
+    fn operator(&mut self, word: &[u8], n: &[f64], o: &[Obj], res: &Res, floor: usize) {
+        let k = n.len();
+        // The last operands count when there are too many.
+        let tail = |want: usize| (k >= want).then(|| &n[k - want..]);
+        match word {
+            // Paths.
+            b"m" => {
+                if let Some(&[x, y]) = tail(2) {
+                    self.path_is_rect = false;
+                    // A move after a move replaces it.
+                    if self.path.verbs.last() == Some(&Verb::Move) {
+                        self.path.verbs.pop();
+                        self.path.pts.pop();
+                    }
+                    self.path.move_to(x, y);
+                    self.start = [x, y];
+                    grow(&mut self.path_box, [x, y]);
+                }
+            }
+            b"l" => {
+                if let Some(&[x, y]) = tail(2) {
+                    self.path_is_rect = false;
+                    if self.path.is_empty() {
+                        self.path.move_to(x, y);
+                        self.start = [x, y];
+                    } else {
+                        self.reopen();
+                        self.path.line_to(x, y);
+                    }
+                    grow(&mut self.path_box, [x, y]);
+                }
+            }
+            b"c" => {
+                if let Some(&[a, b, c, d, e, f]) = tail(6) {
+                    self.curve([a, b], [c, d], [e, f]);
+                }
+            }
+            b"v" => {
+                if let Some(&[c, d, e, f]) = tail(4) {
+                    let p = self.path.pts.last().copied().unwrap_or([c, d]);
+                    self.curve(p, [c, d], [e, f]);
+                }
+            }
+            b"y" => {
+                if let Some(&[a, b, e, f]) = tail(4) {
+                    self.curve([a, b], [e, f], [e, f]);
+                }
+            }
+            b"h" => {
+                if !self.path.is_empty() && self.path.verbs.last() != Some(&Verb::Close) {
+                    self.path.close();
+                }
+            }
+            b"re" => {
+                if let Some(&[x, y, w, h]) = tail(4) {
+                    self.path_is_rect = self.path.is_empty();
+                    if self.path.verbs.last() == Some(&Verb::Move) {
+                        self.path.verbs.pop();
+                        self.path.pts.pop();
+                    }
+                    self.path.rect(x, y, w, h);
+                    self.start = [x, y];
+                    grow(&mut self.path_box, [x, y]);
+                    grow(&mut self.path_box, [x + w, y + h]);
+                }
+            }
+            b"f" | b"F" => self.paint_path(Some(false), false),
+            b"f*" => self.paint_path(Some(true), false),
+            b"S" => self.paint_path(None, true),
+            b"s" => {
+                self.close();
+                self.paint_path(None, true);
+            }
+            b"B" => self.paint_path(Some(false), true),
+            b"B*" => self.paint_path(Some(true), true),
+            b"b" => {
+                self.close();
+                self.paint_path(Some(false), true);
+            }
+            b"b*" => {
+                self.close();
+                self.paint_path(Some(true), true);
+            }
+            b"n" => self.paint_path(None, false),
+            b"W" => self.clip_next = Some(false),
+            b"W*" => self.clip_next = Some(true),
+            // State.
+            b"q" => {
+                if self.saved.len() < STATES_MAX {
+                    self.saved.push(self.state.clone());
+                }
+            }
+            b"Q" => {
+                if self.saved.len() > floor {
+                    self.restore();
+                }
+            }
+            b"cm" => {
+                if let Some(m) = tail(6).and_then(Matrix::from_slice) {
+                    let m = m.then(&self.state.ctm);
+                    if m.is_finite() {
+                        self.state.ctm = m;
+                        self.state.looks[1] = None;
+                    }
+                }
+            }
+            b"w" => {
+                if let Some(&w) = n.last() {
+                    self.line(|s| s.width = w.abs());
+                }
+            }
+            b"J" => {
+                if let Some(&v) = n.last() {
+                    self.line(|s| {
+                        s.cap = match v as i64 {
+                            1 => Cap::Round,
+                            2 => Cap::Square,
+                            _ => Cap::Butt,
+                        };
+                    });
+                }
+            }
+            b"j" => {
+                if let Some(&v) = n.last() {
+                    self.line(|s| {
+                        s.join = match v as i64 {
+                            1 => Join::Round,
+                            2 => Join::Bevel,
+                            _ => Join::Miter,
+                        };
+                    });
+                }
+            }
+            b"M" => {
+                if let Some(&v) = n.last() {
+                    self.line(|s| s.miter = v.max(1.0));
+                }
+            }
+            b"d" => {
+                if let Some(Obj::Arr(a)) = o.last() {
+                    let v: Vec<f64> = a.iter().filter_map(Obj::num).collect();
+                    self.dash(&v, n.last().copied().unwrap_or(0.0));
+                }
+            }
+            b"gs" => {
+                if let Some(d) = self.resource(res, b"ExtGState", o)
+                    && let Some(d) = d.dict()
+                {
+                    self.ext_state(&d.clone(), res);
+                }
+            }
+            b"i" | b"ri" => {}
+            // Colors.
+            b"g" | b"G" => self.device(Space::Gray, tail(1), word[0] == b'G'),
+            b"rg" | b"RG" => self.device(Space::Rgb, tail(3), word[0] == b'R'),
+            b"k" | b"K" => self.device(Space::Cmyk, tail(4), word[0] == b'K'),
+            b"cs" | b"CS" => {
+                if let Some(name) = o.last()
+                    && !self.uncolored
+                    && let Some(space) = Space::load(&self.doc, name, res.as_deref())
+                {
+                    let c = space.initial();
+                    let ink = Ink {
+                        rgb: space.rgb(&c),
+                        none: space.paints_nothing(),
+                        space,
+                        pattern: None,
+                    };
+                    self.set_ink(ink, word[0] == b'C');
+                }
+            }
+            b"sc" | b"scn" | b"SC" | b"SCN" => self.color(n, o, res, word[0] == b'S'),
+            b"sh" => {
+                if let Some(s) = self.resource(res, b"Shading", o) {
+                    self.shading_fill(&s, res);
+                }
+            }
+            // Objects.
+            b"Do" => {
+                if let Some(Obj::Stream(s)) = self.resource(res, b"XObject", o) {
+                    self.xobject(&s, res);
+                }
+            }
+            // Text.
+            b"BT" => {
+                self.tm = Matrix::IDENTITY;
+                self.tlm = Matrix::IDENTITY;
+            }
+            b"ET" => self.end_text(),
+            b"Tc" => self.set(n, |s, v| s.char_space = v),
+            b"Tw" => self.set(n, |s, v| s.word_space = v),
+            b"Tz" => self.set(n, |s, v| s.stretch = v / 100.0),
+            b"TL" => self.set(n, |s, v| s.leading = v),
+            b"Ts" => self.set(n, |s, v| s.rise = v),
+            b"Tr" => self.set(n, |s, v| s.mode = v as i64),
+            b"Tf" => {
+                if let Some(&size) = n.last() {
+                    self.state.size = size;
+                }
+                self.state.font = self
+                    .resource(res, b"Font", o)
+                    .and_then(|f| f.dict().map(|d| self.doc.fonts.get(&self.doc, d)));
+            }
+            b"Td" => {
+                if let Some(&[x, y]) = tail(2) {
+                    self.next_line(x, y);
+                }
+            }
+            b"TD" => {
+                if let Some(&[x, y]) = tail(2) {
+                    self.state.leading = -y;
+                    self.next_line(x, y);
+                }
+            }
+            b"Tm" => {
+                if let Some(m) = tail(6).and_then(Matrix::from_slice) {
+                    self.tm = m;
+                    self.tlm = m;
+                }
+            }
+            b"T*" => self.next_line(0.0, -self.state.leading),
+            b"Tj" => {
+                if let Some(Obj::Str(s)) = o.last() {
+                    self.show(s, res);
+                }
+            }
+            b"'" => {
+                self.next_line(0.0, -self.state.leading);
+                if let Some(Obj::Str(s)) = o.last() {
+                    self.show(s, res);
+                }
+            }
+            b"\"" => {
+                if let Some(&[w, c]) = tail(2) {
+                    self.state.word_space = w;
+                    self.state.char_space = c;
+                }
+                self.next_line(0.0, -self.state.leading);
+                if let Some(Obj::Str(s)) = o.last() {
+                    self.show(s, res);
+                }
+            }
+            b"TJ" => {
+                if let Some(Obj::Arr(a)) = o.last() {
+                    for v in a.iter() {
+                        if let Obj::Str(s) = v {
+                            self.show(s, res);
+                        } else if let Some(v) = v.num() {
+                            let d = -v / 1000.0 * self.state.size;
+                            let vertical = self.state.font.as_ref().is_some_and(|f| f.vertical);
+                            let m = if vertical {
+                                Matrix::translate(0.0, d)
+                            } else {
+                                Matrix::translate(d * self.state.stretch, 0.0)
+                            };
+                            self.tm = m.then(&self.tm);
+                        }
+                    }
+                }
+            }
+            b"d0" => {}
+            b"d1" => self.uncolored = true,
+            // Marked content.
+            b"BMC" => self.marks.push(false),
+            b"BDC" => {
+                let hide = o.first().and_then(Obj::name) == Some(b"OC")
+                    && o.len() > 1
+                    && match &o[1] {
+                        Obj::Name(_) => self
+                            .resource(res, b"Properties", &o[1..2])
+                            .is_some_and(|p| !self.layers.shown(&self.doc, &p)),
+                        p => !self.layers.shown(&self.doc, p),
+                    };
+                self.marks.push(hide);
+                self.hidden += u32::from(hide);
+            }
+            b"EMC" => {
+                if self.marks.pop() == Some(true) {
+                    self.hidden -= 1;
+                }
+            }
+            _ => {}
+        }
+        if self.batch.pts.len() > BATCH_POINTS_MAX
+            || self.batch.items.len() > BATCH_ITEMS_MAX
+            || self.batch.glyphs.len() > BATCH_POINTS_MAX
+        {
+            self.flush(false);
+        }
+    }
+
+    fn resource(&self, res: &Res, kind: &[u8], o: &[Obj]) -> Option<Obj> {
+        let name = o.last()?.name()?;
+        let table = self.doc.get(res.as_ref()?, kind);
+        let v = table.dict()?.raw(name)?;
+        // The reference is kept: optional content is told apart by it.
+        let r = self.doc.resolve(v);
+        (!r.is_null()).then_some(if kind == b"Properties" { v.clone() } else { r })
+    }
+
+    fn set(&mut self, n: &[f64], f: impl FnOnce(&mut State, f64)) {
+        if let Some(&v) = n.last() {
+            f(&mut self.state, v);
+        }
+    }
+
+    fn line(&mut self, f: impl FnOnce(&mut StrokeStyle)) {
+        f(Arc::make_mut(&mut self.state.line));
+    }
+
+    fn dash(&mut self, v: &[f64], phase: f64) {
+        let fine = v.iter().all(|x| *x >= 0.0 && x.is_finite()) && v.iter().sum::<f64>() > 0.0;
+        self.line(|s| {
+            s.dash = if fine { v.to_vec() } else { Vec::new() };
+            s.phase = if phase.is_finite() { phase } else { 0.0 };
+        });
+    }
+
+    fn curve(&mut self, a: [f64; 2], b: [f64; 2], c: [f64; 2]) {
+        self.path_is_rect = false;
+        if self.path.is_empty() {
+            self.path.move_to(a[0], a[1]);
+            self.start = a;
+        }
+        self.reopen();
+        self.path.curve_to(a, b, c);
+        for p in [a, b, c] {
+            grow(&mut self.path_box, p);
+        }
+    }
+
+    // After a close, drawing goes on from where the subpath began.
+    fn reopen(&mut self) {
+        if self.path.verbs.last() == Some(&Verb::Close) {
+            let [x, y] = self.start;
+            self.path.move_to(x, y);
+        }
+    }
+
+    fn close(&mut self) {
+        if !self.path.is_empty() && self.path.verbs.last() != Some(&Verb::Close) {
+            self.path.close();
+        }
+    }
+
+    // ---------------------------------------------------------- colors
+
+    fn set_ink(&mut self, ink: Ink, stroke: bool) {
+        if stroke {
+            self.state.stroke = ink;
+            self.state.looks[1] = None;
+        } else {
+            self.state.fill = ink;
+            self.state.looks[0] = None;
+        }
+    }
+
+    fn device(&mut self, space: Space, n: Option<&[f64]>, stroke: bool) {
+        if self.uncolored {
+            return;
+        }
+        if let Some(n) = n {
+            let rgb = space.rgb(n);
+            let old = if stroke { &mut self.state.stroke } else { &mut self.state.fill };
+            // The same color again: keep the look.
+            if old.rgb == rgb
+                && old.pattern.is_none()
+                && !old.none
+                && std::mem::discriminant(&*old.space) == std::mem::discriminant(&space)
+            {
+                return;
+            }
+            self.set_ink(
+                Ink {
+                    space: Arc::new(space),
+                    rgb,
+                    pattern: None,
+                    none: false,
+                },
+                stroke,
+            );
+        }
+    }
+
+    fn color(&mut self, n: &[f64], o: &[Obj], res: &Res, stroke: bool) {
+        if self.uncolored {
+            return;
+        }
+        let old = if stroke { &self.state.stroke } else { &self.state.fill };
+        let space = old.space.clone();
+        let mut ink = Ink {
+            rgb: BLACK,
+            pattern: None,
+            none: space.paints_nothing(),
+            space: space.clone(),
+        };
+        if o.last().is_some_and(|v| v.name().is_some()) {
+            ink.pattern = Some(self.resource(res, b"Pattern", o).unwrap_or(Obj::Null));
+            ink.rgb = space.rgb(n);
+        } else {
+            let want = space.comps().min(COMPONENTS_MAX);
+            let n = if n.len() > want { &n[n.len() - want..] } else { n };
+            ink.rgb = space.rgb(n);
+        }
+        self.set_ink(ink, stroke);
+    }
+
+    fn ext_state(&mut self, d: &Arc<Dict>, res: &Res) {
+        let doc = self.doc.clone();
+        self.state.touch();
+        for (k, v) in d.entries() {
+            let v = doc.resolve(v);
+            match k.bytes() {
+                b"LW" => {
+                    if let Some(w) = v.num() {
+                        self.line(|s| s.width = w.abs());
+                    }
+                }
+                b"LC" => {
+                    if let Some(v) = v.num() {
+                        self.operator(b"J", &[v], &[], res, usize::MAX);
+                    }
+                }
+                b"LJ" => {
+                    if let Some(v) = v.num() {
+                        self.operator(b"j", &[v], &[], res, usize::MAX);
+                    }
+                }
+                b"ML" => {
+                    if let Some(v) = v.num() {
+                        self.line(|s| s.miter = v.max(1.0));
+                    }
+                }
+                b"D" => {
+                    if let Some(a) = v.arr()
+                        && let Some(list) = a.first().and_then(|x| doc.nums(x, 1 << 16))
+                    {
+                        let phase = a.get(1).and_then(|p| doc.resolve(p).num()).unwrap_or(0.0);
+                        self.dash(&list, phase);
+                    }
+                }
+                b"Font" => {
+                    if let Some(a) = v.arr() {
+                        if let Some(f) = a.first().map(|f| doc.resolve(f))
+                            && let Some(f) = f.dict()
+                        {
+                            self.state.font = Some(doc.fonts.get(&doc, f));
+                        }
+                        if let Some(s) = a.get(1).and_then(|s| doc.resolve(s).num()) {
+                            self.state.size = s;
+                        }
+                    }
+                }
+                b"CA" => {
+                    if let Some(v) = v.num() {
+                        self.state.stroke_alpha = v.max(0.0).min(1.0) as f32;
+                    }
+                }
+                b"ca" => {
+                    if let Some(v) = v.num() {
+                        self.state.fill_alpha = v.max(0.0).min(1.0) as f32;
+                    }
+                }
+                b"BM" => {
+                    let mode = match &v {
+                        Obj::Arr(a) => a
+                            .iter()
+                            .find_map(|m| doc.resolve(m).name().and_then(blend_mode)),
+                        v => v.name().and_then(blend_mode),
+                    };
+                    self.state.blend = mode.unwrap_or_default();
+                }
+                b"SMask" => {
+                    self.state.mask = match v.dict() {
+                        Some(m) => self.soft_mask(&m.clone(), res),
+                        None => None,
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn soft_mask(&mut self, d: &Arc<Dict>, res: &Res) -> Option<Arc<SoftMask>> {
+        let key = (Arc::as_ptr(d) as usize, bits(&self.state.ctm));
+        if let Some(m) = self.shared.masks.get(&key) {
+            return m.clone();
+        }
+        if self.depth >= NESTING_DEPTH_MAX {
+            return None;
+        }
+        let doc = self.doc.clone();
+        let form = doc.get(d, b"G");
+        let form = form.stream()?;
+        let luminosity = doc.get(d, b"S").name() != Some(b"Alpha");
+        let mut backdrop = BLACK;
+        if luminosity {
+            let group = doc.get(&form.dict, b"Group");
+            let space = group
+                .dict()
+                .and_then(|g| g.raw(b"CS").cloned())
+                .and_then(|cs| Space::load(&doc, &cs, res.as_deref()));
+            if let Some(c) = doc.nums(&doc.get(d, b"BC"), COMPONENTS_MAX) {
+                backdrop = match &space {
+                    Some(s) => s.rgb(&c),
+                    None => match c.len() {
+                        1 => Space::Gray.rgb(&c),
+                        4 => Space::Cmyk.rgb(&c),
+                        _ => Space::Rgb.rgb(&c),
+                    },
+                };
+            }
+        }
+        let transfer = Function::load(&doc, &doc.get(d, b"TR")).map(|f| {
+            let mut t = Box::new([0.0f32; 257]);
+            for (i, t) in t.iter_mut().enumerate() {
+                let mut o = [0.0; COMPONENTS_MAX];
+                let n = f.outs.min(COMPONENTS_MAX);
+                f.eval(&[i as f64 / 256.0], &mut o[..n]);
+                *t = o[0].max(0.0).min(1.0) as f32;
+            }
+            t
+        });
+        // Against masks that hold themselves.
+        self.shared.masks.insert(key, None);
+        let (ctm, view, base) = (self.state.ctm, self.view, self.base);
+        let mut sub = self.child(ctm, view, view.map(f64::from));
+        sub.base = base;
+        sub.form(form, res);
+        let list = sub.finish()?;
+        let m = Arc::new(SoftMask {
+            id: fresh_id(),
+            list: Arc::new(list),
+            luminosity,
+            backdrop,
+            transfer,
+        });
+        self.shared.masks.insert(key, Some(m.clone()));
+        Some(m)
+    }
+
+    // --------------------------------------------------------- painting
+
+    /// What fills shapes now: `None` when that leaves no mark.
+    fn paint(&mut self, stroke: bool) -> Option<Paint> {
+        let ink = if stroke { &self.state.stroke } else { &self.state.fill };
+        if ink.none {
+            return None;
+        }
+        let Some(p) = ink.pattern.clone() else {
+            return Some(Paint::Solid(ink.rgb));
+        };
+        let rgb = ink.rgb;
+        let d = p.dict()?.clone();
+        let doc = self.doc.clone();
+        let m = doc
+            .nums(&doc.get(&d, b"Matrix"), 6)
+            .and_then(|v| Matrix::from_slice(&v))
+            .unwrap_or(Matrix::IDENTITY)
+            .then(&self.base);
+        if doc.int(&d, b"PatternType") == Some(2) {
+            let key = (Arc::as_ptr(&d) as usize, bits(&m), self.view);
+            if let Some(p) = self.shared.shadings.get(&key) {
+                return Some(p.clone());
+            }
+            let s = Shading::load(&doc, &doc.get(&d, b"Shading"), None)?;
+            let p = Paint::Shader(Arc::new(s.placed(m, self.view, true)));
+            self.shared.shadings.insert(key, p.clone());
+            return Some(p);
+        }
+        let Obj::Stream(s) = &p else {
+            return None;
+        };
+        let tile = Tile::read(&doc, s, m)?;
+        let color = tile.uncolored.then_some(rgb);
+        self.tile(&tile, color)
+    }
+
+    /// A tiling pattern as paint. Lists and textures are made once for each
+    /// matrix they are seen under.
+    fn tile(&mut self, tile: &Tile, color: Option<Rgb>) -> Option<Paint> {
+        let key = tile.key(color, self.view);
+        if let Some(p) = self.shared.tiles.get(&key) {
+            return p;
+        }
+        if self.depth >= NESTING_DEPTH_MAX {
+            return None;
+        }
+        // Against patterns that paint with themselves.
+        self.shared.tiles.put(key, None);
+        let plan = tile.plan(self.view);
+        let paint = if plan.average {
+            let average_key = tile.average_key(color);
+            let c = match self.shared.tiles.average(&average_key) {
+                Some(c) => c,
+                None => {
+                    let at = tile.square();
+                    let list = self.tile_list(tile, at.matrix, at.view, color)?;
+                    let c = at.average(&list, tile);
+                    self.shared.tiles.put_average(average_key, c);
+                    c
+                }
+            };
+            Paint::Shader(Arc::new(tile::Flat(c)))
+        } else if plan.texture {
+            let at = tile.texture(self.view);
+            let list = self.tile_list(tile, at.matrix, at.view, color)?;
+            Paint::Shader(Arc::new(at.placed(list, tile)))
+        } else {
+            let list = self.tile_list(tile, tile.matrix, plan.cell_view, color)?;
+            Paint::Shader(Arc::new(tile.copies(list, self.view)))
+        };
+        self.shared.tiles.put(key, Some(paint.clone()));
+        Some(paint)
+    }
+
+    fn tile_list(
+        &mut self,
+        tile: &Tile,
+        m: Matrix,
+        view: Box4,
+        color: Option<Rgb>,
+    ) -> Option<Arc<List>> {
+        let mut sub = self.child(m, view, view.map(f64::from));
+        if let Some(rgb) = color {
+            sub.state.fill.rgb = rgb;
+            sub.state.stroke.rgb = rgb;
+            sub.uncolored = true;
+        }
+        sub.clip_box(tile.bbox);
+        let data = sub.content(&tile.stream);
+        let res = sub.doc.get(&tile.stream.dict, b"Resources").dict().cloned();
+        sub.run(&data, &res);
+        sub.finish().map(Arc::new)
+    }
+
+    fn look(&mut self, stroke: bool) -> Option<u32> {
+        if let Some((batch, i)) = self.state.looks[usize::from(stroke)]
+            && batch == self.batch_id
+        {
+            return Some(i);
+        }
+        let paint = self.paint(stroke)?;
+        let alpha = if stroke { self.state.stroke_alpha } else { self.state.fill_alpha };
+        let i = self.add_look(paint, alpha);
+        self.state.looks[usize::from(stroke)] = Some((self.batch_id, i));
+        Some(i)
+    }
+
+    fn add_look(&mut self, paint: Paint, alpha: f32) -> u32 {
+        if let Paint::Shader(s) = &paint
+            && self.batch.shaders.last().is_none_or(|l| !Arc::ptr_eq(l, s))
+        {
+            self.batch.shaders.push(s.clone());
+        }
+        self.batch.looks.push(Look {
+            paint,
+            alpha,
+            blend: self.state.blend,
+            clip: self.state.clip.clone(),
+            mask: self.state.mask.clone(),
+        });
+        self.batch.looks.len() as u32 - 1
+    }
+
+    // The pixels a box can touch, given the clip.
+    fn seen(&self, b: [f64; 4]) -> Option<Box4> {
+        let b = intersect(b, self.state.clip.rect);
+        if b[0] > b[2] || b[1] > b[3] || self.hidden > 0 {
+            return None;
+        }
+        let r = outward(b, self.view);
+        (!hollow(r)).then_some(r)
+    }
+
+    fn item(&mut self, bounds: Box4, look: u32, shape: Shape) {
+        self.blended |= self.state.blend != Blend::Normal;
+        self.batch.items.push(Item {
+            bounds,
+            look,
+            shape,
+        });
+    }
+
+    fn matrix(&mut self, m: Matrix) -> u32 {
+        if self.batch.matrices.last() != Some(&m) {
+            self.batch.matrices.push(m);
+        }
+        self.batch.matrices.len() as u32 - 1
+    }
+
+    // Copies the current path into the batch.
+    fn geom(&mut self) -> Geom {
+        let b = &mut self.batch;
+        let (v0, p0) = (b.verbs.len() as u32, b.pts.len() as u32);
+        b.verbs.extend_from_slice(&self.path.verbs);
+        b.pts.extend_from_slice(&self.path.pts);
+        let (v1, p1) = (b.verbs.len() as u32, b.pts.len() as u32);
+        let matrix = self.matrix(self.state.ctm);
+        Geom {
+            verbs: [v0, v1],
+            pts: [p0, p1],
+            matrix,
+        }
+    }
+
+    // The path as an upright rectangle in pixels.
+    fn as_rect(&self) -> Option<[f64; 4]> {
+        if !self.state.ctm.is_rectilinear() {
+            return None;
+        }
+        if !self.path_is_rect {
+            let v = &self.path.verbs;
+            let p = &self.path.pts;
+            let n = p.len();
+            let closed = matches!(v.last(), Some(Verb::Close));
+            if !(n == 4 || (n == 5 && p[0] == p[4]))
+                || v.len() != n + usize::from(closed)
+                || v[0] != Verb::Move
+                || v[1..n].iter().any(|v| *v != Verb::Line)
+            {
+                return None;
+            }
+            let flat = |a: usize, b: usize, k: usize| p[a][k] == p[b][k];
+            let one = flat(0, 1, 1) && flat(1, 2, 0) && flat(2, 3, 1) && flat(3, 0, 0);
+            let other = flat(0, 1, 0) && flat(1, 2, 1) && flat(2, 3, 0) && flat(3, 0, 1);
+            if !one && !other {
+                return None;
+            }
+        }
+        Some(self.state.ctm.bounds(self.path_box))
+    }
+
+    fn paint_path(&mut self, fill: Option<bool>, stroke: bool) {
+        if !self.path.is_empty() {
+            let both = fill.is_some()
+                && stroke
+                && self.hidden == 0
+                && (self.state.fill_alpha < 1.0
+                    || self.state.stroke_alpha < 1.0
+                    || self.state.blend != Blend::Normal
+                    || self.state.mask.is_some());
+            // Fill and stroke are one object: the stroke replaces the fill.
+            let group = both && {
+                let state = self.state.clone();
+                self.push_group(false, true, 1.0, Blend::Normal);
+                self.state.blend = state.blend;
+                self.state.mask = state.mask;
+                self.state.touch();
+                true
+            };
+            if let Some(even_odd) = fill {
+                self.fill_path(even_odd);
+            }
+            if stroke {
+                self.stroke_path();
+            }
+            if group {
+                self.blended |= self.state.blend != Blend::Normal;
+                self.pop_group(false);
+                self.state.touch();
+            }
+            if let Some(even_odd) = self.clip_next {
+                self.clip_path(even_odd);
+            }
+        }
+        self.clip_next = None;
+        self.path.clear();
+        self.path_box = EMPTY;
+        self.path_is_rect = false;
+    }
+
+    fn fill_path(&mut self, even_odd: bool) {
+        let b = self.state.ctm.bounds(self.path_box);
+        let Some(bounds) = self.seen(b) else {
+            return;
+        };
+        let Some(look) = self.look(false) else {
+            return;
+        };
+        let shape = match self.as_rect() {
+            Some(r) => Shape::Rect(r),
+            None => Shape::Fill {
+                geom: self.geom(),
+                even_odd,
+                edges: OnceLock::new(),
+            },
+        };
+        self.item(bounds, look, shape);
+    }
+
+    // How far a stroke reaches from its path, in pixels.
+    fn reach(&self) -> f64 {
+        let s = &self.state.line;
+        let (big, _) = self.state.ctm.scales();
+        let corner = if s.join == Join::Miter { s.miter.max(1.5) } else { 1.5 };
+        (s.width / 2.0 * big * corner).max(1.0) + 1.0
+    }
+
+    fn stroke_path(&mut self) {
+        let b = self.state.ctm.bounds(self.path_box);
+        let r = self.reach();
+        let Some(bounds) = self.seen([b[0] - r, b[1] - r, b[2] + r, b[3] + r]) else {
+            return;
+        };
+        let Some(style) = self.pen() else {
+            return;
+        };
+        let Some(look) = self.look(true) else {
+            return;
+        };
+        let geom = self.geom();
+        self.item(
+            bounds,
+            look,
+            Shape::Stroke {
+                geom,
+                style,
+                edges: OnceLock::new(),
+            },
+        );
+    }
+
+    fn pen(&mut self) -> Option<u32> {
+        let style = &self.state.line;
+        let ink = style.dash_ink(&self.state.ctm);
+        if ink == Some(0.0) {
+            return None;
+        }
+        let ink = ink.unwrap_or(1.0) as f32;
+        if self
+            .batch
+            .pens
+            .last()
+            .is_none_or(|p| p.ink != ink || p.style != **style)
+        {
+            self.batch.pens.push(Arc::new(Pen {
+                style: (**style).clone(),
+                ink,
+            }));
+        }
+        Some(self.batch.pens.len() as u32 - 1)
+    }
+
+    // ------------------------------------------------------------ clips
+
+    fn clip_path(&mut self, even_odd: bool) {
+        self.state.touch();
+        if let Some(r) = self.as_rect() {
+            self.state.clip.rect = intersect(self.state.clip.rect, r);
+            return;
+        }
+        let m = self.state.ctm;
+        let b = m.bounds(self.path_box);
+        self.add_clip(
+            ClipShape::Path {
+                path: self.path.clone(),
+                matrix: m,
+                even_odd,
+            },
+            b,
+        );
+    }
+
+    /// Clips to a box in user space.
+    fn clip_box(&mut self, b: [f64; 4]) {
+        self.state.touch();
+        let m = self.state.ctm;
+        if m.is_rectilinear() {
+            self.state.clip.rect = intersect(self.state.clip.rect, m.bounds(b));
+            return;
+        }
+        let mut path = Path::default();
+        path.rect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+        let r = m.bounds(b);
+        // A turned box that holds all there is changes nothing.
+        if let Some(inv) = m.invert() {
+            let c = self.state.clip.rect;
+            let all = [[c[0], c[1]], [c[2], c[1]], [c[2], c[3]], [c[0], c[3]]]
+                .iter()
+                .all(|p| {
+                    let q = inv.apply(*p);
+                    q[0] >= b[0] && q[0] <= b[2] && q[1] >= b[1] && q[1] <= b[3]
+                });
+            if all {
+                return;
+            }
+        }
+        self.add_clip(
+            ClipShape::Path {
+                path,
+                matrix: m,
+                even_odd: false,
+            },
+            r,
+        );
+    }
+
+    fn add_clip(&mut self, shape: ClipShape, bounds: [f64; 4]) {
+        let out = [
+            bounds[0].floor(),
+            bounds[1].floor(),
+            bounds[2].ceil(),
+            bounds[3].ceil(),
+        ];
+        self.state.clip.rect = intersect(self.state.clip.rect, out);
+        self.state.clip.chain = Some(Arc::new(ClipNode {
+            id: fresh_id(),
+            parent: self.state.clip.chain.take(),
+            shape,
+            edges: OnceLock::new(),
+        }));
+    }
+
+    // ----------------------------------------------------------- groups
+
+    /// Begins a group painted as the current state says; inside, the state
+    /// starts neutral. Returns where its item is.
+    fn push_group(&mut self, isolated: bool, knockout: bool, alpha: f32, blend: Blend) -> (u64, usize) {
+        let bounds = self.seen(self.state.clip.rect).unwrap_or([0; 4]);
+        let keep = self.state.blend;
+        self.state.blend = blend;
+        let look = self.add_look(Paint::Solid(BLACK), alpha);
+        self.state.blend = keep;
+        self.batch.items.push(Item {
+            bounds,
+            look,
+            shape: Shape::Push(Box::new(Group {
+                isolated,
+                knockout,
+                sees_backdrop: true,
+            })),
+        });
+        self.state.fill_alpha = if knockout { self.state.fill_alpha } else { 1.0 };
+        self.state.stroke_alpha = if knockout { self.state.stroke_alpha } else { 1.0 };
+        self.state.blend = Blend::Normal;
+        self.state.mask = None;
+        self.state.touch();
+        (self.batch_id, self.batch.items.len() - 1)
+    }
+
+    fn pop_group(&mut self, _plain: bool) {
+        self.batch.items.push(Item {
+            bounds: [0; 4],
+            look: 0,
+            shape: Shape::Pop,
+        });
+    }
+
+    // ---------------------------------------------------------- objects
+
+    fn shading_fill(&mut self, o: &Obj, res: &Res) {
+        let Some(s) = Shading::load(&self.doc, o, res.as_deref()) else {
+            return;
+        };
+        let m = self.state.ctm;
+        let b = s.bbox.map_or(self.state.clip.rect, |b| m.bounds(b));
+        let Some(bounds) = self.seen(b) else {
+            return;
+        };
+        let paint = Paint::Shader(Arc::new(s.placed(m, bounds, false)));
+        let look = self.add_look(paint, self.state.fill_alpha);
+        self.item(bounds, look, Shape::All);
+    }
+
+    fn xobject(&mut self, s: &Arc<Stream>, res: &Res) {
+        if let Some(oc) = s.dict.raw(b"OC")
+            && !self.layers.shown(&self.doc, oc)
+        {
+            return;
+        }
+        match self.doc.get(&s.dict, b"Subtype").name() {
+            Some(b"Image") => {
+                let key = Arc::as_ptr(s) as usize;
+                let img = match self.shared.images.get(&key) {
+                    Some(i) => {
+                        if let Some(i) = i {
+                            i.shared.store(true, Ordering::Relaxed);
+                        }
+                        i.clone()
+                    }
+                    None => {
+                        let i = Image::load(&self.doc, s, res.as_deref(), false);
+                        self.shared.images.insert(key, i.clone());
+                        i
+                    }
+                };
+                if let Some(i) = img {
+                    self.image(i);
+                }
+            }
+            Some(b"Form") => self.form(s, res),
+            // Damaged: tell a form by its box.
+            None if s.dict.raw(b"BBox").is_some() => self.form(s, res),
+            _ => {}
+        }
+    }
+
+    /// Paints a form: its matrix, its clip, its group and its content.
+    pub(crate) fn form(&mut self, s: &Arc<Stream>, res: &Res) {
+        if self.depth >= NESTING_DEPTH_MAX {
+            return;
+        }
+        let doc = self.doc.clone();
+        let d = &s.dict;
+        let keep = self.state.clone();
+        let base = self.base;
+        let old_path = std::mem::take(&mut self.path);
+        let old_box = std::mem::replace(&mut self.path_box, EMPTY);
+        let (tm, tlm) = (self.tm, self.tlm);
+        let marks = std::mem::take(&mut self.marks);
+        let hidden = self.hidden;
+        if let Some(m) = doc
+            .nums(&doc.get(d, b"Matrix"), 6)
+            .and_then(|v| Matrix::from_slice(&v))
+        {
+            self.state.ctm = m.then(&self.state.ctm);
+        }
+        let mut empty = false;
+        if let Some(b) = doc.nums(&doc.get(d, b"BBox"), 4).filter(|b| b.len() == 4) {
+            let b = [b[0].min(b[2]), b[1].min(b[3]), b[0].max(b[2]), b[1].max(b[3])];
+            self.clip_box(b);
+            empty = is_empty(self.state.clip.rect);
+        }
+        if !empty && self.seen(self.state.clip.rect).is_some() {
+            self.base = self.state.ctm;
+            let group = doc.get(d, b"Group");
+            let group = group
+                .dict()
+                .filter(|g| doc.get(g, b"S").name() == Some(b"Transparency"));
+            let flag = |k: &[u8]| {
+                group.is_some_and(|g| matches!(doc.get(g, k), Obj::Bool(true)))
+            };
+            let (isolated, knockout) = (flag(b"I"), flag(b"K"));
+            let st = &self.state;
+            let plain = st.fill_alpha >= 1.0 && st.blend == Blend::Normal && st.mask.is_none();
+            let was = std::mem::replace(&mut self.blended, false);
+            let outer = self.state.blend != Blend::Normal;
+            let pushed = group.is_some().then(|| {
+                let (a, b) = (self.state.fill_alpha, self.state.blend);
+                // Alphas start afresh inside, for knockout groups too.
+                self.state.fill_alpha = 1.0;
+                self.state.stroke_alpha = 1.0;
+                self.push_group(isolated, knockout, a, b)
+            });
+            let data = self.content(s);
+            let own = doc.get(d, b"Resources").dict().cloned();
+            self.depth += 1;
+            let uncolored = self.uncolored;
+            self.run(&data, if own.is_some() { &own } else { res });
+            self.uncolored = uncolored;
+            self.depth -= 1;
+            if let Some((batch, at)) = pushed {
+                let inside = self.blended;
+                if batch == self.batch_id && plain && !inside && !knockout {
+                    // The group makes no difference: paint its items as if
+                    // it were not there.
+                    self.batch.items[at].shape = Shape::Copies(Box::new(crate::list::Copies {
+                        list: Arc::default(),
+                        at: Vec::new(),
+                        bounds: [0.0; 4],
+                    }));
+                    self.batch.items[at].bounds = [0; 4];
+                } else {
+                    if batch == self.batch_id
+                        && let Shape::Push(g) = &mut self.batch.items[at].shape
+                    {
+                        g.sees_backdrop = inside;
+                    }
+                    self.pop_group(false);
+                }
+                // Outside, only the group's own blending is seen, unless
+                // what is inside reaches through it.
+                self.blended = was || outer || (inside && !isolated);
+            } else {
+                self.blended |= was;
+            }
+        }
+        self.state = keep;
+        self.base = base;
+        self.path = old_path;
+        self.path_box = old_box;
+        self.tm = tm;
+        self.tlm = tlm;
+        self.marks = marks;
+        self.hidden = hidden;
+    }
+
+    fn image(&mut self, img: Arc<Image>) {
+        let m = self.state.ctm;
+        let snapped = image::Placed::snapped(&m);
+        let b = snapped.unwrap_or_else(|| m.bounds([0.0, 0.0, 1.0, 1.0]));
+        let Some(bounds) = self.seen(b) else {
+            return;
+        };
+        let paint = if img.is_stencil() {
+            let Some(p) = self.paint(false) else {
+                return;
+            };
+            Some(p)
+        } else {
+            None
+        };
+        let placed: Arc<dyn Shade> = Arc::new(image::Placed::new(img, m, bounds, paint));
+        let look = self.add_look(Paint::Shader(placed), self.state.fill_alpha);
+        let shape = if let Some(r) = snapped {
+            Shape::Rect(r)
+        } else {
+            let mut path = Path::default();
+            path.rect(0.0, 0.0, 1.0, 1.0);
+            let old = std::mem::replace(&mut self.path, path);
+            let geom = self.geom();
+            self.path = old;
+            Shape::Fill {
+                geom,
+                even_odd: false,
+                edges: OnceLock::new(),
+            }
+        };
+        self.item(bounds, look, shape);
+    }
+
+    fn inline_image(&mut self, lex: &mut Lexer<'_>, res: &Res) {
+        let mut entries = Vec::new();
+        loop {
+            lex.skip_space();
+            if lex.buf[lex.pos..].starts_with(b"ID") {
+                lex.pos += 2;
+                break;
+            }
+            let Some(Obj::Name(k)) = lex.object(false) else {
+                return;
+            };
+            let Some(v) = lex.object(false) else {
+                // A keyword such as true was read as nothing.
+                return;
+            };
+            entries.push((k, v));
+        }
+        // One white space byte ends the keyword.
+        if lex.buf.get(lex.pos).is_some_and(|b| crate::lex::is_space(*b)) {
+            if lex.buf[lex.pos..].starts_with(b"\r\n") {
+                lex.pos += 1;
+            }
+            lex.pos += 1;
+        }
+        let dict = Dict::new(entries);
+        let doc = self.doc.clone();
+        let rest = &lex.buf[lex.pos.min(lex.buf.len())..];
+        let (len, skip) = inline_length(&doc, &dict, rest, res.as_deref());
+        let stream = Arc::new(Stream {
+            dict: Arc::new(dict),
+            data: Data::Own(Arc::from(&rest[..len])),
+            id: (0, 0),
+        });
+        lex.pos += skip;
+        if let Some(i) = Image::load(&doc, &stream, res.as_deref(), true) {
+            self.image(i);
+        }
+    }
+
+    // ------------------------------------------------------------- text
+
+    fn next_line(&mut self, x: f64, y: f64) {
+        self.tlm = Matrix::translate(x, y).then(&self.tlm);
+        self.tm = self.tlm;
+    }
+
+    fn end_text(&mut self) {
+        if !self.text_clip.is_empty() {
+            let glyphs = std::mem::take(&mut self.text_clip);
+            let mut b = EMPTY;
+            for (p, m) in &glyphs {
+                let r = m.bounds(p.bounds());
+                grow(&mut b, [r[0], r[1]]);
+                grow(&mut b, [r[2], r[3]]);
+            }
+            self.state.touch();
+            self.add_clip(ClipShape::Glyphs(glyphs), b);
+        }
+    }
+
+    fn show(&mut self, text: &[u8], res: &Res) {
+        let Some(font) = self.state.font.clone() else {
+            return;
+        };
+
+        let mut chars = std::mem::take(&mut self.chars);
+        font.decode(text, &mut chars);
+        let s = &self.state;
+        let (size, stretch, rise) = (s.size, s.stretch, s.rise);
+        let (cs, ws, mode) = (s.char_space, s.word_space, s.mode);
+        let glyph_matrix = Matrix([size * stretch, 0.0, 0.0, size, 0.0, rise]);
+        let first = self.batch.glyphs.len();
+        let mut bounds = EMPTY;
+        let fills = matches!(mode, 0 | 2 | 4 | 6);
+        let strokes = matches!(mode, 1 | 2 | 5 | 6);
+        for c in &chars {
+            let mut at = glyph_matrix.then(&self.tm).then(&self.state.ctm);
+            if font.vertical {
+                at = Matrix::translate(-c.origin[0], -c.origin[1]).then(&at);
+            }
+            if let Some(t3) = &font.type3 {
+                if self.hidden == 0 && mode != 3 {
+                    self.type3(t3, c, &at, res);
+                }
+            } else if (self.hidden == 0 && mode != 3)
+                && let Some(o) = font.outline(c.glyph)
+                && at.is_finite()
+            {
+                if fills {
+                    let r = at.bounds(o.bounds());
+                    grow(&mut bounds, [r[0], r[1]]);
+                    grow(&mut bounds, [r[2], r[3]]);
+                    self.batch.glyphs.push(Glyph {
+                        outline: o.clone(),
+                        x: at.0[4],
+                        y: at.0[5],
+                    });
+                }
+                if strokes {
+                    if fills {
+                        // Each glyph is filled before it is stroked.
+                        self.glyph_run(first, bounds, &at);
+                    }
+                    self.stroke_glyph(&o, &glyph_matrix, c, font.vertical);
+                }
+                if mode >= 4 {
+                    self.text_clip.push((o, at));
+                }
+            }
+            let mut extra = cs;
+            if c.len == 1 && c.code == 32 {
+                extra += ws;
+            }
+            let step = if font.vertical {
+                Matrix::translate(0.0, c.vertical * size + extra)
+            } else {
+                Matrix::translate((c.width * size + extra) * stretch, 0.0)
+            };
+            self.tm = step.then(&self.tm);
+        }
+        if fills && !strokes {
+            let m = glyph_matrix.then(&self.tm).then(&self.state.ctm);
+            self.glyph_run(first, bounds, &m);
+        }
+        self.chars = chars;
+    }
+
+    // Paints the glyphs added since `first`, unless they already were.
+    fn glyph_run(&mut self, first: usize, bounds: [f64; 4], m: &Matrix) {
+        let last = self.batch.glyphs.len();
+        let done = self.batch.items.last().map_or(0, |i| match i.shape {
+            Shape::Glyphs { range, .. } => range[1] as usize,
+            _ => 0,
+        });
+        let first = first.max(done);
+        if first == last {
+            return;
+        }
+        let Some(b) = self.seen(bounds) else {
+            self.batch.glyphs.truncate(first);
+            return;
+        };
+        let Some(look) = self.look(false) else {
+            return;
+        };
+        let matrix = self.matrix(Matrix([m.0[0], m.0[1], m.0[2], m.0[3], 0.0, 0.0]));
+        self.item(
+            b,
+            look,
+            Shape::Glyphs {
+                range: [first as u32, last as u32],
+                matrix,
+            },
+        );
+    }
+
+    fn stroke_glyph(&mut self, o: &Path, glyph: &Matrix, c: &Char, vertical: bool) {
+        // Into user space, where the pen is.
+        let mut m = glyph.then(&self.tm);
+        if vertical {
+            m = Matrix::translate(-c.origin[0], -c.origin[1]).then(&m);
+        }
+        let mut p = o.clone();
+        p.transform(&m);
+        let b = p.bounds();
+        let old = std::mem::replace(&mut self.path, p);
+        let old_box = std::mem::replace(&mut self.path_box, b);
+        self.stroke_path();
+        self.path = old;
+        self.path_box = old_box;
+    }
+
+    fn type3(&mut self, t3: &crate::font::Type3, c: &Char, at: &Matrix, res: &Res) {
+        let Some(Some(proc)) = t3.procs.get(c.glyph as usize) else {
+            return;
+        };
+        if self.depth >= NESTING_DEPTH_MAX {
+            return;
+        }
+        let keep = self.state.clone();
+        let (tm, tlm) = (self.tm, self.tlm);
+        let old_path = std::mem::take(&mut self.path);
+        let old_box = std::mem::replace(&mut self.path_box, EMPTY);
+        let marks = std::mem::take(&mut self.marks);
+        let hidden = self.hidden;
+        self.state.ctm = t3.matrix.then(at);
+        self.state.line = Arc::new(StrokeStyle::default());
+        self.state.touch();
+        if self.state.ctm.is_finite() {
+            let data = self.content(proc);
+            let uncolored = self.uncolored;
+            self.state.stroke = self.state.fill.clone();
+            self.state.stroke_alpha = self.state.fill_alpha;
+            self.depth += 1;
+            let own = t3.resources.dict().cloned();
+            self.run(&data, if own.is_some() { &own } else { res });
+            self.depth -= 1;
+            self.uncolored = uncolored;
+        }
+        self.state = keep;
+        self.tm = tm;
+        self.tlm = tlm;
+        self.path = old_path;
+        self.path_box = old_box;
+        self.marks = marks;
+        self.hidden = hidden;
+    }
+
+    // ------------------------------------------------------ annotations
+
+    /// Paints the appearance of an annotation.
+    pub(crate) fn annotation(&mut self, a: &Arc<Dict>) {
+        let doc = self.doc.clone();
+        let flags = doc.int(a, b"F").unwrap_or(0);
+        // Hidden, or not meant for the screen.
+        if flags & (2 | 32) != 0 || doc.get(a, b"Subtype").name() == Some(b"Popup") {
+            return;
+        }
+        if let Some(oc) = a.raw(b"OC")
+            && !self.layers.shown(&doc, oc)
+        {
+            return;
+        }
+        let ap = doc.get(a, b"AP");
+        let Some(ap) = ap.dict() else {
+            return;
+        };
+        let form = match doc.get(ap, b"N") {
+            Obj::Stream(s) => s,
+            Obj::Dict(d) => {
+                let state = doc.get(a, b"AS");
+                match state.name().map(|n| doc.get(&d, n)) {
+                    Some(Obj::Stream(s)) => s,
+                    _ => return,
+                }
+            }
+            _ => return,
+        };
+        let Some(r) = doc.nums(&doc.get(a, b"Rect"), 4).filter(|v| v.len() == 4) else {
+            return;
+        };
+        let r = [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])];
+        let bbox = doc
+            .nums(&doc.get(&form.dict, b"BBox"), 4)
+            .filter(|v| v.len() == 4)
+            .map_or([0.0, 0.0, 1.0, 1.0], |v| [v[0], v[1], v[2], v[3]]);
+        let m = doc
+            .nums(&doc.get(&form.dict, b"Matrix"), 6)
+            .and_then(|v| Matrix::from_slice(&v))
+            .unwrap_or(Matrix::IDENTITY);
+        let t = m.bounds(bbox);
+        let k = |lo: usize| {
+            let (from, to) = (t[lo + 2] - t[lo], r[lo + 2] - r[lo]);
+            if from > 0.0 { to / from } else { 1.0 }
+        };
+        let (sx, sy) = (k(0), k(1));
+        let fit = Matrix([sx, 0.0, 0.0, sy, r[0] - t[0] * sx, r[1] - t[1] * sy]);
+        let keep = self.state.clone();
+        self.state.ctm = fit.then(&self.state.ctm);
+        self.state.touch();
+        self.form(&form, &None);
+        self.state = keep;
+    }
+}
+
+/// How long the data of an inline image is, and where the content goes on.
+fn inline_length(doc: &Document, d: &Dict, rest: &[u8], res: Option<&Dict>) -> (usize, usize) {
+    let after = |from: usize| {
+        // Past the closing keyword, if it is near.
+        let mut p = from;
+        while rest.get(p).is_some_and(|b| crate::lex::is_space(*b)) {
+            p += 1;
+        }
+        if rest[p.min(rest.len())..].starts_with(b"EI") {
+            Some(p + 2)
+        } else {
+            None
+        }
+    };
+    let filter = doc.get2(d, b"Filter", b"F");
+    let first = match &filter {
+        Obj::Arr(a) => a.first().cloned().unwrap_or_default(),
+        v => v.clone(),
+    };
+    if first.name().is_none() {
+        // Without filters the size follows from the dictionary.
+        let int = |a: &[u8], b: &[u8]| doc.get2(d, a, b).int().unwrap_or(0).max(0) as usize;
+        let stencil = matches!(doc.get2(d, b"ImageMask", b"IM"), Obj::Bool(true));
+        let comps = if stencil {
+            1
+        } else {
+            Space::load_short(doc, &doc.get2(d, b"ColorSpace", b"CS"), res, 0)
+                .map_or(1, |s| s.comps())
+        };
+        let bpc = if stencil { 1 } else { int(b"BitsPerComponent", b"BPC").max(1) };
+        let row = int(b"Width", b"W")
+            .saturating_mul(comps)
+            .saturating_mul(bpc)
+            .div_ceil(8);
+        let n = row.saturating_mul(int(b"Height", b"H"));
+        if n <= rest.len()
+            && let Some(end) = after(n)
+        {
+            return (n, end);
+        }
+    }
+    let closer: Option<&[u8]> = match first.name() {
+        Some(b"ASCII85Decode" | b"A85") => Some(b"~>"),
+        Some(b"ASCIIHexDecode" | b"AHx") => Some(b">"),
+        _ => None,
+    };
+    if let Some(c) = closer
+        && let Some(at) = crate::doc::find(rest, c, 0)
+        && let Some(end) = after(at + c.len())
+    {
+        return (at + c.len(), end);
+    }
+    // Look for the keyword on its own, followed by something that reads as
+    // content rather than data.
+    let mut from = 0;
+    while let Some(p) = crate::doc::find(rest, b"EI", from) {
+        from = p + 1;
+        let before = p == 0 || crate::lex::is_space(rest[p - 1]);
+        let behind = rest.get(p + 2).is_none_or(|b| !is_regular(*b));
+        if !before || !behind {
+            continue;
+        }
+        let next = &rest[p + 2..rest.len().min(p + 2 + 24)];
+        if next.iter().all(|b| matches!(b, 9 | 10 | 12 | 13 | 32..=126 | 0)) {
+            return (p.saturating_sub(usize::from(p > 0)), p + 2);
+        }
+    }
+    (rest.len(), rest.len())
+}

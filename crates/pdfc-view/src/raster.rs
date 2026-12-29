@@ -258,7 +258,8 @@ impl Raster {
             }
         }
         let s = &mut self.slice;
-        if s.len() < 2 {
+        // One border alone is the left one of a shape cut on the right.
+        if s.is_empty() {
             return;
         }
         if s.len() <= 12 {

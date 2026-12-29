@@ -77,6 +77,8 @@ pub(crate) struct ShadeScratch {
     pub(crate) machine: crate::psfunc::Machine,
     /// How far what is painted has moved from where it was laid out.
     pub(crate) shift: [f64; 2],
+    /// For shaders that paint lists of their own.
+    pub(crate) painter: Option<Box<crate::paint::Painter>>,
 }
 
 /// Colors that change from pixel to pixel.

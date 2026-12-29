@@ -1,0 +1,395 @@
+//! Tiling patterns: copies of a cell, a texture of it, or its mean color.
+use crate::color::Rgb;
+use crate::doc::Document;
+use crate::list::{Box4, List, Paint, Px, Shade, ShadeScratch, hollow, meet, outward};
+use crate::obj::Stream;
+use crate::paint::Painter;
+use crate::path::Matrix;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+/// Cells no longer than this, in pixels, are painted as their mean color.
+const AVERAGE_CELL_MAX: f64 = 0.3;
+/// With more cells than this in view, a texture is made.
+const COPIES_MAX: f64 = 300.0;
+/// Texels per pixel, and samples of a pixel along each side.
+const SAMPLES: usize = 4;
+/// Texels along a side.
+const TEXTURE_SIDE_MAX: f64 = 2048.0;
+/// Rows of pixels of copies painted at once.
+const STRIP_ROWS: i32 = 32;
+/// Side of the texture a mean color is taken from.
+const AVERAGE_SIDE: i32 = 64;
+/// Cells painted for one strip.
+const STRIP_CELLS_MAX: i64 = 4_000_000;
+
+pub(crate) type Key = (usize, [u64; 6], [u32; 4], Box4);
+type AverageKey = (usize, [u32; 4]);
+
+/// Patterns already made ready.
+#[derive(Default)]
+pub(crate) struct Memo {
+    paints: HashMap<Key, Option<Paint>>,
+    averages: HashMap<AverageKey, Px>,
+}
+
+impl Memo {
+    pub(crate) fn get(&self, k: &Key) -> Option<Option<Paint>> {
+        self.paints.get(k).cloned()
+    }
+    pub(crate) fn put(&mut self, k: Key, p: Option<Paint>) {
+        self.paints.insert(k, p);
+    }
+    pub(crate) fn average(&self, k: &AverageKey) -> Option<Px> {
+        self.averages.get(k).copied()
+    }
+    pub(crate) fn put_average(&mut self, k: AverageKey, c: Px) {
+        self.averages.insert(k, c);
+    }
+}
+
+pub(crate) struct Tile {
+    pub(crate) stream: Arc<Stream>,
+    /// From the pattern's space to pixels.
+    pub(crate) matrix: Matrix,
+    pub(crate) bbox: [f64; 4],
+    step: [f64; 2],
+    pub(crate) uncolored: bool,
+}
+
+pub(crate) struct Plan {
+    pub(crate) average: bool,
+    pub(crate) texture: bool,
+    pub(crate) cell_view: Box4,
+}
+
+/// Where a texture is laid out.
+pub(crate) struct Sheet {
+    pub(crate) matrix: Matrix,
+    pub(crate) view: Box4,
+    size: [i32; 2],
+}
+
+const fn color_bits(c: Option<Rgb>) -> [u32; 4] {
+    match c {
+        Some(c) => [c[0].to_bits(), c[1].to_bits(), c[2].to_bits(), 1],
+        None => [0; 4],
+    }
+}
+
+impl Tile {
+    pub(crate) fn read(doc: &Document, s: &Arc<Stream>, matrix: Matrix) -> Option<Self> {
+        let d = &s.dict;
+        let b = doc.nums(&doc.get(d, b"BBox"), 4).filter(|b| b.len() == 4)?;
+        let bbox = [b[0].min(b[2]), b[1].min(b[3]), b[0].max(b[2]), b[1].max(b[3])];
+        let step = |k: &[u8], size: f64| {
+            let v = doc.num(d, k).unwrap_or(size).abs();
+            if v > 0.0 && v.is_finite() { v } else { size }
+        };
+        let step = [
+            step(b"XStep", bbox[2] - bbox[0]),
+            step(b"YStep", bbox[3] - bbox[1]),
+        ];
+        if !(step[0] > 0.0 && step[1] > 0.0) || !(bbox[2] > bbox[0] && bbox[3] > bbox[1]) {
+            return None;
+        }
+        matrix.invert()?;
+        Some(Self {
+            stream: s.clone(),
+            matrix,
+            bbox,
+            step,
+            uncolored: doc.int(d, b"PaintType") == Some(2),
+        })
+    }
+
+    pub(crate) fn key(&self, color: Option<Rgb>, view: Box4) -> Key {
+        (
+            Arc::as_ptr(&self.stream) as usize,
+            self.matrix.0.map(f64::to_bits),
+            color_bits(color),
+            view,
+        )
+    }
+    pub(crate) fn average_key(&self, color: Option<Rgb>) -> AverageKey {
+        (Arc::as_ptr(&self.stream) as usize, color_bits(color))
+    }
+
+    // Lengths of the sides of a cell in pixels.
+    fn sides(&self) -> [f64; 2] {
+        let m = &self.matrix.0;
+        [
+            m[0].hypot(m[1]) * self.step[0],
+            m[2].hypot(m[3]) * self.step[1],
+        ]
+    }
+
+    pub(crate) fn plan(&self, view: Box4) -> Plan {
+        let [a, b] = self.sides();
+        let area = self.matrix.det().abs() * self.step[0] * self.step[1];
+        let seen = f64::from(view[2] - view[0]) * f64::from(view[3] - view[1]);
+        let limit = [-(1 << 24), -(1 << 24), 1 << 24, 1 << 24];
+        let mut cell_view = outward(self.matrix.bounds(self.bbox), limit);
+        // Of a cell larger than the page, only what shows somewhere counts.
+        let whole = [
+            view[2] - view[0] + cell_view[2] - cell_view[0],
+            view[3] - view[1] + cell_view[3] - cell_view[1],
+        ];
+        if whole[0] > 1 << 14 || whole[1] > 1 << 14 {
+            let mut u = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+            for [i, j] in self.cells(view.map(f64::from), 4096) {
+                let o = self.offset(i, j);
+                let r = outward(
+                    [
+                        f64::from(view[0]) - o[0],
+                        f64::from(view[1]) - o[1],
+                        f64::from(view[2]) - o[0],
+                        f64::from(view[3]) - o[1],
+                    ],
+                    limit,
+                );
+                u = [u[0].min(r[0]), u[1].min(r[1]), u[2].max(r[2]), u[3].max(r[3])];
+            }
+            cell_view = meet(cell_view, u);
+        }
+        Plan {
+            average: a.max(b) <= AVERAGE_CELL_MAX,
+            texture: seen > COPIES_MAX * area,
+            cell_view,
+        }
+    }
+
+    // How far the cell (i, j) is from the first, in pixels.
+    fn offset(&self, i: i64, j: i64) -> [f64; 2] {
+        let m = &self.matrix.0;
+        let (x, y) = (i as f64 * self.step[0], j as f64 * self.step[1]);
+        [x * m[0] + y * m[2], x * m[1] + y * m[3]]
+    }
+
+    // The cells that reach into a box of pixels, in painting order.
+    fn cells(&self, b: [f64; 4], max: i64) -> Vec<[i64; 2]> {
+        let Some(inv) = self.matrix.invert() else {
+            return Vec::new();
+        };
+        let r = inv.bounds(b);
+        let range = |k: usize| {
+            let lo = ((r[k] - self.bbox[k + 2]) / self.step[k]).floor();
+            let hi = ((r[k + 2] - self.bbox[k]) / self.step[k]).ceil();
+            (lo.max(-1e15) as i64, hi.min(1e15) as i64)
+        };
+        let ((x0, x1), (y0, y1)) = (range(0), range(1));
+        let mut out = Vec::new();
+        for j in y0..=y1 {
+            for i in x0..=x1 {
+                let o = self.offset(i, j);
+                let c = self.matrix.bounds(self.bbox);
+                if c[0] + o[0] < b[2] && c[2] + o[0] > b[0] && c[1] + o[1] < b[3] && c[3] + o[1] > b[1] {
+                    out.push([i, j]);
+                    if out.len() as i64 >= max {
+                        return out;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn sheet(&self, size: [i32; 2]) -> Sheet {
+        let matrix = Matrix::scale(
+            f64::from(size[0]) / self.step[0],
+            f64::from(size[1]) / self.step[1],
+        );
+        let limit = [-(1 << 20), -(1 << 20), 1 << 20, 1 << 20];
+        Sheet {
+            matrix,
+            view: outward(matrix.bounds(self.bbox), limit),
+            size,
+        }
+    }
+
+    pub(crate) fn square(&self) -> Sheet {
+        self.sheet([AVERAGE_SIDE; 2])
+    }
+
+    pub(crate) fn texture(&self, _view: Box4) -> Sheet {
+        let size = self
+            .sides()
+            .map(|s| (s * SAMPLES as f64).ceil().clamp(1.0, TEXTURE_SIDE_MAX) as i32);
+        self.sheet(size)
+    }
+
+    /// The cell painted wherever it shows.
+    pub(crate) fn copies(&self, list: Arc<List>, view: Box4) -> Copied {
+        let n = ((view[3] - view[1]).max(0) + STRIP_ROWS - 1) / STRIP_ROWS;
+        Copied {
+            tile: Self {
+                stream: self.stream.clone(),
+                ..*self
+            },
+            list,
+            view,
+            strips: (0..n).map(|_| OnceLock::new()).collect(),
+        }
+    }
+}
+
+impl Sheet {
+    fn paint(&self, list: &List, painter: &mut Painter) -> Vec<Px> {
+        let v = self.view;
+        let [w, h] = self.size;
+        let mut at = Vec::new();
+        // Neighbours that reach into this cell.
+        for j in (0 - v[3]).div_euclid(h)..=(h - v[1]).div_euclid(h) {
+            for i in (0 - v[2]).div_euclid(w)..=(w - v[0]).div_euclid(w) {
+                let (x, y) = (i * w, j * h);
+                if v[0] + x < w && v[2] + x > 0 && v[1] + y < h && v[3] + y > 0 && at.len() < 4096 {
+                    at.push([f64::from(x), f64::from(y)]);
+                }
+            }
+        }
+        painter.canvas([0, 0, w, h], list, &at)
+    }
+
+    pub(crate) fn average(&self, list: &List, _tile: &Tile) -> Px {
+        let px = self.paint(list, &mut Painter::default());
+        let mut sum = [0.0f64; 4];
+        for p in &px {
+            for (s, v) in sum.iter_mut().zip(p) {
+                *s += f64::from(*v);
+            }
+        }
+        sum.map(|v| (v / px.len().max(1) as f64) as f32)
+    }
+
+    pub(crate) fn placed(self, list: Arc<List>, tile: &Tile) -> Textured {
+        // From pixels to texels.
+        let to = tile
+            .matrix
+            .invert()
+            .unwrap_or(Matrix::IDENTITY)
+            .then(&self.matrix);
+        Textured {
+            sheet: self,
+            list,
+            to,
+            texels: OnceLock::new(),
+        }
+    }
+}
+
+/// One color everywhere.
+pub(crate) struct Flat(pub(crate) Px);
+
+impl Shade for Flat {
+    fn row(&self, _: i32, _: i32, _: &[f32], out: &mut [Px], _: &mut ShadeScratch) {
+        out.fill(self.0);
+    }
+}
+
+pub(crate) struct Textured {
+    sheet: Sheet,
+    list: Arc<List>,
+    to: Matrix,
+    texels: OnceLock<Vec<Px>>,
+}
+
+impl Shade for Textured {
+    fn prepare(&self) {
+        self.texels
+            .get_or_init(|| self.sheet.paint(&self.list, &mut Painter::default()));
+    }
+
+    fn row(&self, x: i32, y: i32, cov: &[f32], out: &mut [Px], scratch: &mut ShadeScratch) {
+        let texels = self
+            .texels
+            .get_or_init(|| self.sheet.paint(&self.list, &mut Painter::default()));
+        let [w, h] = self.sheet.size;
+        let (fw, fh) = (f64::from(w), f64::from(h));
+        let (sx, sy) = (scratch.shift[0], scratch.shift[1]);
+        let s = SAMPLES as f64;
+        // Steps between samples, in texels.
+        let dx = [self.to.0[0] / s, self.to.0[1] / s];
+        let dy = [self.to.0[2] / s, self.to.0[3] / s];
+        let wrap = |v: f64, n: f64| {
+            let r = v - (v / n).floor() * n;
+            if r >= n { 0.0 } else { r }
+        };
+        for (i, (o, c)) in out.iter_mut().zip(cov).enumerate() {
+            if *c <= 0.0 {
+                continue;
+            }
+            let p = self.to.apply([
+                f64::from(x) + i as f64 - sx + 0.5 / s,
+                f64::from(y) - sy + 0.5 / s,
+            ]);
+            // Close to zero, so that adding steps stays exact.
+            let p = [wrap(p[0], fw), wrap(p[1], fh)];
+            let mut sum = [0.0f32; 4];
+            for j in 0..SAMPLES {
+                for i in 0..SAMPLES {
+                    let (a, b) = (i as f64, j as f64);
+                    let u = wrap(p[0] + a * dx[0] + b * dy[0], fw) as usize;
+                    let v = wrap(p[1] + a * dx[1] + b * dy[1], fh) as usize;
+                    let t = &texels[v.min(h as usize - 1) * w as usize + u.min(w as usize - 1)];
+                    for (s, t) in sum.iter_mut().zip(t) {
+                        *s += t;
+                    }
+                }
+            }
+            const K: f32 = 1.0 / (SAMPLES * SAMPLES) as f32;
+            *o = sum.map(|v| v * K);
+        }
+    }
+}
+
+pub(crate) struct Copied {
+    tile: Tile,
+    list: Arc<List>,
+    view: Box4,
+    strips: Vec<OnceLock<Vec<Px>>>,
+}
+
+impl Copied {
+    fn strip(&self, k: usize, painter: &mut Painter) -> Vec<Px> {
+        let y0 = self.view[1] + k as i32 * STRIP_ROWS;
+        let b = [
+            self.view[0],
+            y0,
+            self.view[2],
+            (y0 + STRIP_ROWS).min(self.view[3]),
+        ];
+        let at: Vec<[f64; 2]> = self
+            .tile
+            .cells(b.map(f64::from), STRIP_CELLS_MAX)
+            .into_iter()
+            .map(|[i, j]| self.tile.offset(i, j))
+            .collect();
+        painter.canvas(b, &self.list, &at)
+    }
+}
+
+impl Shade for Copied {
+    fn row(&self, x: i32, y: i32, _: &[f32], out: &mut [Px], scratch: &mut ShadeScratch) {
+        let v = self.view;
+        let x = x - scratch.shift[0].round() as i32;
+        let y = y - scratch.shift[1].round() as i32;
+        if hollow(v) || y < v[1] || y >= v[3] {
+            return;
+        }
+        let k = ((y - v[1]) / STRIP_ROWS) as usize;
+        let strip = self.strips[k].get_or_init(|| {
+            let mut p = scratch.painter.take().unwrap_or_default();
+            let s = self.strip(k, &mut p);
+            scratch.painter = Some(p);
+            s
+        });
+        let w = (v[2] - v[0]) as usize;
+        let row = &strip[((y - v[1]) % STRIP_ROWS) as usize * w..][..w];
+        for (i, o) in out.iter_mut().enumerate() {
+            let at = x + i as i32 - v[0];
+            if at >= 0 && at < w as i32 {
+                *o = row[at as usize];
+            }
+        }
+    }
+}
