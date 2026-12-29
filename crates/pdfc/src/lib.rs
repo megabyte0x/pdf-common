@@ -12,6 +12,7 @@
 //! | `read` | `core`, `content`, `text`, `render`, `raster` | Extract text and outlines, and turn pages into images |
 //! | `create` | `build` | Build new PDFs with text, drawings, images and fonts, tagged for PDF/UA if wanted |
 //! | `accessibility` | `core`, `ua` | Check PDFs against PDF/UA, the standard for accessible PDF, and read their tags |
+//! | `signatures` | `core`, `sign` | Verify the digital signatures and timestamps of a PDF |
 //! | `compress` | `compress` | Shrink PDFs and convert them to PDF/A |
 //! | `images` | `jpeg`, `png`, `webp`, `jpx`, `jbig2`, `ccitt`, `color` | JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles |
 //! | `fonts` | `font`, `shape`, `encoding` | Fonts, text shaping and character encodings |
@@ -32,7 +33,12 @@ pub use pdfc_color as color;
 pub use pdfc_compress as compress;
 #[cfg(feature = "read")]
 pub use pdfc_content as content;
-#[cfg(any(feature = "pdf", feature = "read", feature = "accessibility"))]
+#[cfg(any(
+    feature = "pdf",
+    feature = "read",
+    feature = "accessibility",
+    feature = "signatures"
+))]
 pub use pdfc_core as core;
 #[cfg(feature = "pdf")]
 pub use pdfc_crypto as crypto;
@@ -68,6 +74,8 @@ pub use pdfc_render as render;
 pub use pdfc_sanitize as sanitize;
 #[cfg(feature = "fonts")]
 pub use pdfc_shape as shape;
+#[cfg(feature = "signatures")]
+pub use pdfc_sign as sign;
 #[cfg(feature = "read")]
 pub use pdfc_text as text;
 #[cfg(feature = "accessibility")]

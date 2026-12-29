@@ -169,7 +169,74 @@ One check takes between 0.04 ms (RSA) and 0.5 ms (Ed448). The curves run
 on one big-number arithmetic for every field, where OpenSSL and
 `ed25519-dalek` have arithmetic written for one prime; that is the
 distance on P-256, Ed448 and Ed25519. SHA-1 has no SHA-extension path yet.
-Reading certificates and signature containers out of a PDF comes next.
+
+### Verifying signatures
+
+`pdfc-sign` finds the signatures and document timestamps of a PDF and
+verifies each one. It reads the certificates (X.509), the signature
+containers (CMS, as `adbe.pkcs7.detached` and `ETSI.CAdES.detached` use
+it) and the timestamps (RFC 3161) with a reader of its own, and checks the
+mathematics with `pdfc-crypto`.
+
+```rust
+use pdfc_sign::pdf::{VerifyOptions, signatures};
+use pdfc_sign::x509::Certificate;
+
+let file = std::fs::read("signed.pdf")?;
+let root = std::fs::read("root.der")?;
+let anchors = [Certificate::parse(&root)?];
+let options = VerifyOptions { anchors: &anchors, extra_certificates: &[], now: Some(1_798_545_600) };
+let document = pdfc_core::Document::load(&file)?;
+for signature in signatures(&document) {
+    let report = signature.verify(&file, &options);
+    println!("{:?}: {:?} {:?}", signature.field_name, report.integrity, report.trust);
+}
+```
+
+A report keeps apart the three things a signature can show, because a
+single "valid" hides which one failed:
+
+| Question | Field | What it means |
+|---|---|---|
+| Are the signed bytes unchanged, and does the signature hold? | `integrity` | Says nothing about who signed |
+| How much of the file was signed? | `coverage` | `whole_file` is false when bytes were added after signing |
+| Does the signer lead to a certificate you trust? | `trust` | You pass the trusted certificates; the crate ships none |
+
+Also reported: the signer's certificate, the hash and the signature
+scheme, whether they are weak (MD5, SHA-1, RSA below 2048 bits), the
+signing time the signer claims, and the signature timestamp or document
+timestamp with its own path to a trusted certificate. Certificates are
+judged at the timestamp's time when there is a verified one, and at the
+caller's time otherwise.
+
+The byte range is checked before anything else: two ranges from the start
+of the file whose gap is exactly this signature's own `/Contents` string.
+A gap that holds anything else is refused, since unsigned content could
+hide there.
+
+Formats: `ETSI.CAdES.detached`, `adbe.pkcs7.detached`, `ETSI.RFC3161`, and
+for old files `adbe.pkcs7.sha1` and `adbe.x509.rsa_sha1` (both reported as
+weak). Containers in BER with indefinite lengths are read.
+
+Evidence: 20 files signed by pyHanko 0.38 and OpenSSL 3.0
+(`crates/pdfc-sign/tools/gen_fixtures.py`) with RSA, RSA-PSS, ECDSA on
+three curves, Ed25519, Ed448 and SHA-3, with a signature timestamp, a
+document timestamp, two signers and a certification; four signers that
+must be refused (unknown root, expired, issued by an end-entity
+certificate, a path longer than its authority allows); changed bytes,
+changed signatures and 800 randomly damaged containers. The two real
+signed files of the corpus get the same answer as from pyHanko.
+
+Not checked yet:
+
+- **Revocation.** CRLs and OCSP responses, in the signature or in the
+  document security store, are not read. A revoked certificate passes.
+- **What was added after signing.** `coverage` says that bytes were
+  added, not what they change. Later signatures and timestamps look the
+  same as changed content.
+- **Name constraints, policy constraints and policy mappings.** A path
+  through a certificate that marks one of them critical is refused.
+- **Seed values, locks and usage rights** of signature fields.
 
 ## Encryption
 
