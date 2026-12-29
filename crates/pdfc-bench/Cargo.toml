@@ -55,6 +55,7 @@ pdfc-sanitize.workspace = true
 pdfc-http.workspace = true
 pdfc-pptx.workspace = true
 pdfc-ocr.workspace = true
+pdfc-ua.workspace = true
 # The libraries being replaced, or their closest Rust equivalents.
 lopdf = { version = "=0.48.0", default-features = false }
 flate2 = "=1.1.11"
@@ -87,6 +88,8 @@ tokio = { version = "=1.54.2", features = ["rt-multi-thread", "net", "io-util", 
 # Renders test pages for pdfc-ocr from system fonts; the OCR reference is the
 # `tesseract` command-line tool, spawned when installed.
 ab_glyph = "=0.2.33"
+# Tagged PDF creation: the writer behind Typst.
+krilla = { version = "=0.8.2", default-features = false }
 
 # Industry C/C++ target references (system libraries via pkg-config, enabled by `industry-refs`).
 openssl = { version = "=0.10.82", optional = true }
@@ -184,6 +187,10 @@ harness = false
 
 [[bench]]
 name = "reading"
+harness = false
+
+[[bench]]
+name = "accessibility"
 harness = false
 
 [[bench]]
