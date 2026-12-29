@@ -47,8 +47,7 @@ impl Font {
             FaceKind::Standard(face) => {
                 b.refuse_when_tagging("fonts that are not embedded in a tagged document")?;
                 let bytes = standard_bytes(*face, text)?;
-                let id = *b.standard[*face as usize]
-                    .get_or_insert_with(|| b.pdf.add_object(face.font_dictionary()));
+                let id = *b.standard[*face as usize].get_or_insert_with(|| face.add_to(&mut b.pdf));
                 Ok((id, bytes))
             }
             FaceKind::Embedded(owner, id, map) => {

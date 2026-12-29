@@ -315,11 +315,6 @@ fn structural_rejections_are_unsupported_in_any_position() {
     let cases: Vec<(&str, Vec<u8>)> = vec![
         ("password-encrypted", locked.save()),
         ("empty-password encrypted", opened.save()),
-        ("incremental", append_incremental_update(&good)),
-        (
-            "incremental over xref stream",
-            append_incremental_update(&rich_pdf("m", "1.7", true).bytes),
-        ),
         ("rebuilt xref", break_startxref(&good)),
         (
             "repaired entry",
@@ -336,6 +331,25 @@ fn structural_rejections_are_unsupported_in_any_position() {
             let message = expect_unsupported(&inputs);
             assert!(!message.is_empty(), "{label}");
         }
+    }
+}
+
+/// A file saved in more than one piece (an incremental update, or a
+/// linearized file) merges like the same document saved in one piece: the
+/// loader has already applied the update.
+#[test]
+fn incremental_updates_merge_like_a_single_save() {
+    for modern in [false, true] {
+        let single = rich_pdf("m", "1.7", modern).bytes;
+        let updated = append_incremental_update(&single);
+        assert_eq!(Document::load(&updated).unwrap().xref_section_count, 2);
+        let pages = load(&single).page_ids().len();
+        let from_single = merge_pdfs(&[&single, &single]).unwrap();
+        let from_updated = merge_pdfs(&[&updated, &single]).unwrap();
+        assert_eq!(load(&from_updated).page_ids().len(), pages * 2);
+        // The update only added an Info dictionary, which merging does not
+        // carry, so the outputs are the same bytes.
+        assert_eq!(from_updated, from_single, "modern: {modern}");
     }
 }
 

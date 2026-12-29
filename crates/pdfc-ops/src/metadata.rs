@@ -7,7 +7,7 @@ use pdfc_core::{Decoded, Dictionary, Document, Object, Stream};
 
 use crate::doc::catalog_id;
 use crate::error::{OpsResult, invalid};
-use crate::text::{decode_text, text_object};
+use crate::text::{decode_text, text_object_for};
 
 /// Largest XMP packet that is decoded.
 pub const MAX_XMP_BYTES: usize = 64 << 20;
@@ -56,9 +56,10 @@ pub fn set_info(document: &mut Document<'_>, key: &str, value: Option<&str>) {
         _ => document.add_object(Dictionary::new()),
     };
     document.trailer.set("Info", Object::Reference(info_id));
+    let value = value.map(|text| text_object_for(document, text));
     if let Ok(info) = document.get_dictionary_mut(info_id) {
         match value {
-            Some(text) => info.set(key, text_object(text)),
+            Some(text) => info.set(key, text),
             None => {
                 info.remove(key.as_bytes());
             }

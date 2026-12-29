@@ -16,9 +16,7 @@ use std::ops::Range;
 use pdfc_core::{Document, ObjectId};
 
 use crate::copy::OutputBuilder;
-use crate::merge::{
-    MergeError, effective_version, load_supported_document, materialize_inherited_attributes,
-};
+use crate::merge::{MergeError, load_supported_document, materialize_inherited_attributes};
 use crate::structure::{Selection, SourceStructure, is_tagged};
 use crate::support::collect_ordered_pages;
 
@@ -44,7 +42,7 @@ impl<'a> PageExtractor<'a> {
         for &page_id in &pages {
             materialize_inherited_attributes(&mut document, page_id)?;
         }
-        let version = effective_version(&document);
+        let version = document.effective_version();
         let version = if crate::merge::compare_versions(version, "1.5").is_gt() {
             version.to_string()
         } else {

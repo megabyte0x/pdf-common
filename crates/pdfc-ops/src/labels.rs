@@ -6,7 +6,7 @@ use pdfc_core::{Dictionary, Document, Object};
 use crate::doc::catalog_id;
 use crate::error::{OpsResult, invalid};
 use crate::nametree::{build_number_tree, read_number_tree};
-use crate::text::{decode_text, text_object};
+use crate::text::{TextStringForm, decode_text, form_for, text_object_as};
 
 /// The numbering style of a label range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +182,7 @@ pub fn read_page_labels(document: &Document<'_>) -> Vec<PageLabelRange> {
 pub fn write_page_labels(document: &mut Document<'_>, ranges: &[PageLabelRange]) -> OpsResult<()> {
     let page_count = document.page_ids().len();
     let catalog = catalog_id(document)?;
+    let form = form_for(document);
     if ranges
         .iter()
         .any(|r| r.start_page >= page_count.max(1) || r.first_number == 0)
@@ -199,22 +200,30 @@ pub fn write_page_labels(document: &mut Document<'_>, ranges: &[PageLabelRange])
     }
     let mut entries: Vec<(i64, Object<'static>)> = ranges
         .iter()
-        .map(|range| (range.start_page as i64, label_dictionary(range).into()))
+        .map(|range| {
+            (
+                range.start_page as i64,
+                label_dictionary(range, form).into(),
+            )
+        })
         .collect();
     if !ranges.iter().any(|r| r.start_page == 0) {
-        entries.push((0, label_dictionary(&PageLabelRange::decimal(0)).into()));
+        entries.push((
+            0,
+            label_dictionary(&PageLabelRange::decimal(0), form).into(),
+        ));
     }
     dict.set("PageLabels", build_number_tree(entries));
     Ok(())
 }
 
-fn label_dictionary(range: &PageLabelRange) -> Dictionary<'static> {
+fn label_dictionary(range: &PageLabelRange, form: TextStringForm) -> Dictionary<'static> {
     let mut dict = Dictionary::with_capacity(3);
     if let Some(style) = range.style.name() {
         dict.set("S", Object::name(style));
     }
     if !range.prefix.is_empty() {
-        dict.set("P", text_object(&range.prefix));
+        dict.set("P", text_object_as(&range.prefix, form));
     }
     if range.first_number != 1 {
         dict.set("St", i64::from(range.first_number));

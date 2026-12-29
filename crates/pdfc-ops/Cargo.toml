@@ -10,6 +10,7 @@ readme.workspace = true
 
 [dependencies]
 pdfc-core.workspace = true
+pdfc-encoding.workspace = true
 pdfc-flate.workspace = true
 
 [lints]

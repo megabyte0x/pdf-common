@@ -1,7 +1,7 @@
 area	covers	read	keep	write	stage
-extensions	The Extensions dictionary: developer prefixes, arrays of them, URL and revision	no	part	no	1
+extensions	The Extensions dictionary: developer prefixes, arrays of them, URL and revision	yes	part	yes	1, 3
 metadata	XMP metadata on more objects	yes	part	part	1, 3
-info-dictionary	Info dictionary keys other than the two dates, retired in favour of XMP	yes	part	part	1
+info-dictionary	Info dictionary keys other than the two dates, retired in favour of XMP	yes	part	yes	1, 3
 procset-and-names	ProcSet and the Name key of fonts and XObjects, retired	n/a	yes	yes	1
 font-sets-retired	CharSet and CIDSet in font descriptors, retired	n/a	yes	yes	1
 file-names-retired	System-specific file names and Launch parameters, retired	n/a	yes	yes	1

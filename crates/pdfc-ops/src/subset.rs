@@ -36,7 +36,8 @@ impl<'a> PageSubsetter<'a> {
     ///
     /// # Errors
     /// [`OpsError::Invalid`] for unreadable input or a document without
-    /// pages; [`OpsError::Unsupported`] when it is password protected.
+    /// pages; [`OpsError::Unsupported`] when it is password protected or
+    /// signed.
     pub fn new(bytes: &'a [u8]) -> OpsResult<Self> {
         Self::from_document(doc::open(bytes)?)
     }
@@ -44,11 +45,12 @@ impl<'a> PageSubsetter<'a> {
     /// Wraps an already loaded (and decrypted) document.
     ///
     /// # Errors
-    /// As for [`PageSubsetter::new`].
+    /// As for [`PageSubsetter::new`], which includes a signed document.
     pub fn from_document(mut document: Document<'a>) -> OpsResult<Self> {
         if document.is_encrypted() {
             return Err(OpsError::Unsupported("the document is still encrypted"));
         }
+        doc::apply_signature_policy(&mut document, doc::SignaturePolicy::Reject)?;
         let pages = page_list(&document)?;
         doc::materialize_pages(&mut document, &pages, None);
         let page_set: HashSet<ObjectId> = pages.iter().copied().collect();
@@ -164,7 +166,9 @@ impl<'a> PageSubsetter<'a> {
     }
 
     fn build(&self, plan: &Plan) -> Document<'a> {
-        let mut output = Document::with_version(self.document.version.clone());
+        // The header alone can understate the version: the catalog may
+        // raise it, and the output has a new catalog.
+        let mut output = Document::with_version(self.document.effective_version());
         for &old in &plan.order {
             let Some(object) = self.document.objects.get(&old) else {
                 continue;

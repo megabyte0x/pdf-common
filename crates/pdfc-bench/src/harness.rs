@@ -67,6 +67,18 @@ pub struct Pair {
     pub is_context: bool,
 }
 
+/// What the harness does with a selected benchmark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// Times it (the default).
+    Time,
+    /// Prints its name and runs nothing (`--list`).
+    List,
+    /// Calls it a fixed number of times through [`counted_call`], for a
+    /// profiler that counts instructions (`--count=N`).
+    Count(u64),
+}
+
 /// Runs the groups of one bench target and collects the pairs.
 #[derive(Debug)]
 pub struct Harness {
@@ -74,25 +86,67 @@ pub struct Harness {
     warm_up: Duration,
     measure: Duration,
     quick: bool,
+    mode: Mode,
+    /// The filter must be the whole name, not a part of it (`--exact`).
+    exact: bool,
     pairs: Vec<Pair>,
 }
 
 impl Harness {
-    /// Reads `--quick` and an optional filter from the command line. The
-    /// `--bench` flag that `cargo bench` passes is ignored.
+    /// Reads `--quick`, `--list`, `--count=N`, `--exact` and an optional
+    /// filter from the command line. The `--bench` flag that `cargo bench`
+    /// passes is ignored.
+    ///
+    /// The filter selects the benchmarks whose `group/id` contains it, or,
+    /// with `--exact`, the one whose `group/id` is the filter.
+    /// `--list` prints the name of every selected benchmark and runs none.
+    /// `--count=N` calls every selected benchmark once to settle one-time
+    /// setup, then exactly `N` times, and times nothing: it is for counting
+    /// instructions with a profiler (see `scripts/bench-compare.py
+    /// --instructions`), which gives the same answer on a busy machine.
     #[must_use]
     pub fn from_args() -> Self {
         let mut quick = false;
         let mut filter = None;
+        let mut mode = Mode::Time;
+        let mut exact = false;
         for arg in std::env::args().skip(1) {
             match arg.as_str() {
                 "--quick" => quick = true,
+                "--list" => mode = Mode::List,
+                "--exact" => exact = true,
                 "--bench" => {}
+                other if other.starts_with("--count=") => {
+                    let calls = other["--count=".len()..].parse().unwrap_or(1);
+                    mode = Mode::Count(calls);
+                }
                 other if other.starts_with("--") => {}
                 other => filter = Some(other.to_owned()),
             }
         }
-        Self::new(quick, filter)
+        let mut harness = Self::new(quick, filter);
+        harness.exact = exact;
+        match mode {
+            Mode::Time => harness,
+            Mode::List => harness.listing(),
+            Mode::Count(calls) => harness.counting(calls),
+        }
+    }
+
+    /// Makes the harness print the names of the selected benchmarks and
+    /// run none of them.
+    #[must_use]
+    pub fn listing(mut self) -> Self {
+        self.mode = Mode::List;
+        self
+    }
+
+    /// Makes the harness call every selected benchmark exactly `calls`
+    /// times (after one call that is not counted) and time nothing.
+    #[must_use]
+    pub fn counting(mut self, calls: u64) -> Self {
+        self.mode = Mode::Count(calls.clamp(1, ITERATIONS_MAX));
+        self
     }
 
     /// A harness with explicit settings.
@@ -108,6 +162,8 @@ impl Harness {
             warm_up,
             measure,
             quick,
+            mode: Mode::Time,
+            exact: false,
             pairs: Vec::new(),
         }
     }
@@ -166,7 +222,13 @@ impl Harness {
     }
 
     fn selected(&self, full_name: &str) -> bool {
-        self.filter.as_ref().is_none_or(|f| full_name.contains(f))
+        self.filter.as_ref().is_none_or(|filter| {
+            if self.exact {
+                full_name == filter
+            } else {
+                full_name.contains(filter)
+            }
+        })
     }
 }
 
@@ -276,7 +338,9 @@ impl Group<'_> {
         measure: impl FnOnce() -> Option<f64>,
     ) -> &mut Self {
         let full = format!("{}/{id}", self.name);
-        if !self.harness.selected(&full) {
+        // An external reference is a timing, so it has no part in the
+        // listing and counting modes.
+        if !self.harness.selected(&full) || self.harness.mode != Mode::Time {
             return self;
         }
         let Some(seconds) = measure().filter(|s| s.is_finite() && *s > 0.0) else {
@@ -314,6 +378,23 @@ impl Group<'_> {
         if !self.harness.selected(full) {
             return None;
         }
+        match self.harness.mode {
+            Mode::Time => {}
+            Mode::List => {
+                println!("{full}");
+                return None;
+            }
+            Mode::Count(calls) => {
+                // One call first: lazily built tables and caches are not
+                // part of what a call costs.
+                black_box(f());
+                for _ in 0..calls {
+                    counted_call(&mut f);
+                }
+                println!("{full:<48} counted: {calls} calls");
+                return None;
+            }
+        }
         let samples = if self.harness.quick {
             self.samples.clamp(SAMPLES_MIN, 10)
         } else {
@@ -334,6 +415,15 @@ impl Group<'_> {
         println!("{}", format_line(full, &stats, self.throughput));
         Some(stats)
     }
+}
+
+/// One call of a benchmark in counting mode. It is never inlined, so that a
+/// profiler can collect inside it and nowhere else (callgrind:
+/// `--toggle-collect='*counted_call*'`), which leaves the setup of the
+/// inputs out of the count.
+#[inline(never)]
+fn counted_call<R>(f: &mut impl FnMut() -> R) {
+    black_box(f());
 }
 
 /// Calls `f` for about `duration` (at least once); returns seconds per call.
@@ -464,6 +554,45 @@ mod tests {
             .iteration_limit(1)
             .ours("once", || calls += 1);
         assert_eq!(calls, 11);
+    }
+
+    #[test]
+    fn counting_mode_calls_a_fixed_number_of_times() {
+        let mut harness = Harness::new(true, Some("wanted".to_owned())).counting(5);
+        let (mut wanted, mut other) = (0, 0);
+        let mut external = false;
+        harness
+            .group("g")
+            .ours("wanted", || wanted += 1)
+            .reference("other", || other += 1)
+            .reference_external("wanted-external", || {
+                external = true;
+                Some(1.0)
+            });
+        // One call that is not counted, then five.
+        assert_eq!((wanted, other), (6, 0));
+        assert!(!external, "external timings have no part in counting");
+        assert_eq!(harness.pairs().len(), 0);
+    }
+
+    #[test]
+    fn exact_filter_selects_one_name() {
+        let mut harness = Harness::new(true, Some("g/a".to_owned())).counting(1);
+        harness.exact = true;
+        let (mut a, mut longer) = (0, 0);
+        harness
+            .group("g")
+            .ours("a", || a += 1)
+            .ours("a-longer", || longer += 1);
+        assert_eq!((a, longer), (2, 0));
+    }
+
+    #[test]
+    fn listing_mode_runs_nothing() {
+        let mut harness = Harness::new(false, None).listing();
+        let mut calls = 0;
+        harness.group("g").ours("a", || calls += 1);
+        assert_eq!(calls, 0);
     }
 
     #[test]

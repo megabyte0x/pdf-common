@@ -117,7 +117,7 @@ pub fn merge_pdfs(inputs: &[&[u8]]) -> Result<Vec<u8>, MergeError> {
     let mut tagged = 0_usize;
     for bytes in inputs {
         let document = load_supported_document(bytes)?;
-        let version = effective_version(&document);
+        let version = document.effective_version();
         if compare_versions(version, &max_version) == Ordering::Greater {
             max_version = version.to_string();
         }
@@ -163,21 +163,6 @@ fn merge_tagged(documents: Vec<Document<'_>>, version: String) -> Result<Vec<u8>
     Ok(output.finish(version))
 }
 
-/// The document's PDF version: the header's, or a later one in the catalog
-/// (ISO 32000-2 §7.2.2).
-pub(crate) fn effective_version<'d>(document: &'d Document<'_>) -> &'d str {
-    let catalog = document
-        .catalog()
-        .and_then(|catalog| catalog.get_deref(b"Version", document)?.as_name())
-        .ok()
-        .and_then(|name| std::str::from_utf8(name).ok())
-        .filter(|name| matches!(name.as_bytes(), [b'1'..=b'2', b'.', b'0'..=b'9']));
-    match catalog {
-        Some(version) if compare_versions(version, &document.version).is_gt() => version,
-        _ => &document.version,
-    }
-}
-
 /// Loads `bytes` and applies every rejection rule of the merger.
 pub(crate) fn load_supported_document(bytes: &[u8]) -> Result<Document<'_>, MergeError> {
     let document = Document::load(bytes)?;
@@ -187,9 +172,9 @@ pub(crate) fn load_supported_document(bytes: &[u8]) -> Result<Document<'_>, Merg
                 "encrypted PDFs are not supported by the Rust PDF merger",
             ));
         }
-        Some(StructuralProblem::IncrementalOrRepaired) => {
+        Some(StructuralProblem::Repaired) => {
             return Err(MergeError::Unsupported(
-                "incremental updates, multi-xref linearized PDFs, and repaired cross-reference data are not supported by the Rust PDF merger",
+                "PDFs whose cross-reference data had to be repaired are not supported by the Rust PDF merger",
             ));
         }
         Some(StructuralProblem::Accounting) => {

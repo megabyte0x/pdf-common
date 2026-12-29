@@ -11,7 +11,7 @@ use common::{
     encrypt_with_unknown_password, flat_document, flat_pdf, inherited, load, name, own,
     page_contents, pdf_with_catalog_entry, rich_pdf, rich_pdf_with,
 };
-use pdfc_core::Object;
+use pdfc_core::{Document, Object};
 use pdfc_ops::rotate::{RotateError, rotate_pdf_right_angle};
 
 fn rotations(bytes: &[u8]) -> Vec<i64> {
@@ -192,7 +192,6 @@ fn structural_variants_are_unsupported() {
     let cases = [
         locked.save(),
         opened.save(),
-        append_incremental_update(&good),
         break_startxref(&good),
         corrupt_entry_offset(&good, 2),
         add_dangling_entry(&good),
@@ -200,6 +199,60 @@ fn structural_variants_are_unsupported() {
     for bytes in &cases {
         expect_unsupported(bytes, 90);
     }
+}
+
+/// An incremental update is applied by the loader, so the file rotates
+/// like the same document saved in one piece, and the output is one piece.
+#[test]
+fn incremental_updates_rotate() {
+    let good = flat_pdf("ok", "1.7", 2);
+    let updated = append_incremental_update(&good);
+    let rotated = rotate_pdf_right_angle(&updated, 90).unwrap();
+    let document = Document::load(&rotated).unwrap();
+    assert_eq!(document.xref_section_count, 1);
+    assert_eq!(document.page_ids().len(), 2);
+    for page in document.page_ids() {
+        let rotate = document
+            .get_dictionary(page)
+            .unwrap()
+            .get(b"Rotate")
+            .unwrap();
+        assert_eq!(rotate.as_i64().unwrap(), 90);
+    }
+    // The update's Info dictionary is part of the document now.
+    assert!(document.trailer.has(b"Info"));
+}
+
+/// A linearized file's parameter dictionary describes the input's layout;
+/// the rewrite is not linearized and must not claim to be.
+#[test]
+fn linearization_dictionary_is_dropped() {
+    let good = flat_pdf("ok", "1.7", 1);
+    // An update that adds a linearization parameter dictionary stands in
+    // for a linearized file: more than one section, and such an object.
+    let mut updated = append_incremental_update(&good);
+    let marker = b"<</Producer (update)>>";
+    let at = updated
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap();
+    updated[at..at + marker.len()].copy_from_slice(b"<</Linearized 1/L 99>>");
+    assert!(
+        Document::load(&updated)
+            .unwrap()
+            .objects
+            .values()
+            .any(|o| o.as_dict().is_ok_and(|d| d.has(b"Linearized")))
+    );
+    let rotated = rotate_pdf_right_angle(&updated, 180).unwrap();
+    let document = Document::load(&rotated).unwrap();
+    assert!(
+        !document
+            .objects
+            .values()
+            .any(|o| o.as_dict().is_ok_and(|d| d.has(b"Linearized")))
+    );
+    assert_eq!(document.page_ids().len(), 1);
 }
 
 #[test]
@@ -223,7 +276,7 @@ fn unreadable_input_is_invalid() {
     for bytes in [&b""[..], b"garbage", b"%PDF-1.7\n", &[0xFF; 40]] {
         expect_invalid(bytes, 90);
     }
-    let mut doc = pdfc_core::Document::with_version("1.7");
+    let mut doc = Document::with_version("1.7");
     doc.add_object(dict([("Type", name("Pages"))]));
     expect_invalid(&doc.save(), 90);
 }
