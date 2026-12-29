@@ -1453,6 +1453,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdfc-arena"
+version = "0.1.0"
+dependencies = [
+ "pdfc-content",
+ "pdfc-core",
+ "pdfc-raster",
+ "pdfc-render",
+]
+
+[[package]]
 name = "pdfc-bench"
 version = "0.1.0"
 dependencies = [
@@ -1737,6 +1747,20 @@ dependencies = [
  "pdfc-font",
  "pdfc-ops",
  "pdfc-raster",
+]
+
+[[package]]
+name = "pdfc-view"
+version = "0.1.0"
+dependencies = [
+ "pdfc-ccitt",
+ "pdfc-color",
+ "pdfc-crypto",
+ "pdfc-encoding",
+ "pdfc-flate",
+ "pdfc-jbig2",
+ "pdfc-jpeg",
+ "pdfc-jpx",
 ]
 
 [[package]]

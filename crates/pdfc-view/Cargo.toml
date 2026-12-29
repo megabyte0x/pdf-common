@@ -1,0 +1,22 @@
+[package]
+name = "pdfc-view"
+description = "Draws any PDF page the way a viewer does: tolerant parsing, display lists and parallel bands"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+pdfc-ccitt.workspace = true
+pdfc-color.workspace = true
+pdfc-crypto.workspace = true
+pdfc-encoding.workspace = true
+pdfc-flate.workspace = true
+pdfc-jbig2.workspace = true
+pdfc-jpeg.workspace = true
+pdfc-jpx.workspace = true
+
+[lints]
+workspace = true

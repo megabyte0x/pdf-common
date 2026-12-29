@@ -1,0 +1,556 @@
+//! Tokens and direct objects, read tolerantly from bytes.
+use crate::obj::{Dict, Name, Obj};
+use std::sync::Arc;
+
+/// Arrays and dictionaries nested deeper than this read as null.
+const NESTING_DEPTH_MAX: u32 = 192;
+
+const fn class(b: u8) -> u8 {
+    match b {
+        0 | 9 | 10 | 12 | 13 | 32 => 1,
+        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%' => 2,
+        _ => 0,
+    }
+}
+const CLASS: [u8; 256] = {
+    let mut t = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = class(i as u8);
+        i += 1;
+    }
+    t
+};
+
+/// Whether the byte separates tokens without being one.
+#[inline]
+pub(crate) const fn is_space(b: u8) -> bool {
+    CLASS[b as usize] == 1
+}
+/// Whether the byte can be part of a keyword, a number or a name.
+#[inline]
+pub(crate) const fn is_regular(b: u8) -> bool {
+    CLASS[b as usize] == 0
+}
+
+/// One token.
+#[derive(Clone, Debug)]
+pub(crate) enum Tok<'a> {
+    Int(i64),
+    Real(f64),
+    Name(Name),
+    Str(Arc<[u8]>),
+    ArrOpen,
+    ArrClose,
+    DictOpen,
+    DictClose,
+    /// Any other run of regular characters, `{` or `}`.
+    Word(&'a [u8]),
+    End,
+}
+
+/// A cursor over bytes.
+#[derive(Clone)]
+pub(crate) struct Lexer<'a> {
+    pub(crate) buf: &'a [u8],
+    pub(crate) pos: usize,
+}
+
+/// Reads a number at the start of `s`: its value, whether it has a point
+/// and its length. Repeated signs and other damage are forgiven.
+#[inline]
+pub(crate) fn number(s: &[u8]) -> Option<(f64, i64, bool, usize)> {
+    let mut i = 0;
+    let mut neg = false;
+    while i < s.len() && (s[i] == b'+' || s[i] == b'-') {
+        neg |= s[i] == b'-';
+        i += 1;
+    }
+    let start = i;
+    let mut m: u64 = 0;
+    let mut digits = 0u32;
+    let mut dropped = 0i32;
+    while i < s.len() && s[i].is_ascii_digit() {
+        if digits < 18 {
+            m = m * 10 + u64::from(s[i] - b'0');
+            digits += u32::from(m != 0);
+        } else {
+            dropped = dropped.saturating_add(1);
+        }
+        i += 1;
+    }
+    let whole = i - start;
+    if i >= s.len() || s[i] != b'.' {
+        if whole == 0 {
+            return None;
+        }
+        // Some writers put a sign inside a number: what follows is dropped.
+        let mut end = i;
+        while end < s.len() && (s[end] == b'-' || s[end].is_ascii_digit()) {
+            end += 1;
+        }
+        let v = if dropped == 0 {
+            m as f64
+        } else {
+            m as f64 * 10f64.powi(dropped.min(400))
+        };
+        let v = if neg { -v } else { v };
+        let int = if dropped == 0 {
+            if neg { -(m as i64) } else { m as i64 }
+        } else {
+            v as i64
+        };
+        return Some((v, int, dropped > 0, end));
+    }
+    i += 1;
+    let frac = i;
+    let mut scale = 0i32;
+    while i < s.len() && (s[i].is_ascii_digit() || s[i] == b'-') {
+        if s[i] == b'-' {
+            // "0.-5" and the like: skip the rest.
+            i += 1;
+            while i < s.len() && s[i].is_ascii_digit() {
+                i += 1;
+            }
+            break;
+        }
+        if digits < 18 {
+            m = m * 10 + u64::from(s[i] - b'0');
+            digits += u32::from(m != 0);
+            scale += 1;
+        }
+        i += 1;
+    }
+    if whole == 0 && i == frac {
+        // A lone point or sign reads as zero, as most readers do.
+        return Some((0.0, 0, true, i));
+    }
+    // "1.2.3": the second point and what follows are dropped.
+    while i < s.len() && (s[i] == b'.' || s[i].is_ascii_digit()) {
+        i += 1;
+    }
+    const P: [f64; 23] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+        1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+    ];
+    let mut v = if scale <= 22 {
+        m as f64 / P[scale as usize]
+    } else {
+        m as f64 / P[22] / 10f64.powi(scale - 22)
+    };
+    if dropped > 0 {
+        v *= 10f64.powi(dropped.min(400));
+    }
+    let v = if neg { -v } else { v };
+    Some((v, v as i64, true, i))
+}
+
+const fn hex(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+impl<'a> Lexer<'a> {
+    pub(crate) const fn new(buf: &'a [u8], pos: usize) -> Self {
+        Self { buf, pos }
+    }
+
+    #[inline]
+    pub(crate) fn skip_space(&mut self) {
+        while let Some(&b) = self.buf.get(self.pos) {
+            if is_space(b) {
+                self.pos += 1;
+            } else if b == b'%' {
+                while let Some(&c) = self.buf.get(self.pos) {
+                    if c == b'\n' || c == b'\r' {
+                        break;
+                    }
+                    self.pos += 1;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub(crate) fn token(&mut self) -> Tok<'a> {
+        self.skip_space();
+        let Some(&b) = self.buf.get(self.pos) else {
+            return Tok::End;
+        };
+        match b {
+            b'0'..=b'9' | b'+' | b'-' | b'.' => {
+                let rest = &self.buf[self.pos..];
+                if let Some((v, i, real, n)) = number(rest) {
+                    // "12abc" is a keyword, as in "0g": split after the number.
+                    self.pos += n;
+                    // An exponent is not PDF, but it is seen.
+                    if rest.get(n).is_some_and(|c| *c == b'e' || *c == b'E')
+                        && let Some((_, e, false, k)) = rest.get(n + 1..).and_then(number)
+                    {
+                        self.pos += 1 + k;
+                        let p = e.clamp(-400, 400) as i32;
+                        return Tok::Real(if v == 0.0 { 0.0 } else { v * 10f64.powi(p) });
+                    }
+                    return if real { Tok::Real(v) } else { Tok::Int(i) };
+                }
+                self.word()
+            }
+            b'/' => {
+                self.pos += 1;
+                Tok::Name(self.name())
+            }
+            b'(' => {
+                self.pos += 1;
+                Tok::Str(self.literal())
+            }
+            b'<' => {
+                if self.buf.get(self.pos + 1) == Some(&b'<') {
+                    self.pos += 2;
+                    Tok::DictOpen
+                } else {
+                    self.pos += 1;
+                    Tok::Str(self.hex_string())
+                }
+            }
+            b'>' => {
+                if self.buf.get(self.pos + 1) == Some(&b'>') {
+                    self.pos += 2;
+                    Tok::DictClose
+                } else {
+                    self.pos += 1;
+                    self.token_after_noise()
+                }
+            }
+            b'[' => {
+                self.pos += 1;
+                Tok::ArrOpen
+            }
+            b']' => {
+                self.pos += 1;
+                Tok::ArrClose
+            }
+            b'{' | b'}' => {
+                self.pos += 1;
+                Tok::Word(&self.buf[self.pos - 1..self.pos])
+            }
+            b')' => {
+                self.pos += 1;
+                self.token_after_noise()
+            }
+            _ => self.word(),
+        }
+    }
+
+    // A stray delimiter: go on without recursion.
+    fn token_after_noise(&mut self) -> Tok<'a> {
+        loop {
+            self.skip_space();
+            match self.buf.get(self.pos) {
+                Some(b')') => self.pos += 1,
+                Some(b'>') if self.buf.get(self.pos + 1) != Some(&b'>') => self.pos += 1,
+                Some(_) => return self.token(),
+                None => return Tok::End,
+            }
+        }
+    }
+
+    fn word(&mut self) -> Tok<'a> {
+        let start = self.pos;
+        self.pos += 1;
+        while self.buf.get(self.pos).is_some_and(|&b| is_regular(b)) {
+            self.pos += 1;
+        }
+        Tok::Word(&self.buf[start..self.pos])
+    }
+
+    fn name(&mut self) -> Name {
+        let start = self.pos;
+        let mut escaped = false;
+        while let Some(&b) = self.buf.get(self.pos) {
+            if !is_regular(b) {
+                break;
+            }
+            escaped |= b == b'#';
+            self.pos += 1;
+        }
+        let raw = &self.buf[start..self.pos];
+        if !escaped {
+            return Name::new(raw);
+        }
+        let mut out = Vec::with_capacity(raw.len());
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i] == b'#'
+                && let (Some(h), Some(l)) = (
+                    raw.get(i + 1).and_then(|b| hex(*b)),
+                    raw.get(i + 2).and_then(|b| hex(*b)),
+                )
+            {
+                out.push(h << 4 | l);
+                i += 3;
+            } else {
+                out.push(raw[i]);
+                i += 1;
+            }
+        }
+        Name::new(&out)
+    }
+
+    fn literal(&mut self) -> Arc<[u8]> {
+        let start = self.pos;
+        let mut depth = 0u32;
+        // Most strings have neither escapes nor line ends: copy them whole.
+        let mut p = self.pos;
+        while let Some(&b) = self.buf.get(p) {
+            match b {
+                b')' if depth == 0 => {
+                    self.pos = p + 1;
+                    return Arc::from(&self.buf[start..p]);
+                }
+                b')' => depth -= 1,
+                b'(' => depth += 1,
+                b'\\' | b'\r' => break,
+                _ => {}
+            }
+            p += 1;
+        }
+        let mut out = self.buf[start..p].to_vec();
+        self.pos = p;
+        while let Some(&b) = self.buf.get(self.pos) {
+            self.pos += 1;
+            match b {
+                b'(' => {
+                    depth += 1;
+                    out.push(b);
+                }
+                b')' => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    out.push(b);
+                }
+                b'\r' => {
+                    if self.buf.get(self.pos) == Some(&b'\n') {
+                        self.pos += 1;
+                    }
+                    out.push(b'\n');
+                }
+                b'\\' => {
+                    let Some(&c) = self.buf.get(self.pos) else {
+                        break;
+                    };
+                    self.pos += 1;
+                    match c {
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'b' => out.push(8),
+                        b'f' => out.push(12),
+                        b'\n' => {}
+                        b'\r' => {
+                            if self.buf.get(self.pos) == Some(&b'\n') {
+                                self.pos += 1;
+                            }
+                        }
+                        b'0'..=b'7' => {
+                            let mut v = u32::from(c - b'0');
+                            for _ in 0..2 {
+                                match self.buf.get(self.pos) {
+                                    Some(d @ b'0'..=b'7') => {
+                                        v = v * 8 + u32::from(d - b'0');
+                                        self.pos += 1;
+                                    }
+                                    _ => break,
+                                }
+                            }
+                            out.push(v as u8);
+                        }
+                        _ => out.push(c),
+                    }
+                }
+                _ => out.push(b),
+            }
+        }
+        Arc::from(out)
+    }
+
+    fn hex_string(&mut self) -> Arc<[u8]> {
+        let mut out = Vec::new();
+        let mut high = None;
+        while let Some(&b) = self.buf.get(self.pos) {
+            self.pos += 1;
+            if b == b'>' {
+                break;
+            }
+            if let Some(d) = hex(b) {
+                match high.take() {
+                    Some(h) => out.push(h << 4 | d),
+                    None => high = Some(d),
+                }
+            }
+        }
+        if let Some(h) = high {
+            out.push(h << 4);
+        }
+        Arc::from(out)
+    }
+
+    /// Reads one object. With `refs`, `1 0 R` is a reference.
+    /// `None` at the end or at a keyword, which is left unread.
+    pub(crate) fn object(&mut self, refs: bool) -> Option<Obj> {
+        // Open containers are kept on a heap stack, not the thread's.
+        enum Open {
+            Arr(Vec<Obj>),
+            Dict(Vec<(Name, Obj)>, Option<Name>),
+        }
+        let mut stack: Vec<Open> = Vec::new();
+        let mut skipped = 0u64;
+        loop {
+            let before = self.pos;
+            let tok = self.token();
+            let mut value = match tok {
+                Tok::Int(v) => {
+                    if refs && (0..=i64::from(u32::MAX)).contains(&v) {
+                        if self.reference_tail() {
+                            Obj::Ref(v as u32)
+                        } else {
+                            Obj::Int(v)
+                        }
+                    } else {
+                        Obj::Int(v)
+                    }
+                }
+                Tok::Real(v) => Obj::Real(v),
+                Tok::Name(n) => {
+                    if let Some(Open::Dict(_, key @ None)) = stack.last_mut() {
+                        *key = Some(n);
+                        continue;
+                    }
+                    Obj::Name(n)
+                }
+                Tok::Str(s) => Obj::Str(s),
+                Tok::ArrOpen | Tok::DictOpen => {
+                    if stack.len() as u32 >= NESTING_DEPTH_MAX {
+                        skipped += 1;
+                        continue;
+                    }
+                    stack.push(if matches!(tok, Tok::ArrOpen) {
+                        Open::Arr(Vec::new())
+                    } else {
+                        Open::Dict(Vec::new(), None)
+                    });
+                    continue;
+                }
+                Tok::ArrClose | Tok::DictClose => {
+                    if skipped > 0 {
+                        skipped -= 1;
+                        continue;
+                    }
+                    match stack.pop() {
+                        Some(Open::Arr(mut v)) => {
+                            v.shrink_to_fit();
+                            Obj::Arr(Arc::new(v))
+                        }
+                        Some(Open::Dict(mut v, key)) => {
+                            if let Some(k) = key {
+                                v.push((k, Obj::Null));
+                            }
+                            v.shrink_to_fit();
+                            Obj::Dict(Arc::new(Dict::new(v)))
+                        }
+                        None => return None,
+                    }
+                }
+                Tok::Word(w) => match w {
+                    b"true" => Obj::Bool(true),
+                    b"false" => Obj::Bool(false),
+                    b"null" => Obj::Null,
+                    _ => {
+                        if stack.is_empty() {
+                            self.pos = before;
+                            return None;
+                        }
+                        // The object ended without closing what it opened.
+                        if matches!(w, b"endobj" | b"stream" | b"endstream" | b"obj") {
+                            self.pos = before;
+                            let mut done = Obj::Null;
+                            while let Some(o) = stack.pop() {
+                                let has = !done.is_null();
+                                done = match o {
+                                    Open::Arr(mut v) => {
+                                        if has {
+                                            v.push(done);
+                                        }
+                                        Obj::Arr(Arc::new(v))
+                                    }
+                                    Open::Dict(mut v, key) => {
+                                        if let Some(k) = key {
+                                            v.push((k, done));
+                                        }
+                                        Obj::Dict(Arc::new(Dict::new(v)))
+                                    }
+                                };
+                            }
+                            return Some(done);
+                        }
+                        continue;
+                    }
+                },
+                Tok::End => {
+                    let mut done = None;
+                    while let Some(o) = stack.pop() {
+                        done = Some(match o {
+                            Open::Arr(v) => Obj::Arr(Arc::new(v)),
+                            Open::Dict(v, _) => Obj::Dict(Arc::new(Dict::new(v))),
+                        });
+                    }
+                    return done;
+                }
+            };
+            match stack.last_mut() {
+                None => return Some(value),
+                Some(Open::Arr(v)) => v.push(std::mem::take(&mut value)),
+                Some(Open::Dict(v, key)) => {
+                    // A value without a key is dropped.
+                    if let Some(k) = key.take() {
+                        v.push((k, std::mem::take(&mut value)));
+                    }
+                }
+            }
+        }
+    }
+
+    // After an integer: consumes " G R" if it is there.
+    fn reference_tail(&mut self) -> bool {
+        let b = self.buf;
+        let mut p = self.pos;
+        let spaces = |p: &mut usize| {
+            let s = *p;
+            while b.get(*p).is_some_and(|&c| is_space(c)) {
+                *p += 1;
+            }
+            *p > s
+        };
+        if !spaces(&mut p) {
+            return false;
+        }
+        let d = p;
+        while b.get(p).is_some_and(u8::is_ascii_digit) {
+            p += 1;
+        }
+        if p == d || p - d > 10 || !spaces(&mut p) || b.get(p) != Some(&b'R') {
+            return false;
+        }
+        if b.get(p + 1).is_some_and(|&c| is_regular(c)) {
+            return false;
+        }
+        self.pos = p + 1;
+        true
+    }
+}

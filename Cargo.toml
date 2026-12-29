@@ -30,6 +30,7 @@ default-members = [
     "crates/pdfc-http",
     "crates/pdfc-pptx",
     "crates/pdfc-ocr",
+    "crates/pdfc-view",
     "crates/pdfc-ua",
 ]
 
@@ -67,6 +68,7 @@ pdfc-raster = { path = "crates/pdfc-raster", version = "0.1.0" }
 pdfc-sanitize = { path = "crates/pdfc-sanitize", version = "0.1.0" }
 pdfc-http = { path = "crates/pdfc-http", version = "0.1.0" }
 pdfc-pptx = { path = "crates/pdfc-pptx", version = "0.1.0" }
+pdfc-view = { path = "crates/pdfc-view", version = "0.1.0" }
 pdfc-ocr = { path = "crates/pdfc-ocr", version = "0.1.0" }
 pdfc-ua = { path = "crates/pdfc-ua", version = "0.1.0" }
 
