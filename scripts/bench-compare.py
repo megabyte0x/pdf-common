@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Before and after: times this checkout against another one, race by race.
+
+Usage:
+  scripts/bench-compare.py --base <git-ref-or-checkout> [--groups pdf,editing]
+                           [--rounds 7] [--full] [--out report.md] [--json rows.json]
+
+Both checkouts are built into their own target folder (cargo can otherwise
+reuse a build of the other checkout and time the wrong code), then every
+selected bench target runs in alternating rounds: base, head, head, base, ...
+Only pdf-common's own side of each race is timed (the harness filter
+`/pdfc`), so no reference library is needed.
+
+For each race the script reports the median over rounds of
+`base time / head time`: 1.00 is a tie, below 1.00 means this checkout is
+slower. The pass line is the one in docs/PDF20.md: every race at or above
+0.97 and the geometric mean at or above 0.99. Races that exist only in this
+checkout are listed with their time and take no part in the pass line.
+
+Run it on a quiet machine. Standard library only.
+"""
+import argparse
+import json
+import math
+import os
+import re
+import statistics
+import subprocess
+import sys
+from pathlib import Path
+
+UNIT = {"ns": 1e-3, "µs": 1.0, "us": 1.0, "ms": 1e3, "s": 1e6}
+TIME = re.compile(r"^(\S+)\s+time:\s+\[([\d.e+-]+) (\S+) ([\d.e+-]+) (\S+) ([\d.e+-]+) (\S+)\]")
+# The allocator settings of docs/BENCHMARKS.md.
+TUNABLES = "glibc.malloc.mmap_threshold=268435456:glibc.malloc.trim_threshold=268435456"
+RACE_PASS = 0.97
+MEAN_PASS = 0.99
+ROUNDS_MAX = 99
+OURS_FILTER = "/pdfc"
+
+
+def run(cmd, cwd, env=None, capture=True):
+    result = subprocess.run(cmd, cwd=cwd, env=env, text=True, errors="replace",
+                            stdout=subprocess.PIPE if capture else None,
+                            stderr=subprocess.PIPE if capture else None)
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr or "")
+        raise SystemExit(f"command failed in {cwd}: {' '.join(map(str, cmd))}")
+    return result.stdout or ""
+
+
+def checkout_of(base, head, work):
+    """The base checkout: an existing directory, or a worktree of a git ref."""
+    if Path(base).is_dir():
+        return Path(base).resolve()
+    commit = run(["git", "rev-parse", "--verify", f"{base}^{{commit}}"], head).strip()
+    tree = work / f"src-{commit[:12]}"
+    if not tree.is_dir():
+        run(["git", "worktree", "add", "--detach", str(tree), commit], head)
+    return tree
+
+
+def build(checkout, target_dir):
+    """Builds the bench targets; returns {bench name: executable path}."""
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target_dir))
+    # Some benches keep scratch files in the checkout's own target folder.
+    (checkout / "target").mkdir(exist_ok=True)
+    out = run(["cargo", "bench", "--locked", "-p", "pdfc-bench", "--no-run",
+               "--message-format=json"], checkout, env)
+    executables = {}
+    for line in out.splitlines():
+        if not line.startswith("{"):
+            continue
+        message = json.loads(line)
+        target = message.get("target", {})
+        if message.get("reason") == "compiler-artifact" and "bench" in target.get("kind", []) \
+                and message.get("executable"):
+            executables[target["name"]] = message["executable"]
+    return executables
+
+
+def time_once(executable, checkout, full):
+    """One run of one bench target: {race: microseconds per call}."""
+    env = dict(os.environ, GLIBC_TUNABLES=TUNABLES)
+    cmd = [executable, "--bench", OURS_FILTER] + ([] if full else ["--quick"])
+    out = run(cmd, checkout / "crates" / "pdfc-bench", env)
+    times = {}
+    for line in out.splitlines():
+        m = TIME.match(line)
+        if m:
+            times[m.group(1)] = float(m.group(4)) * UNIT[m.group(5)]
+    return times
+
+
+def fmt_time(us):
+    for unit, scale in (("s", 1e6), ("ms", 1e3), ("µs", 1.0)):
+        if us >= scale:
+            return f"{us / scale:.3g} {unit}"
+    return f"{us * 1e3:.3g} ns"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--base", required=True, help="git ref or path of the checkout to compare with")
+    ap.add_argument("--groups", default="", help="comma-separated bench targets (default: all)")
+    ap.add_argument("--rounds", type=int, default=7)
+    ap.add_argument("--full", action="store_true", help="full timing instead of --quick")
+    ap.add_argument("--out", help="write the markdown report here as well")
+    ap.add_argument("--json", help="write the rows as JSON here")
+    args = ap.parse_args()
+    if not 1 <= args.rounds <= ROUNDS_MAX:
+        raise SystemExit(f"--rounds must be 1..{ROUNDS_MAX}")
+
+    head = Path(__file__).resolve().parent.parent
+    work = Path(os.environ.get("PDFC_BENCH_COMPARE_DIR", head / "target" / "bench-compare"))
+    work.mkdir(parents=True, exist_ok=True)
+    base = checkout_of(args.base, head, work)
+    sys.stderr.write(f"building base ({base}) and head ({head})\n")
+    exes = {"base": build(base, work / "target-base"), "head": build(head, work / "target-head")}
+    wanted = [g for g in args.groups.split(",") if g] or sorted(exes["head"])
+    missing = [g for g in wanted if g not in exes["head"]]
+    if missing:
+        raise SystemExit(f"unknown bench target(s): {', '.join(missing)}")
+
+    samples = {"base": {}, "head": {}}
+    for round_index in range(args.rounds):
+        order = ("base", "head") if round_index % 2 == 0 else ("head", "base")
+        for group in wanted:
+            for side in order:
+                if group not in exes[side]:
+                    continue
+                checkout = base if side == "base" else head
+                for race, us in time_once(exes[side][group], checkout, args.full).items():
+                    samples[side].setdefault((group, race), []).append(us)
+            sys.stderr.write(f"  round {round_index + 1}: {group}\n")
+        sys.stderr.write(f"round {round_index + 1}/{args.rounds} done\n")
+
+    rows, new_rows = [], []
+    for key, head_times in samples["head"].items():
+        base_times = samples["base"].get(key)
+        if not base_times:
+            new_rows.append({"bench": key[0], "race": key[1], "head_us": statistics.median(head_times)})
+            continue
+        ratios = [b / h for b, h in zip(base_times, head_times)]
+        rows.append({"bench": key[0], "race": key[1],
+                     "base_us": statistics.median(base_times),
+                     "head_us": statistics.median(head_times),
+                     "ratio": statistics.median(ratios),
+                     "ratio_min": min(ratios), "ratio_max": max(ratios)})
+    removed = sorted(k for k in samples["base"] if k not in samples["head"])
+
+    mean = math.exp(sum(math.log(r["ratio"]) for r in rows) / len(rows)) if rows else 1.0
+    slow = [r for r in rows if r["ratio"] < RACE_PASS]
+    passed = not slow and mean >= MEAN_PASS
+    mode = "full" if args.full else "quick"
+    lines = [f"Before and after, {args.rounds} alternating rounds ({mode} timing), our side only.",
+             "",
+             f"- Races compared: {len(rows)}",
+             f"- Geometric mean of base time / head time: **{mean:.3f}** (pass line {MEAN_PASS})",
+             f"- Races below {RACE_PASS}: **{len(slow)}**",
+             f"- Result: **{'pass' if passed else 'MISS'}**",
+             "",
+             "| Bench | Race | Base | Head | Base / head (median) | Range over rounds |",
+             "| --- | --- | ---: | ---: | ---: | --- |"]
+    for r in sorted(rows, key=lambda r: (r["bench"], r["race"])):
+        mark = " ⚠" if r["ratio"] < RACE_PASS else ""
+        lines.append(f"| {r['bench']} | {r['race']} | {fmt_time(r['base_us'])} | {fmt_time(r['head_us'])} "
+                     f"| {r['ratio']:.3f}{mark} | {r['ratio_min']:.2f} to {r['ratio_max']:.2f} |")
+    if new_rows:
+        lines += ["", "New races (no base to compare with):", "", "| Bench | Race | Time |", "| --- | --- | ---: |"]
+        lines += [f"| {r['bench']} | {r['race']} | {fmt_time(r['head_us'])} |"
+                  for r in sorted(new_rows, key=lambda r: (r["bench"], r["race"]))]
+    if removed:
+        lines += ["", "Races only in base: " + ", ".join(f"{g}:{n}" for g, n in removed)]
+    report = "\n".join(lines) + "\n"
+    sys.stdout.write(report)
+    if args.out:
+        Path(args.out).write_text(report)
+    if args.json:
+        Path(args.json).write_text(json.dumps({"mean": mean, "passed": passed, "rows": rows,
+                                               "new": new_rows}, indent=1) + "\n")
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
