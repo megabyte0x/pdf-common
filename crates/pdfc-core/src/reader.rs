@@ -756,6 +756,7 @@ impl<'a, 'o> Loader<'a, 'o> {
         document.was_encrypted = true;
         document.decryption = Some(handler.info());
         document.permissions_verified = handler.permissions_verified();
+        document.integrity = Some(handler.integrity());
         document.encryption = None;
         let extraction = state.pending.map_or(Extraction::All, Extraction::Listed);
         self.extract(document, extraction)

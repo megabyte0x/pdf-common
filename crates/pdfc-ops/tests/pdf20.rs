@@ -746,3 +746,120 @@ fn wrapper_refuses_bad_requests() {
     .unwrap();
     assert_eq!(pdfc_ops::attach::encrypted_payload(&cover).unwrap(), None);
 }
+
+// ---- AES-GCM (ISO/TS 32003) --------------------------------------------
+
+#[test]
+fn aes_gcm_files_are_pdf20_and_declare_the_extension() {
+    use pdfc_core::{EncryptionAlgorithm, EncryptionSettings};
+    use pdfc_ops::pdf20::{DeveloperExtension, read_extensions};
+
+    let mut settings = EncryptionSettings::aes256("p\u{AD}ass".as_bytes(), b"owner");
+    settings.algorithm = EncryptionAlgorithm::Aes256Gcm;
+    settings.seed = Some(b"gcm test".to_vec());
+
+    // The extension builds on PDF 2.0: an older document is refused, with
+    // a reason that says what to do.
+    let old = two_pages("1.7");
+    let refused = doc::save_encrypted(&old, &settings).unwrap_err();
+    assert!(refused.to_string().contains("PDF 2.0"), "{refused}");
+
+    let secret = two_pages("2.0");
+    assert_eq!(read_extensions(&secret).len(), 0);
+    let bytes = doc::save_encrypted(&secret, &settings).unwrap();
+    // The caller's document is not changed by the save.
+    assert_eq!(read_extensions(&secret).len(), 0);
+
+    // The password is prepared as for AES-256: the soft hyphen drops out.
+    let opened = doc::open_with_password(&bytes, b"pass").unwrap();
+    assert_eq!(opened.page_ids().len(), 2);
+    assert!(opened.is_pdf20());
+    assert_eq!(opened.decryption().unwrap().revision, 7);
+    assert!(read_extensions(&opened).contains(&DeveloperExtension::aes_gcm()));
+    assert!(doc::open_with_password(&bytes, b"other").is_err());
+
+    // Saved again, the declaration is there once.
+    let again = doc::save_encrypted(&opened, &settings).unwrap();
+    let opened = doc::open_with_password(&again, b"owner").unwrap();
+    assert_eq!(read_extensions(&opened).len(), 1);
+
+    if let Ok(folder) = std::env::var("PDFC_GCM_OUT") {
+        std::fs::write(std::path::Path::new(&folder).join("pdfc-gcm.pdf"), &bytes).unwrap();
+    }
+}
+
+#[test]
+fn integrity_code_is_declared_checked_and_enforced() {
+    use pdfc_core::{EncryptionAlgorithm, EncryptionSettings, Integrity};
+    use pdfc_ops::doc::{OpenOptions, open_bounded_with};
+    use pdfc_ops::pdf20::{DeveloperExtension, read_extensions};
+
+    let secret = two_pages("2.0");
+    for algorithm in [EncryptionAlgorithm::Aes256, EncryptionAlgorithm::Aes256Gcm] {
+        let mut settings = EncryptionSettings::aes256(b"user", b"owner");
+        settings.algorithm = algorithm;
+        settings.integrity_check = true;
+        settings.seed = Some(b"integrity test".to_vec());
+        assert!(doc::save_encrypted(&two_pages("1.7"), &settings).is_err());
+        let bytes = doc::save_encrypted(&secret, &settings).unwrap();
+
+        let mut loaded = Document::load(&bytes).unwrap();
+        loaded.decrypt(b"user").unwrap();
+        assert_eq!(
+            doc::require_integrity(&loaded, &bytes).unwrap(),
+            Integrity::Valid
+        );
+        let opened = doc::open_with_password(&bytes, b"user").unwrap();
+        let declared = read_extensions(&opened);
+        assert!(declared.contains(&DeveloperExtension::integrity_protection()));
+        assert_eq!(
+            declared.contains(&DeveloperExtension::aes_gcm()),
+            algorithm == EncryptionAlgorithm::Aes256Gcm
+        );
+        let options = OpenOptions {
+            password: Some(b"owner"),
+            ..OpenOptions::default()
+        };
+        let report = open_bounded_with(&bytes, &options).unwrap().report;
+        assert_eq!(report.integrity, Some(Integrity::Valid));
+
+        // One changed byte in the last stream of the file: refused, by
+        // both ways of opening, with a reason that says why.
+        let at = bytes
+            .windows(9)
+            .rposition(|window| window == b"endstream")
+            .unwrap()
+            - 30;
+        let mut changed = bytes.clone();
+        changed[at] ^= 0x20;
+        for result in [
+            doc::open_with_password(&changed, b"user").map(|_| ()),
+            open_bounded_with(&changed, &options).map(|_| ()),
+        ] {
+            match result {
+                Err(OpsError::Unsupported(reason)) => {
+                    assert!(reason.contains("integrity code") || reason.contains("wrong password"));
+                }
+                // AES-GCM notices the change itself, before the code is
+                // looked at; a damaged cross-reference stream fails to load.
+                Err(_) => {}
+                Ok(()) => panic!("{algorithm:?}: a changed file opened"),
+            }
+        }
+
+        if let Ok(folder) = std::env::var("PDFC_GCM_OUT") {
+            let name = format!("pdfc-mac-{algorithm:?}.pdf");
+            std::fs::write(std::path::Path::new(&folder).join(name), &bytes).unwrap();
+        }
+    }
+
+    // Without the setting, a report says so and nothing is refused.
+    let plain_settings = EncryptionSettings::aes256(b"user", b"owner");
+    let bytes = doc::save_encrypted(&secret, &plain_settings).unwrap();
+    let options = OpenOptions {
+        password: Some(b"user"),
+        ..OpenOptions::default()
+    };
+    let report = open_bounded_with(&bytes, &options).unwrap().report;
+    assert_eq!(report.integrity, Some(Integrity::NotProtected));
+}

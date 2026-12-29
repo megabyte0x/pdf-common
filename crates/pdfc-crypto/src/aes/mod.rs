@@ -4,7 +4,9 @@
 //! (ISO 32000-1 §7.6.2, crypt filter methods `/AESV2` and `/AESV3`; the
 //! 16-byte IV is stored in front of the ciphertext), CBC without padding
 //! inside the revision 6 key derivation (ISO 32000-2 §7.6.4.3.4,
-//! Algorithm 2.B), and a single ECB block to check `/Perms`.
+//! Algorithm 2.B), and a single ECB block to check `/Perms`. The extension
+//! ISO/TS 32003 adds Galois/Counter Mode (`/AESV4`): [`Aes::gcm_encrypt`]
+//! and [`Aes::gcm_decrypt`]. ISO/TS 32004 wraps a key with [`Aes::key_wrap`].
 //!
 //! # Constant-time implementation
 //!
@@ -30,6 +32,7 @@
 //! (including `wasm32`).
 
 mod bits;
+mod gcm;
 #[cfg(target_arch = "aarch64")]
 #[path = "arm.rs"]
 mod hw;
@@ -42,9 +45,11 @@ mod sbox;
 #[cfg(test)]
 mod tests;
 mod wide;
+mod wrap;
 
 use std::fmt;
 
+pub use gcm::{GCM_NONCE_LEN, GCM_TAG_LEN};
 pub use modes::{
     cbc_decrypt_no_padding, cbc_decrypt_pkcs7, cbc_encrypt_no_padding, cbc_encrypt_pkcs7,
     ecb_decrypt_no_padding,

@@ -74,6 +74,26 @@ impl DeveloperExtension {
         }
     }
 
+    /// ISO/TS 32003:2023, AES-GCM encryption (`/AESV4`), declared with the
+    /// address of its page at ISO as the standard's registry gives it.
+    #[must_use]
+    pub fn aes_gcm() -> Self {
+        Self {
+            url: Some("https://www.iso.org/standard/45876.html".to_owned()),
+            ..Self::iso(32003, ":2023")
+        }
+    }
+
+    /// ISO/TS 32004:2024, integrity protection of encrypted documents (a
+    /// message authentication code over the whole file).
+    #[must_use]
+    pub fn integrity_protection() -> Self {
+        Self {
+            url: Some("https://www.iso.org/standard/45877.html".to_owned()),
+            ..Self::iso(32004, ":2024")
+        }
+    }
+
     /// The PDF Association's extension to PDF 2.0 that adds the
     /// `BrotliDecode` stream filter ("Brotli compression in PDF"), filed
     /// under the `PDFa` prefix as that document says.

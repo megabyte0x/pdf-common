@@ -21,6 +21,10 @@ pub enum CryptoError {
     /// A public key is malformed: an even RSA modulus or a bad exponent, a
     /// point that is not on its curve, or an encoding that cannot be read.
     InvalidKey,
+    /// The authentication tag of AES-GCM data, or the check value of a
+    /// wrapped key, does not match: a wrong key or nonce, or data that was
+    /// changed.
+    AuthenticationFailed,
 }
 
 impl fmt::Display for CryptoError {
@@ -30,6 +34,7 @@ impl fmt::Display for CryptoError {
             Self::InvalidDataLength => "data length is not a valid number of cipher blocks",
             Self::InvalidPadding => "invalid PKCS#7 padding",
             Self::InvalidKey => "malformed public key",
+            Self::AuthenticationFailed => "authentication check does not match",
         })
     }
 }

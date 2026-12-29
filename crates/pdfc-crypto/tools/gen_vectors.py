@@ -17,6 +17,9 @@ for empty):
   T <id> <result> <message> <signature> [flags]
   M <id> <result> <key> <message> <tag>               HMAC; the tag may be cut short
   D <id> <result> <secret> <salt> <info> <size> <key> HKDF
+  A <id> <result> <key> <nonce> <associated> <message> <ciphertext> <tag>
+                                        AES-GCM, 96-bit nonces and 128-bit tags only
+  W <id> <result> <wrapping key> <key data> <wrapped>   AES key wrap (RFC 3394)
 """
 import json
 import pathlib
@@ -32,6 +35,7 @@ SELECTION = [
     "ed25519_test", "ed448_test",
     "hmac_sha1_test", "hmac_sha256_test", "hmac_sha512_test", "hmac_sha3_256_test",
     "hkdf_sha256_test", "hkdf_sha512_test",
+    "aes_gcm_test", "aes_wrap_test",
 ]
 HASHES = {"SHA-1": "sha1", "SHA-256": "sha256", "SHA-384": "sha384", "SHA-512": "sha512",
           "SHA3-256": "sha3-256", "SHA3-384": "sha3-384", "SHA3-512": "sha3-512", "SHAKE256": "shake256"}
@@ -101,6 +105,18 @@ def convert(path):
                 lines.append(f"D\t{test['tcId']}\t{test['result']}\t{hexa(test['ikm'])}\t{hexa(test['salt'])}\t"
                              f"{hexa(test['info'])}\t{test['size']}\t{hexa(test['okm'])}")
             continue
+        elif kind == "KeywrapTest":
+            for test in group["tests"]:
+                lines.append("\t".join(["W", str(test["tcId"]), test["result"]] + [
+                    hexa(test[field]) for field in ("key", "msg", "ct")]))
+            continue
+        elif kind == "AeadTest":
+            if group["ivSize"] != 96 or group["tagSize"] != 128:
+                continue
+            for test in group["tests"]:
+                lines.append("\t".join(["A", str(test["tcId"]), test["result"]] + [
+                    hexa(test[field]) for field in ("key", "iv", "aad", "msg", "ct", "tag")]))
+            continue
         else:
             return None
         for test in group["tests"]:
@@ -116,7 +132,7 @@ def main():
         out = pathlib.Path(sys.argv[sys.argv.index("--all") + 1])
         names = sorted(p.stem for p in source.glob("*.json")
                        if p.stem.startswith(("rsa_signature_", "rsa_pss_", "ecdsa_", "ed25519", "ed448",
-                                             "hmac_sha", "hkdf_sha"))
+                                             "hmac_sha", "hkdf_sha", "aes_gcm_test", "aes_wrap_test"))
                        and "p1363" not in p.stem and "webcrypto" not in p.stem)
     else:
         out, names = crate / "tests" / "data", SELECTION
@@ -127,7 +143,7 @@ def main():
         if lines is None:
             continue
         (out / f"{name.removesuffix('_test')}.tsv").write_text("\n".join(lines) + "\n")
-        total += sum(line.startswith(("T\t", "M\t", "D\t")) for line in lines)
+        total += sum(line.startswith(("T\t", "M\t", "D\t", "A\t", "W\t")) for line in lines)
     print(f"{total} tests written to {out}")
 
 

@@ -16,6 +16,7 @@ use std::io::Write;
 
 use crate::dictionary::Dictionary;
 use crate::document::Document;
+use crate::encryption::integrity;
 use crate::encryption::write::{EncryptionSettings, Encryptor};
 use crate::error::{Error, Result};
 use crate::filters::encode_png_up;
@@ -103,7 +104,7 @@ impl<'a> Document<'a> {
     /// ```
     pub fn save_encrypted(&self, settings: &EncryptionSettings) -> Result<Vec<u8>> {
         let mut encryptor = self.encryptor(settings)?;
-        Ok(self.serialize(false, false, Some(&mut encryptor)))
+        integrity_fits(settings, self.serialize(false, false, Some(&mut encryptor)))
     }
 
     /// The document serialised like [`Document::save_modern`] (object
@@ -115,13 +116,18 @@ impl<'a> Document<'a> {
     /// As for [`Document::save_encrypted`].
     pub fn save_modern_encrypted(&self, settings: &EncryptionSettings) -> Result<Vec<u8>> {
         let mut encryptor = self.encryptor(settings)?;
-        Ok(self.serialize(true, true, Some(&mut encryptor)))
+        integrity_fits(settings, self.serialize(true, true, Some(&mut encryptor)))
     }
 
     fn encryptor(&self, settings: &EncryptionSettings) -> Result<Encryptor> {
         if self.is_encrypted() || self.encryption.is_some() {
             return Err(Error::Unsupported(
                 "encrypting a document that is still encrypted",
+            ));
+        }
+        if settings.integrity_check && !settings.algorithm.is_aes256() {
+            return Err(Error::Unsupported(
+                "an integrity code with an algorithm older than AES-256",
             ));
         }
         Ok(Encryptor::new(settings, self.trailer.get(b"ID").ok()))
@@ -218,6 +224,12 @@ impl<'a> Document<'a> {
                 .collect::<Vec<_>>();
             trailer.set("ID", Object::Array(id_array));
         }
+        // ISO/TS 32004: room for the integrity code, filled in below once
+        // every other byte of the file is final.
+        let integrity = crypt.as_deref().and_then(|encryptor| encryptor.integrity);
+        if integrity.is_some() {
+            trailer.set("AuthCode", integrity::placeholder());
+        }
         // Objects still inside unread (encrypted) object streams keep their place.
         if let Some(pending) = self.encryption.as_ref().and_then(|s| s.pending.as_ref()) {
             for item in pending {
@@ -249,6 +261,14 @@ impl<'a> Document<'a> {
             write_xref_stream(&mut out, &mut locations, xref_number, &trailer);
         } else {
             write_xref_table(&mut out, &locations, &trailer);
+        }
+        if let Some((key, mac_key)) = integrity {
+            let mut needle = Vec::new();
+            write_object(&mut needle, &Object::Dictionary(integrity::placeholder()));
+            // Fails only for a file of 10 GB or more, which the callers
+            // refuse.
+            let filled = integrity::fill(&mut out, &needle, &key, &mac_key);
+            debug_assert!(filled || out.len() as u64 >= 10_000_000_000);
         }
         out
     }
@@ -286,9 +306,21 @@ impl<'a> Document<'a> {
                     | b"Filter"
                     | b"DecodeParms"
                     | b"Length"
+                    // The integrity code of the input file (ISO/TS 32004)
+                    // does not fit any other file.
+                    | b"AuthCode"
             )
         })
     }
+}
+
+/// The integrity code's byte range is written into ten digits per number.
+/// A larger file cannot carry one from this writer.
+fn integrity_fits(settings: &EncryptionSettings, file: Vec<u8>) -> Result<Vec<u8>> {
+    if settings.integrity_check && file.len() as u64 >= 10_000_000_000 {
+        return Err(Error::Limit("file size for an integrity code"));
+    }
+    Ok(file)
 }
 
 /// Bytes hashed from each end of the body for a generated file identifier.

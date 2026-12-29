@@ -419,6 +419,54 @@ fn aes_cbc(h: &mut Harness) {
     });
 }
 
+/// AES-256 in Galois/Counter Mode, as the `/AESV4` crypt filter of ISO/TS
+/// 32003 uses it: one megabyte under one nonce, and the same megabyte as
+/// 256 strings of 4 KiB, which is nearer to a PDF's many small streams.
+/// These races stand alone for now.
+fn aes_gcm(h: &mut Harness) {
+    let cipher = pdfc_crypto::aes::Aes::new(&[7u8; 32]).expect("key");
+    let nonce = [9u8; 12];
+    let plain = random_bytes(1 << 20);
+    let sealed = cipher.gcm_encrypt(&nonce, b"", &plain).expect("seal");
+    let pieces: Vec<Vec<u8>> = plain
+        .chunks(4096)
+        .map(|piece| cipher.gcm_encrypt(&nonce, b"", piece).expect("seal"))
+        .collect();
+
+    let mut group = h.group("aes256-gcm-decrypt-1MB");
+    group
+        .throughput(Throughput::Bytes(plain.len() as u64))
+        .ours("pdfc-crypto", || {
+            cipher
+                .gcm_decrypt(&nonce, b"", black_box(&sealed))
+                .expect("open")
+        });
+    drop(group);
+    let mut group = h.group("aes256-gcm-encrypt-1MB");
+    group
+        .throughput(Throughput::Bytes(plain.len() as u64))
+        .ours("pdfc-crypto", || {
+            cipher
+                .gcm_encrypt(&nonce, b"", black_box(&plain))
+                .expect("seal")
+        });
+    drop(group);
+    let mut group = h.group("aes256-gcm-decrypt-256x4KiB");
+    group
+        .throughput(Throughput::Bytes(plain.len() as u64))
+        .ours("pdfc-crypto", || {
+            pieces
+                .iter()
+                .map(|piece| {
+                    cipher
+                        .gcm_decrypt(&nonce, b"", black_box(piece))
+                        .expect("open")
+                        .len()
+                })
+                .sum::<usize>()
+        });
+}
+
 /// Whole signed PDFs from pdfc-sign's test files: load the document, find
 /// the signature, check the byte range, the container, the timestamp and
 /// the path to the trusted root. No other crate in this bench verifies PDF
@@ -523,6 +571,7 @@ fn main() {
     let mut h = Harness::from_args();
     hashes(&mut h);
     aes_cbc(&mut h);
+    aes_gcm(&mut h);
     signatures(&mut h);
     signed_pdfs(&mut h);
     h.finish();

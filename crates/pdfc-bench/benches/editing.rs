@@ -126,6 +126,41 @@ fn encrypt(h: &mut Harness, pdf: &[u8]) {
         pdfc_bench::baseline::editing::encrypt_aes256(black_box(pdf), "user", "owner", &key)
             .expect("encrypt")
     });
+    drop(group);
+
+    // The two extensions to PDF 2.0: AES-GCM (ISO/TS 32003) with an
+    // integrity code over the file (ISO/TS 32004), saved and opened again
+    // with the code checked. No other library in this bench has them.
+    let settings = EncryptionSettings {
+        algorithm: pdfc_core::EncryptionAlgorithm::Aes256Gcm,
+        integrity_check: true,
+        ..settings
+    };
+    let sealed = pdfc_ops::doc::open(pdf)
+        .expect("open")
+        .save_encrypted(&settings)
+        .expect("encrypt");
+    let mut group = h.group("encrypt-aes256-gcm-with-code/text-400p");
+    group
+        .throughput(Throughput::Bytes(pdf.len() as u64))
+        .sample_size(20)
+        .ours("pdfc-ops", || {
+            pdfc_ops::doc::open(black_box(pdf))
+                .expect("open")
+                .save_encrypted(&settings)
+                .expect("encrypt")
+        });
+    drop(group);
+    let mut group = h.group("open-aes256-gcm-check-code/text-400p");
+    group
+        .throughput(Throughput::Bytes(sealed.len() as u64))
+        .sample_size(20)
+        .ours("pdfc-ops", || {
+            pdfc_ops::doc::open_with_password(black_box(&sealed), b"user")
+                .expect("open")
+                .page_ids()
+                .len()
+        });
 }
 
 fn run_pdf_lib(mode: &str, pdf: &[u8], expected_pages: usize, quick: bool) -> Option<f64> {
