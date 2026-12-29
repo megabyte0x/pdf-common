@@ -72,6 +72,7 @@ fn findings_match_verapdf() {
         .lines()
         .filter(|line| !line.starts_with('#'));
     let mut wrong = Vec::new();
+    let mut names = Vec::new();
     for (part, standard, prefix) in [
         (UaPart::Ua1, Standard::Ua1, "ua1"),
         (UaPart::Ua2, Standard::Ua2, "ua2"),
@@ -79,6 +80,7 @@ fn findings_match_verapdf() {
         for (name, bytes) in cases::all(part) {
             if let Some(target) = &target {
                 std::fs::write(target.join(format!("{prefix}-{name}.pdf")), &bytes).unwrap();
+                names.push(format!("{prefix}-{name}"));
                 continue;
             }
             let report = check(&Document::load(&bytes).unwrap(), standard);
@@ -106,6 +108,9 @@ fn findings_match_verapdf() {
                 wrong.push(format!("  theirs: {theirs}\n  ours:   {line}"));
             }
         }
+    }
+    if let Some(target) = target {
+        std::fs::write(target.join("names.txt"), names.join("\n")).unwrap();
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

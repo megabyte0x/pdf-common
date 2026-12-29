@@ -2,7 +2,7 @@
 
 Usage: accessibility.py MODE OUTPUT SAMPLES INPUT...
 
-`check` runs the PDF/UA checker pdfua, which knows 14 rules. `merge` runs
+`check` runs the PDF/UA checker pdfua, which knows 12 rules. `merge` runs
 qpdf through pikepdf, which is fast and drops the tags. The last result goes
 to OUTPUT; the median seconds per call are printed.
 """

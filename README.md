@@ -16,7 +16,8 @@ cargo add pdfc --features pdf,images
 | --- | --- | --- |
 | `pdf` | `pdfc-core`, `pdfc-crypto`, `pdfc-ops` | Open, repair, decrypt, merge, split, edit and save PDFs |
 | `read` | `pdfc-core`, `pdfc-content`, `pdfc-text`, `pdfc-render`, `pdfc-raster` | Extract text and outlines, and turn pages into images |
-| `create` | `pdfc-build` | Build new PDFs with text, drawings, images and fonts |
+| `create` | `pdfc-build` | Build new PDFs with text, drawings, images and fonts, tagged for screen readers if you like |
+| `accessibility` | `pdfc-core`, `pdfc-ua` | Read a PDF's tags and check it against PDF/UA (not in 0.1.0 yet) |
 | `compress` | `pdfc-compress` | Shrink PDFs and convert them to PDF/A |
 | `images` | `pdfc-jpeg`, `pdfc-png`, `pdfc-webp`, `pdfc-jpx`, `pdfc-jbig2`, `pdfc-ccitt`, `pdfc-color` | JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles |
 | `fonts` | `pdfc-font`, `pdfc-shape`, `pdfc-encoding` | Fonts, text shaping and character encodings |
@@ -34,7 +35,7 @@ A group also brings in the crates it's built on. For example, `read` needs the i
 | `pdfc-flate` | flate2, miniz_oxide, zlib-rs, crc32fast, adler2 (Rust); pako (JS) | Raw DEFLATE and zlib compress/decompress (levels 0–9), CRC-32, Adler-32, output limits, tolerant mode for truncated PDF streams |
 | `pdfc-crypto` | md-5, sha2, aes, cbc, ecb (via lopdf); spark-md5 (JS) | MD5, SHA-256/384/512, RC4, constant-time AES-128/192/256 with hardware acceleration and a bit-sliced fallback, CBC/ECB, for PDF security handlers and fingerprints |
 | `pdfc-core` | lopdf 0.47, nom, weezl | PDF object model, hardened parser (xref tables and streams, object streams, incremental updates, xref recovery), filters (Flate + predictors, LZW, ASCIIHex, ASCII85, RunLength), Standard Security Handler decryption R2–R6, classic and compressed (object-stream) writer |
-| `pdfc-ops` | lopdf, pdf-lib, coherentpdf, PyMuPDF | Size analysis, merge, rotation, page selection and splitting, crop and scale, imposition, stamps, redaction, bookmarks, labels, metadata and attachments. Encryption on save lives in `pdfc-core` |
+| `pdfc-ops` | lopdf, pdf-lib, coherentpdf, PyMuPDF | Size analysis, merge and page extraction that keep tags, rotation, page selection and splitting, crop and scale, imposition, stamps, redaction, bookmarks, labels, metadata and attachments. Encryption on save lives in `pdfc-core` |
 | `pdfc-wasm` | wasm-bindgen | Selected PDF operations over a small C ABI without wasm-bindgen glue |
 | `pdfc-zip` | jszip, `zip` | ZIP reader and writer, stored/deflate, ZIP64, zip-slip path checks, EPUB-safe `mimetype` layout |
 | `pdfc-jpeg` | MozJPEG, jpeg-encoder, jpeg-decoder, zune-jpeg | Baseline and progressive encoding, sequential and progressive Huffman decoding, scaling, metadata and JFIF density patching |
@@ -50,7 +51,8 @@ A group also brings in the crates it's built on. For example, `read` needs the i
 | `pdfc-content` | PDF content interpreter | Page traversal, graphics state, images and nested form events |
 | `pdfc-text` | pdf.js, PyMuPDF | Text, glyph positions, outlines and destinations |
 | `pdfc-render` | PDFium, pdf.js | Rasterize page content with embedded or caller-supplied fonts |
-| `pdfc-build` | pdf-lib, jsPDF | Drawing, fonts, images, embedded pages and basic HTML text |
+| `pdfc-build` | pdf-lib, jsPDF, krilla | Drawing, fonts, images, embedded pages and basic HTML text, and [tagged PDF/UA documents](docs/ACCESSIBILITY.md) |
+| `pdfc-ua` | veraPDF | Structure tree reader and [PDF/UA-1 and PDF/UA-2 checks](docs/ACCESSIBILITY.md) of what software can test |
 | `pdfc-compress` | Ghostscript | Stream recompression, optional JPEG downsampling and font subsetting, and a [closed PDF/A subset](docs/MEG-117.md) |
 | `pdfc-office` | LibreOffice | [DOCX, XLSX and PPTX conversion and limits](docs/MEG-117.md) |
 | `pdfc-ccitt` | T.4 / T.6 | Group 3 and Group 4 monochrome fax decoding |
@@ -101,7 +103,7 @@ cargo bench -p pdfc-bench --bench pdf     # PDF load, size analysis, merge, rota
 
 [Benchmarks in plain words](docs/BENCHMARKS.md) · [Intel x86-64 results](docs/benchmarks/RESULTS-x86.md) · [Apple M2 results](docs/benchmarks/RESULTS.md) · [References' own benchmarks](docs/benchmarks/UPSTREAM.md) · [What the speed is worth](docs/WHY-PDF-COMMON.md) · [Showcase site](https://pdfc.megabyte.sh)
 
-The other groups are `flate`, `crypto`, `zip`, `jpeg`, `jpeg_decode`, `png`, `webp`, `encoding`, `font`, `raster`, `sanitize`, `http`, `pptx`, `ocr`, `editing`, `creation` and `reading`. Compiling a benchmark does not establish a speedup.
+The other groups are `flate`, `crypto`, `zip`, `jpeg`, `jpeg_decode`, `png`, `webp`, `encoding`, `font`, `raster`, `sanitize`, `http`, `pptx`, `ocr`, `editing`, `creation`, `reading` and `accessibility`. Compiling a benchmark does not establish a speedup.
 
 ## Licence
 

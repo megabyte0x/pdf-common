@@ -1,9 +1,9 @@
 //! Carrying tags (ISO 32000-2 §14.7, §14.8) through merges and page
 //! extraction.
 //!
-//! [`SourceStructure`] reads the structure tree, parent tree, role and class
+//! `SourceStructure` reads the structure tree, parent tree, role and class
 //! maps, namespaces and bookmarks of one input and decides which elements
-//! survive a page selection. [`StructureOutput`] combines several of them:
+//! survive a page selection. `StructureOutput` combines several of them:
 //! parent-tree keys are renumbered, clashing element IDs, roles and classes
 //! are renamed, and equal namespaces are shared. Inputs without tags never
 //! reach this module.

@@ -23,6 +23,10 @@ Versions below were checked on 2026-12-14 against crates.io, npm, PyPI and Homeb
 | Page rendering | `reading` | PDFium chromium/8206 in process; for the font pages, PDFium through pypdfium2 5.15.2 | lopdf 0.48.0 + tiny-skia 0.12.0; PyMuPDF 2.2, pdf.js 6.5.438 | lopdf + tiny-skia, and PyMuPDF, PDFium and pdf.js all as targets |
 | PDF creation | `creation` | pdf-lib 1.17.1 | lopdf 0.48.0 | lopdf as target |
 | PDF compression | `creation` | Ghostscript 10.08.1 | none | Ghostscript version refresh |
+| Creating tagged PDF/UA files | `accessibility` | krilla 0.8.2 (Typst's PDF writer) | same; iText 9.8.2 (Java) | none |
+| Merging and extracting tagged files | `accessibility` | PDFBox 3.0.8 (Java) | iText 9.8.2; qpdf 12.4.4 through pikepdf, which drops the tags | none |
+| PDF/UA checks | `accessibility` | veraPDF 1.30.4 (Java) | pdfua 0.1.3 (Python, 12 rules) | none |
+| Reading the structure tree | `accessibility` | PDFBox 3.0.8 | none | none |
 | Office to PDF | `creation` | LibreOffice 26.8.3 | none | LibreOffice version refresh |
 | PPTX writing | `pptx` | pptxgenjs 4.0.1 | none | pptxgenjs 3.12.0 |
 | MD5, SHA-256, SHA-512, AES-256-CBC | `crypto` | OpenSSL 3.5.10 | md-5 0.11.0, sha2 0.11.3, aes 0.9.4 + cbc 0.2.1 | RustCrypto as target |
@@ -53,4 +57,5 @@ Versions below were checked on 2026-12-14 against crates.io, npm, PyPI and Homeb
 - **JBIG2:** the industry decoder is jbig2dec (C, used by MuPDF and Ghostscript), but its Rust bindings were last released in 2020. hayro-jbig2 is the most-adopted maintained option.
 - **CCITT:** libtiff has no maintained Rust binding that exposes its fax decoder, so the target is `fax`, the CCITT decoder that the `tiff` and `image` crates use.
 - **ZIP, HTML sanitization, HTTP, text encodings and PNG:** the most-adopted implementation is itself a Rust crate, so the target and the Rust context are the same.
+- **Accessibility:** the Java and Python references time themselves inside a warm process, so their start-up isn't counted. iText is AGPL-3.0 and also lays the text out, so it is shown for comparison only. The versions were checked on 2026-12-29 and are pinned in `crates/pdfc-bench/helpers/accessibility/pom.xml` and `crates/pdfc-bench/requirements.txt`.
 - **External processes:** Ghostscript, LibreOffice, Tesseract, pdf-lib and pptxgenjs run as separate processes. Their timings include process startup unless the harness times inside the process; each bench file says which.

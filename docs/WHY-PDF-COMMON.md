@@ -39,7 +39,7 @@ That means less CPU time per job generally means less battery used. **We have no
 
 ## 4. Space
 
-- **No C libraries to ship.** All 27 library crates depend only on each other and the Rust standard library (checked by `scripts/check-no-external-deps.py`). An app doesn't need to bundle zlib, libjpeg-turbo, libwebp, FreeType, HarfBuzz, OpenSSL or qpdf builds for each platform.
+- **No C libraries to ship.** All 28 library crates depend only on each other and the Rust standard library (checked by `scripts/check-no-external-deps.py`). An app doesn't need to bundle zlib, libjpeg-turbo, libwebp, FreeType, HarfBuzz, OpenSSL or qpdf builds for each platform.
 - **Runs in the browser.** The WebAssembly build of the PDF open/merge/rotate/analyse crates (`pdfc-wasm`, which includes `pdfc-core` and `pdfc-ops`) is **566,614 bytes** (`--profile wasm`, measured 2026-12-23). Files processed this way never leave the user's device.
 - **Memory.** Peak memory against the references was **not** measured in this round, so we make no memory claim. Our own peak heap per input size is charted in [benchmarks/README.md](benchmarks/README.md#memory).
 
@@ -55,7 +55,7 @@ Two of the libraries pdf-common replaces had such bugs used in real attacks:
 - **libwebp**, CVE-2023-4863: a heap buffer overflow, reported as actively exploited ([CSA Singapore](https://www.csa.gov.sg/alerts-and-advisories/alerts/al-2023-118/), [OSV](https://osv.dev/vulnerability/CVE-2023-4863)).
 - **FreeType**, CVE-2025-27363: an out-of-bounds write when parsing font files, in FreeType 2.13.0 and earlier, which Meta said "may have been exploited in the wild" ([SecurityWeek](https://www.securityweek.com/freetype-zero-day-being-exploited-in-the-wild/), [Red Hat](https://access.redhat.com/security/cve/CVE-2025-27363)).
 
-**What pdf-common does and doesn't promise.** 17 of the 27 library crates contain no `unsafe` code. Eight use it for processor-specific speed-ups, each with a written safety argument and a plain fallback that tests check gives identical output; `pdfc-wasm` and `pdfc-http` use it for their C interfaces. That is 198 `unsafe` blocks in total, counted on 2026-12-23. Every crate caps memory, loop counts and nesting on untrusted input ([TIGERSTYLE.md](TIGERSTYLE.md)). That lowers the risk; it doesn't make bugs impossible, and pdf-common hasn't had an outside security audit.
+**What pdf-common does and doesn't promise.** 18 of the 28 library crates contain no `unsafe` code. Eight use it for processor-specific speed-ups, each with a written safety argument and a plain fallback that tests check gives identical output; `pdfc-wasm` and `pdfc-http` use it for their C interfaces. That is 198 `unsafe` blocks in total, counted on 2026-12-23. Every crate caps memory, loop counts and nesting on untrusted input ([TIGERSTYLE.md](TIGERSTYLE.md)). That lowers the risk; it doesn't make bugs impossible, and pdf-common hasn't had an outside security audit.
 
 ## 6. Crate by crate
 

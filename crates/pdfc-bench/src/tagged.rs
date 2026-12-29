@@ -76,16 +76,13 @@ fn row_top(row: usize) -> f64 {
     560. + 16. * row as f64
 }
 
-/// The report made by pdfc-build. Without `tagged`, the same drawing goes
+/// The report made by pdfc-build. Without a `part`, the same drawing goes
 /// into a file without tags.
 #[must_use]
-pub fn pdfc_report(font: &[u8], pages: usize, tagged: bool) -> Vec<u8> {
+pub fn pdfc_report(font: &[u8], pages: usize, part: Option<UaPart>) -> Vec<u8> {
     let mut pdf = Builder::new();
     let face = pdf.embed_font(font, CHARACTERS).expect("font");
-    let root = tagged.then(|| {
-        pdf.start_tagging(UaPart::Ua1, "Report", "en")
-            .expect("tagging")
-    });
+    let root = part.map(|part| pdf.start_tagging(part, "Report", "en").expect("tagging"));
     let group = |pdf: &mut Builder, parent: Option<TagHandle>, role: Role<'_>| {
         parent.map(|parent| pdf.tag(parent, role).expect("tag"))
     };
@@ -156,7 +153,7 @@ pub fn pdfc_report(font: &[u8], pages: usize, tagged: bool) -> Vec<u8> {
         element(&mut pdf, root, Role::Figure { alt: "A bar" });
         pdf.rectangle(page, [LEFT, HEIGHT - 740., 200., 30.], BLACK, true)
             .expect("bar");
-        if tagged {
+        if part.is_some() {
             pdf.select_artifact(Artifact::Footer).expect("artifact");
         }
         let text = |pdf: &mut Builder, value: &str| {

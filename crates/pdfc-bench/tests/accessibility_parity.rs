@@ -3,6 +3,7 @@
 #![allow(clippy::expect_used)]
 
 use pdfc_bench::tagged::{element_count, font_bytes, krilla_report, pdfc_report};
+use pdfc_build::UaPart;
 use pdfc_core::Document;
 use pdfc_ua::{Standard, StructureTree, check};
 
@@ -30,7 +31,7 @@ fn both_reports_hold_the_same_document() {
         return; // The benchmark is skipped too.
     };
     for pages in [1, 3] {
-        let ours = pdfc_report(&font, pages, true);
+        let ours = pdfc_report(&font, pages, Some(UaPart::Ua1));
         let theirs = krilla_report(&font, pages);
         let ours = Document::load(&ours).expect("load");
         let theirs = Document::load(&theirs).expect("load");

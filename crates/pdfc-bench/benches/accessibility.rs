@@ -14,6 +14,7 @@ use std::{env, fs, hint::black_box};
 
 use pdfc_bench::harness::Harness;
 use pdfc_bench::tagged::{element_count, font_bytes, krilla_report, pdfc_report};
+use pdfc_build::UaPart;
 use pdfc_core::Document;
 use pdfc_ua::{Standard, StructureTree, check};
 
@@ -106,7 +107,9 @@ fn create(h: &mut Harness, font: &[u8]) {
         let quick = group.is_quick();
         group
             .sample_size(20)
-            .ours("pdfc-build", || pdfc_report(black_box(font), pages, true))
+            .ours("pdfc-build", || {
+                pdfc_report(black_box(font), pages, Some(UaPart::Ua1))
+            })
             .reference("krilla", || krilla_report(black_box(font), pages))
             .context_external("itext", || {
                 let pages = pages.to_string();
@@ -117,7 +120,7 @@ fn create(h: &mut Harness, font: &[u8]) {
             })
             // What the tags cost: the same drawing without them.
             .context("pdfc-build-untagged", || {
-                pdfc_report(black_box(font), pages, false)
+                pdfc_report(black_box(font), pages, None)
             });
     }
 }
@@ -153,7 +156,7 @@ fn merge(h: &mut Harness, report: &[u8], pages: usize) {
 }
 
 fn extract(h: &mut Harness, report: &[u8], pages: usize) {
-    let half: Vec<u32> = (1..=pages as u32 / 2).collect();
+    let half: Vec<u32> = (0..pages as u32 / 2).collect();
     let expected = element_count(pages / 2);
     let ours = pdfc_ops::extract_pages(report, &half).expect("extract");
     assert_eq!(elements(&ours), expected);
@@ -190,7 +193,7 @@ fn validate(h: &mut Harness, name: &str, pdf: &[u8], standard: Standard) {
             Some(seconds)
         });
     if standard == Standard::Ua1 {
-        group.context_external("pdfua-14-rules", || Some(python("check", quick, &[pdf])?.0));
+        group.context_external("pdfua-12-rules", || Some(python("check", quick, &[pdf])?.0));
     }
 }
 
@@ -217,8 +220,8 @@ fn main() {
     };
     let mut h = Harness::from_args();
     create(&mut h, &font);
-    let report = pdfc_report(&font, 20, true);
-    let large = pdfc_report(&font, 200, true);
+    let report = pdfc_report(&font, 20, Some(UaPart::Ua1));
+    let large = pdfc_report(&font, 200, Some(UaPart::Ua1));
     merge(&mut h, &report, 20);
     extract(&mut h, &large, 200);
     validate(&mut h, "report-20p", &report, Standard::Ua1);
@@ -229,6 +232,8 @@ fn main() {
         &krilla_report(&font, 20),
         Standard::Ua1,
     );
+    let modern = pdfc_report(&font, 20, Some(UaPart::Ua2));
+    validate(&mut h, "report-20p", &modern, Standard::Ua2);
     read_tree(&mut h, &large, 200);
     h.finish();
 }
