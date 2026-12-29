@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("usage: decode DATA WIDTH HEIGHT [options]".into());
     };
     let data = fs::read(data)?;
-    let (width, height) = (width.parse()?, height.parse()?);
+    let (width, height): (u32, u32) = (width.parse()?, height.parse()?);
     let mut best = f64::INFINITY;
     let mut result = None;
     for _ in 0..repeat.max(1) {
@@ -56,7 +56,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let (Some(path), Ok(picture)) = (output, picture) {
         // PBM has black as one, PDF as zero.
         let mut file = format!("P4\n{width} {height}\n").into_bytes();
-        file.extend(picture.samples.iter().map(|sample| !sample));
+        let stride = width.div_ceil(8) as usize;
+        for row in picture.samples.chunks(stride) {
+            file.extend(row.iter().map(|sample| !sample));
+            if let Some(last) = file.last_mut() {
+                *last &= 0xff << (width.next_multiple_of(8) - width);
+            }
+        }
         fs::write(path, file)?;
     }
     Ok(())
