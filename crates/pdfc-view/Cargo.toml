@@ -4,7 +4,7 @@ description = "Draws any PDF page the way a viewer does: tolerant parsing, displ
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "Apache-2.0 AND OFL-1.1 AND BSD-3-Clause"
 repository.workspace = true
 readme.workspace = true
 
