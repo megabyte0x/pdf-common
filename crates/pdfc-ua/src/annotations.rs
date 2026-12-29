@@ -204,6 +204,8 @@ impl<'a> Checker<'a> {
         let own = rectangle(self.document, dict);
         let outside = match (own, bounds) {
             (Some(own), Some(page)) => {
+                // The page is only known this precisely.
+                let own = own.map(|edge| f64::from(edge as f32));
                 own[0] >= page[2] || own[2] <= page[0] || own[1] >= page[3] || own[3] <= page[1]
             }
             _ => false,
@@ -515,10 +517,11 @@ impl<'a> Checker<'a> {
         for _ in 0..FIELD_DEPTH_MAX {
             field.is_field |= dict.has(b"FT");
             if field.description.is_none() {
-                field.description = dict
-                    .get_deref(b"TU", self.document)
-                    .and_then(Object::as_str)
-                    .ok();
+                // A dictionary without a name under a field only shows it.
+                let is_own = dict.has(b"T") || !dict.has(b"Parent");
+                field.description = is_own
+                    .then_some(dict)
+                    .and_then(|dict| dict.get_deref(b"TU", self.document).ok()?.as_str().ok());
             }
             match dict
                 .get_deref(b"Parent", self.document)

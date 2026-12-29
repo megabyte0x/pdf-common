@@ -58,7 +58,7 @@ The libraries pdf-common rebuilds, what each crate covers, and where each one st
 | coherentpdf | AGPL-3.0-or-later | Page editing, splitting, merging, imposition and stamps | `pdfc-ops` | Also supports bookmarks, labels, attachments and metadata. Encryption on save in `pdfc-core` |
 | PyMuPDF | AGPL-3.0-only | Page boxes, redaction, image and font inventory | `pdfc-ops` | Redaction covers vector paths and shadings visually without removing them. Full text extraction and conversion pending |
 | Ghostscript | AGPL-3.0-only | Compression, PDF/A, rasterising | `pdfc-compress` | Stream recompression, JPEG downsampling, font subsetting and a [closed PDF/A subset](MEG-117.md). Rasterising is in `pdfc-render` |
-| veraPDF | GPL-3.0 or MPL-2.0 | PDF/UA-1 and PDF/UA-2 validation | `pdfc-ua` | [Covered rules and gaps](ACCESSIBILITY.md). No PDF/A profiles and no repair |
+| veraPDF | GPL-3.0 or MPL-2.0 | PDF/UA-1 and PDF/UA-2 validation | `pdfc-ua` | [Covered rules and gaps](ACCESSIBILITY.md). No PDF/A profiles. `pdfc_ua::tagging` adds tags, but nothing else is repaired |
 | PDFBox, iText | Apache-2.0, AGPL-3.0 | Merging and splitting tagged files | `pdfc-ops` | Tags, bookmarks and named destinations are kept. Tagged and untagged files don't mix |
 | krilla | MIT or Apache-2.0 | Creating tagged PDF/UA files | `pdfc-build` | [Tags for text, lists, tables, links, notes, figures, form fields and annotations](ACCESSIBILITY.md) |
 | Tesseract | Apache-2.0 | Printed text recognition with fast and best LSTM models | `pdfc-ocr` | Requires external traineddata. Word lists are supplied by the caller, not read from traineddata. No legacy engine or script detection |

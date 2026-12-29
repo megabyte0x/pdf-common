@@ -82,7 +82,32 @@ pub fn parse_content(data: &[u8]) -> Result<Vec<Operation>> {
 /// See [`parse_content`].
 pub fn parse_content_with(data: &[u8], limits: &ContentLimits) -> Result<Vec<Operation>> {
     let mut budget = u32::MAX;
-    parse_bounded(data, limits, &mut budget, false)
+    parse_bounded(data, limits, &mut budget, false, None)
+}
+
+/// As [`parse_content_with`], with the position just after each operation,
+/// so that something can be put between two of them without writing the rest
+/// anew.
+///
+/// ```
+/// use pdfc_core::content::{ContentLimits, parse_content_positions};
+///
+/// let (operations, ends) = parse_content_positions(b"q 1 0 0 RG Q", &ContentLimits::default())?;
+/// assert_eq!((operations.len(), ends), (3, vec![1, 10, 12]));
+/// # Ok::<(), pdfc_core::Error>(())
+/// ```
+///
+/// # Errors
+/// As [`parse_content_with`].
+pub fn parse_content_positions(
+    data: &[u8],
+    limits: &ContentLimits,
+) -> Result<(Vec<Operation>, Vec<usize>)> {
+    let mut budget = u32::MAX;
+    let mut ends = Vec::new();
+    let operations = parse_bounded(data, limits, &mut budget, false, Some(&mut ends))?;
+    debug_assert_eq!(operations.len(), ends.len());
+    Ok((operations, ends))
 }
 
 /// Parses an executable stream, charging nested operands to a shared budget.
@@ -93,7 +118,7 @@ pub fn parse_program(
     limits: &ContentLimits,
     budget: &mut u32,
 ) -> Result<Vec<Operation>> {
-    parse_bounded(data, limits, budget, true)
+    parse_bounded(data, limits, budget, true, None)
 }
 
 fn parse_bounded(
@@ -101,6 +126,7 @@ fn parse_bounded(
     limits: &ContentLimits,
     budget: &mut u32,
     strict: bool,
+    mut ends: Option<&mut Vec<usize>>,
 ) -> Result<Vec<Operation>> {
     let mut operations = Vec::with_capacity(limits.max_operations.min(data.len() / 8).min(4096));
     let mut operands: Vec<Object<'static>> = Vec::new();
@@ -149,12 +175,18 @@ fn parse_bounded(
         if token == b"BI" {
             let (image, after) = inline_image(data, pos, limits, budget)?;
             pos = after;
+            if let Some(ends) = &mut ends {
+                ends.push(pos);
+            }
             operations.push(Operation {
                 operator: b"BI".to_vec(),
                 operands: image,
             });
             operands.clear();
             continue;
+        }
+        if let Some(ends) = &mut ends {
+            ends.push(pos);
         }
         operations.push(Operation {
             operator: token.to_vec(),
@@ -245,7 +277,8 @@ fn inline_image(
         .or_else(|_| dict.get(b"Length"))
         .and_then(Object::as_i64)
         .ok()
-        .and_then(|length| usize::try_from(length).ok());
+        .and_then(|length| usize::try_from(length).ok())
+        .or_else(|| unfiltered_length(&dict));
     let end = declared
         .and_then(|length| start.checked_add(length))
         .filter(|&end| ends_with_ei(data, end))
@@ -260,6 +293,37 @@ fn inline_image(
     Ok((vec![Object::Dictionary(dict), image], after.min(data.len())))
 }
 
+/// The length of the data of an inline image without a filter, when its
+/// dictionary tells it. Such data may hold `EI` anywhere.
+fn unfiltered_length(dict: &Dictionary<'_>) -> Option<usize> {
+    let get = |short: &str, long: &str| {
+        dict.get(short.as_bytes())
+            .or_else(|_| dict.get(long.as_bytes()))
+            .ok()
+    };
+    if get("F", "Filter").is_some() {
+        return None;
+    }
+    let side = |value: Option<&Object<'_>>| usize::try_from(value?.as_i64().ok()?).ok();
+    let (width, height) = (side(get("W", "Width"))?, side(get("H", "Height"))?);
+    let is_mask = get("IM", "ImageMask").is_some_and(|mask| mask.as_bool().unwrap_or(false));
+    let bits = if is_mask {
+        1
+    } else {
+        let components = match get("CS", "ColorSpace")? {
+            Object::Array(_) => 1,
+            space => match space.as_name().ok()? {
+                b"G" | b"DeviceGray" | b"CalGray" => 1,
+                b"RGB" | b"DeviceRGB" | b"CalRGB" => 3,
+                b"CMYK" | b"DeviceCMYK" => 4,
+                _ => return None,
+            },
+        };
+        side(get("BPC", "BitsPerComponent"))?.checked_mul(components)?
+    };
+    width.checked_mul(bits)?.div_ceil(8).checked_mul(height)
+}
+
 /// `true` when white space then `EI` then white space (or the end) follow
 /// `end`.
 fn ends_with_ei(data: &[u8], end: usize) -> bool {
@@ -267,22 +331,37 @@ fn ends_with_ei(data: &[u8], end: usize) -> bool {
     data.get(at..at + 2) == Some(b"EI") && data.get(at + 2).is_none_or(|&b| !is_regular(b))
 }
 
+/// Bytes after an `EI` that must be text for it to end the image.
+const AFTER_EI: usize = 10;
+
 /// Finds the end of inline image data: the first `EI` preceded by white
-/// space and followed by white space or the end of the data.
+/// space and followed by white space or the end of the data, and then by
+/// something that can be content.
 fn find_ei(data: &[u8], start: usize) -> Option<usize> {
     let mut at = start;
+    // Taken when no `EI` has text after it.
+    let mut first = None;
     // Every pass advances `at` by at least one byte.
     while at + 2 <= data.len() {
-        let offset = data[at..].windows(2).position(|w| w == b"EI")?;
+        let Some(offset) = data[at..].windows(2).position(|w| w == b"EI") else {
+            break;
+        };
         let candidate = at + offset;
         let before_ok = candidate > start && is_whitespace(data[candidate - 1]);
         let after_ok = data.get(candidate + 2).is_none_or(|&b| is_whitespace(b));
+        let rest = &data[candidate + 2..data.len().min(candidate + 2 + AFTER_EI)];
+        let text = rest
+            .iter()
+            .all(|&b| is_whitespace(b) && b != 0 || (0x20..0x7F).contains(&b));
         if before_ok && after_ok {
-            return Some(candidate - 1);
+            if text {
+                return Some(candidate - 1);
+            }
+            first = first.or(Some(candidate - 1));
         }
         at = candidate + 1;
     }
-    None
+    first
 }
 
 /// Encodes operations as content-stream bytes, one operation per line.
@@ -349,6 +428,22 @@ mod tests {
         assert_eq!(ops[1].operands[1].as_str().unwrap(), b"\x00\xFF");
         let again = parse_content(&encode_content(&ops)).unwrap();
         assert_eq!(ops, again);
+    }
+
+    #[test]
+    fn inline_image_data_may_hold_its_end_marker() {
+        // The length follows from the size of an image without a filter.
+        let src = b"BI /W 2 /H 4 /CS /G /BPC 8 ID a EI b \x80\nEI Q";
+        let ops = parse_content(src).unwrap();
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0].operands[1].as_str().unwrap(), b"a EI b \x80");
+        // Otherwise text has to follow.
+        let src = b"BI /W 9 /H 9 /F /Fl ID a EI \x80\x81\nEI Q";
+        let ops = parse_content(src).unwrap();
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0].operands[1].as_str().unwrap(), b"a EI \x80\x81");
+        let ops = parse_content(b"BI /W 9 /H 9 /F /Fl ID a\nEI \x80").unwrap();
+        assert_eq!(ops[0].operands[1].as_str().unwrap(), b"a");
     }
 
     #[test]

@@ -7,7 +7,7 @@ An accessible PDF carries a second, hidden description of its pages: which text 
 - **PDF/UA-1** (ISO 14289-1) builds on PDF 1.7. Most tools and laws mean this one.
 - **PDF/UA-2** (ISO 14289-2:2024) builds on PDF 2.0.
 
-pdf-common can create tagged files, keep the tags through merging and page extraction, and check a file against either part.
+pdf-common can create tagged files, tag files that have no tags, keep the tags through merging and page extraction, and check a file against either part.
 
 **No software can declare a PDF accessible.** The Matterhorn Protocol, the PDF Association's checklist for PDF/UA-1, has 136 failure conditions. 87 can be tested by software and 47 need a person: does the description fit the picture, is the reading order right? (The other two have no specific test.) `pdfc_ua::HUMAN_CHECKS` lists what is left for a person.
 
@@ -60,7 +60,59 @@ fn ask_for_name(pdf: &mut Builder, document: Tag, page: usize, face: &Font) -> R
 - **Annotations:** `Builder::annotate` adds comments, highlights, underlines, strikeouts and attached files, each with a description.
 - **Looks:** every field and annotation is drawn with the document's own embedded fonts, so viewers don't have to substitute any.
 
-Not available: embedded pages, and tagging a file that already exists. A builder that never calls `start_tagging` writes the same bytes as before.
+Not available: embedded pages. A builder that never calls `start_tagging` writes the same bytes as before.
+
+## Tag a file that has no tags
+
+`pdfc_ua::tagging` reads a finished PDF, proposes tags for it, and writes them once you have gone over them. The pages look as before.
+
+```rust
+use pdfc_core::Document;
+use pdfc_ua::Standard;
+use pdfc_ua::tagging::{BlockKind, TagPlan, claim};
+
+fn tag(pdf: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut document = Document::load(pdf)?;
+    let mut plan = TagPlan::propose(&document)?;
+    plan.title = "Yearly report".into();
+    plan.language = "en".into();
+    for block in &mut plan.blocks {
+        if let BlockKind::Figure { alt } = &mut block.kind {
+            *alt = "Sales rose from 3 to 5 million".into();
+        }
+    }
+    assert!(plan.open_questions().is_empty());
+    plan.apply(&mut document, Standard::Ua1)?;
+    let report = claim(&mut document, Standard::Ua1)?;
+    println!("{} rules are still broken", report.findings.len());
+    Ok(document.save())
+}
+```
+
+1. `TagPlan::propose` lists the parts of the document in reading order, each with its text, its place and what it was taken for. **It guesses, so a person has to look it over:** change a block's `kind`, reorder blocks, join two, or remove one to make it decoration.
+2. `open_questions` names what software can't know: descriptions of figures and form fields, and the title and language when the document doesn't say.
+3. `apply` writes the tags, and `claim` checks the result. Only when no rule is broken does the document say that it follows PDF/UA.
+
+| Found by itself | How |
+| --- | --- |
+| Headings | Size, bold type, and the document's bookmarks |
+| Paragraphs, columns, lists in lists | Distance, indentation, bullets and numbers |
+| Tables | The lines between their cells, with merged cells. A table without lines comes out as paragraphs |
+| Tables of contents | Page numbers at the end of the lines |
+| Figures | Images, and drawings with curves or slanted lines |
+| Decoration | Page numbers, running heads, rules, backgrounds, and logos on many pages |
+| Links, form fields, comments | Their place, with the text they cover or stand beside |
+
+Tagging doesn't add what was never there. Scans need text recognition first, and a file whose fonts are not embedded or give no Unicode values can't follow PDF/UA. Files that are signed, encrypted or already tagged are refused.
+
+**Tried on 681 real files** from Python and Ubuntu packages, manuals, papers, forms and damaged samples among them:
+
+- 571 were tagged. 76 had tags already, 26 were signed or encrypted, and 8 were too damaged to read.
+- Every page of the 571 rendered pixel for pixel as before in MuPDF, except two files that MuPDF can't open and, for PDF/UA-2 only, one form whose fields are now drawn as the file has them.
+- With placeholder answers to the open questions, 286 pass our PDF/UA-1 check and 301 the one for PDF/UA-2. veraPDF agrees on all but four each, most of which it can't open.
+- The others lack things that tags can't add. The most frequent are fonts that are not embedded (151 files) and characters without a Unicode value (115 files).
+
+A manual of 537 pages with 24,492 blocks takes 0.29 s to read, 0.23 s to tag and 0.18 s to check.
 
 ## Merge and extract
 
@@ -111,8 +163,9 @@ Not checked and not reported, both for PDF/UA-2 only:
 
 [veraPDF](https://verapdf.org) is the open validator the PDF Association supports. It served as an independent reference and is not part of any crate.
 
-- 680 small documents, most with one mistake, for both parts: the same rules are reported for 653. The other 27 differ on purpose, each with its reason, in `crates/pdfc-ua/tests/verapdf.rs`.
+- 720 small documents, most with one mistake, for both parts: the same rules are reported for 693. The other 27 differ on purpose, each with its reason, in `crates/pdfc-ua/tests/verapdf.rs`.
 - 17 files made by Typst, WeasyPrint and LibreOffice, held against both parts: no difference.
+- 571 real files after [tagging them](#tag-a-file-that-has-no-tags): both tools could read 555 of them in full, and the same rules are reported for all but 8.
 - Files created by pdf-common, and merges of files that pass, pass veraPDF for the part they claim.
 
 To repeat the comparison after changing the documents:

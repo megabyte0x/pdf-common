@@ -706,12 +706,23 @@ pub fn cff_table(
     local: &[Vec<u8>],
     global: &[Vec<u8>],
 ) -> Vec<u8> {
+    cff_table_with_strings(charstrings, sids, local, global, &[])
+}
+
+/// As [`cff_table`], with a String INDEX, whose first string has SID 391.
+pub fn cff_table_with_strings(
+    charstrings: &[Vec<u8>],
+    sids: &[u16],
+    local: &[Vec<u8>],
+    global: &[Vec<u8>],
+    strings: &[Vec<u8>],
+) -> Vec<u8> {
     let header = [1u8, 0, 4, 4];
     let names = index(&[b"SyntheticSans-Regular".to_vec()]);
     // Top DICT: charset, CharStrings, Private (fixed size: 23 bytes).
     let top_len = 6 + 6 + 11;
     let top_index_len = 2 + 1 + 8 + top_len;
-    let strings = index(&[]);
+    let strings = index(strings);
     let gsubrs = index(global);
     let charset_at = header.len() + names.len() + top_index_len + strings.len() + gsubrs.len();
     let mut charset = W::default();
