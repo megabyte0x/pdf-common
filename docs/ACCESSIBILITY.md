@@ -187,14 +187,14 @@ java -cp '/tmp/ua-lib/*' Verdicts.java /tmp/ua-cases > ../../../pdfc-ua/tests/ve
 | Feature | Today |
 | --- | --- |
 | Open files that say 2.0, in the header or the catalog | Yes |
-| AES-256 encryption (revision 6) | Read and write. Passwords aren't normalized (SASLprep) |
+| AES-256 encryption (revision 6) | Read and write, with passwords prepared (SASLprep) in `pdfc-ops` |
 | UTF-8 text strings | Yes |
 | Structure namespaces and structure destinations | Created, kept when merging, and checked |
 | Containment rules for tags (ISO/TS 32005) | Checked |
 | Black point compensation | Accepted and ignored when rendering |
 | Page-level output intents, black point aware color, spectral data | No |
 | Associated files, document parts, rich media, geospatial data | Kept where a file is only rewritten. No interface for them |
-| Digital signatures, AES-GCM and integrity protection (ISO/TS 32003 and 32004) | No |
+| Digital signatures, AES-GCM and integrity protection (ISO/TS 32003 and 32004) | Yes; see [PDF 2.0 in pdf-common](PDF20.md) for what each covers |
 
 Files are written as PDF 2.0 only for PDF/UA-2.
 

@@ -4,9 +4,11 @@
 //! Public-key handlers and unknown revisions are reported as
 //! [`Error::Unsupported`]. Encryption on save lives in [`write`].
 
+pub(crate) mod integrity;
 mod standard;
 pub(crate) mod write;
 
+use pdfc_crypto::aes::GCM_NONCE_LEN;
 use pdfc_crypto::{aes, md5, rc4};
 
 use crate::dictionary::Dictionary;
@@ -30,7 +32,8 @@ pub enum PasswordKind {
 pub struct DecryptionInfo {
     /// The password that authenticated.
     pub password: PasswordKind,
-    /// Standard security handler revision (`/R`, 2..=6).
+    /// Standard security handler revision (`/R`, 2..=7; 7 is AES-GCM,
+    /// ISO/TS 32003).
     pub revision: u8,
     /// The `/P` value as permissions (what the user password allows).
     pub permissions: Permissions,
@@ -48,13 +51,16 @@ enum CryptMethod {
     Rc4,
     AesV2,
     AesV3,
+    /// AES-256 in Galois/Counter Mode (ISO/TS 32003): a 12-byte nonce, the
+    /// ciphertext, then a 16-byte tag.
+    AesV4,
 }
 
 /// A ready-to-use decryptor holding the file key.
 pub(crate) struct SecurityHandler {
     key: Vec<u8>,
-    // AESV3 uses the file key itself for every object, so its key schedule
-    // is expanded once, here, and not once per string and stream.
+    // AESV3 and AESV4 use the file key itself for every object, so its key
+    // schedule is expanded once, here, and not once per string and stream.
     file_cipher: Option<Box<aes::Aes>>,
     strings: CryptMethod,
     streams: CryptMethod,
@@ -68,6 +74,7 @@ pub(crate) struct SecurityHandler {
     revision: u8,
     permissions: i64,
     algorithm: Option<EncryptionAlgorithm>,
+    integrity: integrity::IntegrityState,
 }
 
 fn bytes_of<'a>(dict: &'a Dictionary<'_>, key: &[u8]) -> &'a [u8] {
@@ -102,7 +109,7 @@ impl SecurityHandler {
                 let bytes = usize::try_from(length_bits / 8).unwrap_or(5).clamp(5, 16);
                 (CryptMethod::Rc4, CryptMethod::Rc4, Vec::new(), bytes)
             }
-            4 | 5 => {
+            4..=6 => {
                 let named = crypt_filters(encrypt)?;
                 let lookup = |key: &[u8]| -> Result<CryptMethod> {
                     let name = encrypt
@@ -111,7 +118,7 @@ impl SecurityHandler {
                         .unwrap_or(b"Identity");
                     find_method(&named, name)
                 };
-                let key_length = if version == 5 { 32 } else { 16 };
+                let key_length = if version == 4 { 16 } else { 32 };
                 if encrypt.has(b"EFF") {
                     embedded_files = Some(lookup(b"EFF")?);
                 }
@@ -130,13 +137,15 @@ impl SecurityHandler {
             first_id,
             encrypt_metadata,
         };
-        if (version == 5) != matches!(revision, 5 | 6) {
+        // `/V 5` goes with revisions 5 and 6, `/V 6` (AES-GCM, ISO/TS 32003)
+        // with revision 7.
+        if (version == 5) != matches!(revision, 5 | 6) || (version == 6) != (revision == 7) {
             return Err(Error::Unsupported("inconsistent /V and /R"));
         }
         let (key, password_kind) = standard::file_key(&params, password)?;
         let revision = u8::try_from(revision)
             .map_err(|_| Error::Unsupported("standard security handler revision"))?;
-        debug_assert!((2..=6).contains(&revision));
+        debug_assert!((2..=7).contains(&revision));
         let algorithm = match (version, streams) {
             (_, CryptMethod::Identity) => None,
             (1, _) => Some(EncryptionAlgorithm::Rc4_40),
@@ -148,11 +157,12 @@ impl SecurityHandler {
             (4, CryptMethod::AesV2) => Some(EncryptionAlgorithm::Aes128),
             (4, CryptMethod::Rc4) => Some(EncryptionAlgorithm::Rc4_128),
             (5, _) => Some(EncryptionAlgorithm::Aes256),
+            (6, _) => Some(EncryptionAlgorithm::Aes256Gcm),
             _ => None,
         };
-        // `/V` fixes the key length, and `/V 5` goes with revisions 5 and 6.
+        // `/V` fixes the key length.
         assert_eq!(key.len(), key_length);
-        let file_cipher = if version == 5 {
+        let file_cipher = if version >= 5 {
             aes::Aes::new(&key).ok().map(Box::new)
         } else {
             None
@@ -165,6 +175,17 @@ impl SecurityHandler {
                 encrypt_metadata,
             )
         });
+        // ISO/TS 32004: a salt in the encryption dictionary, or permission
+        // bit 13 clear, says that the file carries an integrity code.
+        let salt = bytes_of(encrypt, b"KDFSalt");
+        let integrity = integrity::IntegrityState {
+            key: (version >= 5 && !salt.is_empty())
+                .then(|| integrity::WrappingKey::derive(&key, salt))
+                .flatten(),
+            required: version >= 5
+                && (!salt.is_empty()
+                    || params.permissions & i64::from(write::P_INTEGRITY_OPTIONAL) == 0),
+        };
         Ok(Self {
             key,
             file_cipher,
@@ -178,7 +199,12 @@ impl SecurityHandler {
             revision,
             permissions: params.permissions,
             algorithm,
+            integrity,
         })
+    }
+
+    pub(crate) const fn integrity(&self) -> integrity::IntegrityState {
+        self.integrity
     }
 
     pub(crate) fn info(&self) -> DecryptionInfo {
@@ -198,10 +224,10 @@ impl SecurityHandler {
     }
 
     /// Per-object key (Algorithm 1) for RC4 and AESV2; the file key itself
-    /// for AESV3.
+    /// for AESV3 and AESV4.
     fn object_key(&self, (number, generation): ObjectId, method: CryptMethod) -> Vec<u8> {
         debug_assert!(matches!(self.key.len(), 5..=16 | 32));
-        if method == CryptMethod::AesV3 {
+        if matches!(method, CryptMethod::AesV3 | CryptMethod::AesV4) {
             return self.key.clone();
         }
         let mut hasher = md5::Md5::new();
@@ -220,6 +246,27 @@ impl SecurityHandler {
             CryptMethod::Identity => Ok(data.to_vec()),
             CryptMethod::Rc4 => {
                 rc4::rc4(&self.object_key(id, method), data).map_err(|_| Error::Decryption("RC4"))
+            }
+            CryptMethod::AesV4 => {
+                // An empty string may be stored as nothing at all.
+                if data.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let (Some((nonce, sealed)), Some(cipher)) =
+                    (data.split_first_chunk::<GCM_NONCE_LEN>(), &self.file_cipher)
+                else {
+                    return Err(Error::Decryption("AES-GCM data is too short"));
+                };
+                // Unlike the CBC methods, this one can tell changed or
+                // damaged data from good data, and says so.
+                cipher
+                    .gcm_decrypt(nonce, &[], sealed)
+                    .map_err(|error| match error {
+                        pdfc_crypto::CryptoError::AuthenticationFailed => {
+                            Error::Decryption("AES-GCM authentication tag does not match")
+                        }
+                        _ => Error::Decryption("AES-GCM data is too short"),
+                    })
             }
             CryptMethod::AesV2 | CryptMethod::AesV3 => {
                 let Some((iv, body)) = data.split_first_chunk::<16>() else {
@@ -316,6 +363,23 @@ impl SecurityHandler {
             CryptMethod::Identity => data.to_vec(),
             // Key lengths are 5 to 16 bytes, which RC4 accepts.
             CryptMethod::Rc4 => rc4::rc4(&self.object_key(id, method), data).unwrap_or_default(),
+            CryptMethod::AesV4 => {
+                // A fresh random nonce per string and stream. Random
+                // 96-bit nonces are sound for up to 2^32 messages under one
+                // key (NIST SP 800-38D section 8.3); a file key encrypts one
+                // saved file, which holds far fewer.
+                let nonce: [u8; GCM_NONCE_LEN] = rng.bytes();
+                let sealed = self
+                    .file_cipher
+                    .as_ref()
+                    .and_then(|cipher| cipher.gcm_encrypt(&nonce, &[], data).ok())
+                    .unwrap_or_default();
+                debug_assert!(sealed.len() >= aes::GCM_TAG_LEN);
+                let mut out = Vec::with_capacity(GCM_NONCE_LEN + sealed.len());
+                out.extend_from_slice(&nonce);
+                out.extend_from_slice(&sealed);
+                out
+            }
             CryptMethod::AesV2 | CryptMethod::AesV3 => {
                 let iv: [u8; 16] = rng.bytes();
                 // Keys are 16 or 32 bytes, which AES accepts.
@@ -447,6 +511,7 @@ fn crypt_filters(encrypt: &Dictionary<'_>) -> Result<Vec<(Vec<u8>, CryptMethod)>
             b"V2" => CryptMethod::Rc4,
             b"AESV2" => CryptMethod::AesV2,
             b"AESV3" => CryptMethod::AesV3,
+            b"AESV4" => CryptMethod::AesV4,
             _ => return Err(Error::Unsupported("crypt filter method")),
         };
         out.push((name.to_vec(), method));

@@ -100,6 +100,7 @@ pub mod xref;
 
 pub use dictionary::Dictionary;
 pub use document::{Document, MAX_PAGE_TREE_DEPTH};
+pub use encryption::integrity::Integrity;
 pub use encryption::write::{EncryptionAlgorithm, EncryptionSettings, Permissions};
 pub use encryption::{DecryptionInfo, PasswordKind};
 pub use error::{Error, Result};

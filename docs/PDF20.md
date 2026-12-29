@@ -94,7 +94,8 @@ second table.
 | ICC version 2 and 4 profiles | part | yes | n/a | 5 |
 | CAdES signatures, timestamps, long-term validation data | yes | part | yes | 6 |
 | The Brotli stream filter (extension), with the `brotli` feature | yes | yes | yes | 8 |
-| AES-GCM and the integrity check (extensions) | no | part | no | 8 |
+| AES-GCM encryption (extension, ISO/TS 32003) | yes | n/a | yes | 8 |
+| Integrity code over an encrypted file (extension, ISO/TS 32004) | part | n/a | yes | 8 |
 
 ## Writing PDF 2.0
 
@@ -198,6 +199,7 @@ goes through a signer the caller supplies.
 | SHA3-256, SHA3-384, SHA3-512, SHAKE256 | ISO/TS 32001 | `sha3` |
 | SHA-1, MD5 (reading old signatures only; `is_broken`) | PDF 1.x | `sha1`, `md5` |
 | HMAC and HKDF | ISO/TS 32004 (integrity check) | `hash` |
+| AES-GCM and AES key wrap | ISO/TS 32003 (encryption), ISO/TS 32004 | `aes` |
 
 Evidence: every vector of Project Wycheproof for these schemes, 18,206
 tests in 63 files, gives the expected answer; 5,340 of them are in
@@ -420,8 +422,54 @@ PDF 2.0 keeps one way to encrypt with a password: AES-256 (revision 6).
   reader what to do. `pdfc_ops::attach::encrypted_payload` finds and returns
   the payload; `wrap_encrypted_payload` turns a cover document into a
   wrapper.
-- **Not here yet:** certificate (public-key) encryption comes with the
-  signature work in stage 6, AES-GCM and the integrity check in stage 8.
+- **Not here yet:** certificate (public-key) encryption.
+
+### AES-GCM and the integrity code
+
+PDF's password encryption keeps a file secret but does not show whether it
+was changed: AES in CBC mode can be altered without the password. Two
+extensions to PDF 2.0 close that gap, and both are here.
+
+- **AES-GCM (ISO/TS 32003).** `EncryptionAlgorithm::Aes256Gcm` writes
+  `/V 6`, `/R 7` with the crypt filter method `/AESV4`: every string and
+  stream is a 12-byte nonce, the ciphertext and a 16-byte tag, under the
+  same key derivation as AES-256. A string or stream that was changed no
+  longer decrypts; the load fails with a reason that names the tag. Nonces
+  are random, which is sound for the number of strings and streams a file
+  holds.
+- **The integrity code (ISO/TS 32004).** `EncryptionSettings::integrity_check`
+  adds a message authentication code over the whole file, with either
+  AES-256 algorithm. The encryption dictionary gets a `/KDFSalt`, permission
+  bit 13 is cleared (the encrypted copy of the permissions protects that
+  bit), and the trailer gets `/AuthCode` with a byte range over everything
+  but the code. The code is a CMS `AuthenticatedData`: a random MAC key
+  wrapped under a key derived from the file key with HKDF-SHA-256, an
+  HMAC-SHA-256 over attributes that hold the SHA-256 of the file.
+  `Document::integrity(file)` checks it after decryption and answers
+  `Valid`, `Invalid` with a reason, `Missing` when the file calls for a code
+  and has none, `NotProtected`, or `AttachedToSignature`.
+- **Through pdfc-ops.** `doc::save_encrypted` needs a PDF 2.0 document for
+  either extension and declares it in the catalog
+  (`DeveloperExtension::aes_gcm()`, `integrity_protection()`).
+  `doc::open_with_password` and `open_bounded_with` check the code and
+  refuse a file whose code does not match or is missing where it is called
+  for; `OpenReport::integrity` carries the answer otherwise. pdfc-core
+  loads such a file without refusing, for a caller that wants to look.
+- **Who reads it.** pyHanko 0.38 opens the AES-GCM files written here and
+  accepts their integrity codes, and the files it writes open and check
+  here. qpdf 12 and MuPDF 1.28 do not have AES-GCM. A file with AES-256 in
+  CBC mode and a code opens in both as before; they do not look at the
+  code.
+- **Limits.** Only the stand-alone code is built and checked; a code
+  attached to a signature is reported and not checked. Codes are written
+  with SHA-256; SHA-384, SHA-512 and the SHA-3 family are accepted when
+  reading. Appending a revision to an encrypted file is refused, so a
+  code never goes stale that way. The writer puts the byte range into ten
+  digits per number, which limits a file with a code to 10 GB.
+- **Speed.** On x86-64 with AES-NI and the carry-less multiply
+  instruction AES-GCM runs at about 2 GiB/s, about a fifth of OpenSSL's
+  speed on the same machine. Without those instructions, and on ARM for
+  now, a table-free portable multiplier does about 0.25 GiB/s.
 
 ## The speed rule
 

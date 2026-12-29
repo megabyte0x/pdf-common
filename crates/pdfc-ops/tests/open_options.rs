@@ -40,6 +40,7 @@ fn encrypted(algorithm: EncryptionAlgorithm, user: &[u8], owner: &[u8]) -> Vec<u
         permissions: Permissions::ALL,
         encrypt_metadata: true,
         seed: Some(b"ops-open-options-seed".to_vec()),
+        integrity_check: false,
     };
     doc.save_modern_encrypted(&settings).unwrap()
 }
@@ -572,6 +573,7 @@ fn combined_encrypted_and_signed_repair() {
         permissions: Permissions::ALL,
         encrypt_metadata: true,
         seed: Some(b"combined-seed".to_vec()),
+        integrity_check: false,
     };
     let bytes = doc.save_modern_encrypted(&settings).unwrap();
 
@@ -602,6 +604,7 @@ fn aes256(user: &str, owner: &str) -> EncryptionSettings {
         permissions: Permissions::ALL,
         encrypt_metadata: true,
         seed: Some(b"saslprep test".to_vec()),
+        integrity_check: false,
     }
 }
 

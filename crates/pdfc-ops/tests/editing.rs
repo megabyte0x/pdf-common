@@ -268,6 +268,7 @@ fn encryption_through_ops() {
             },
             encrypt_metadata: true,
             seed: None,
+            integrity_check: false,
         };
         let bytes = doc.save_encrypted(&settings).unwrap();
         assert!(open(&bytes).is_err(), "{algorithm:?}");

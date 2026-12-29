@@ -395,6 +395,7 @@ fn decryption_info_reports_password_kind_algorithm_and_revision() {
             permissions: Permissions::ALL,
             encrypt_metadata: true,
             seed: Some(b"decryption-info-seed".to_vec()),
+            integrity_check: false,
         };
         let bytes = plain.save_encrypted(&settings).unwrap();
 
@@ -462,6 +463,7 @@ fn decryption_info_reports_permissions_for_r4_and_r6() {
             permissions: restricted,
             encrypt_metadata: false,
             seed: Some(b"perms-seed".to_vec()),
+            integrity_check: false,
         };
         let bytes = plain.save_encrypted(&settings).unwrap();
         let doc = Document::load_with(
@@ -488,6 +490,7 @@ fn decrypt_with_handles_wrong_password_retry_and_decode_limit() {
         permissions: Permissions::ALL,
         encrypt_metadata: true,
         seed: Some(b"decrypt-with-seed".to_vec()),
+        integrity_check: false,
     };
     let bytes = plain.save_modern_encrypted(&settings).unwrap();
 

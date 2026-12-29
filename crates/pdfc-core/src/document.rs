@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use crate::dictionary::Dictionary;
 use crate::encryption::DecryptionInfo;
+use crate::encryption::integrity::{self, Integrity, IntegrityState};
 use crate::error::{Error, Result};
 use crate::object::{Object, ObjectId};
 use crate::reader::{LoadOptions, Loader};
@@ -62,6 +63,8 @@ pub struct Document<'a> {
     pub(crate) was_encrypted: bool,
     pub(crate) decryption: Option<DecryptionInfo>,
     pub(crate) permissions_verified: Option<bool>,
+    /// What the integrity check needs, kept from decryption.
+    pub(crate) integrity: Option<IntegrityState>,
     pub(crate) encryption: Option<EncryptionState<'a>>,
 }
 
@@ -107,6 +110,7 @@ impl<'a> Document<'a> {
             was_encrypted: false,
             decryption: None,
             permissions_verified: None,
+            integrity: None,
             encryption: None,
         }
     }
@@ -168,6 +172,7 @@ impl<'a> Document<'a> {
             was_encrypted: self.was_encrypted,
             decryption: self.decryption,
             permissions_verified: self.permissions_verified,
+            integrity: self.integrity,
             encryption: self.encryption.map(|state| EncryptionState {
                 dict: state.dict.into_owned(),
                 object_id: state.object_id,
@@ -278,6 +283,47 @@ impl<'a> Document<'a> {
     #[must_use]
     pub const fn permissions_verified(&self) -> Option<bool> {
         self.permissions_verified
+    }
+
+    /// Checks the integrity code of an encrypted file (ISO/TS 32004, an
+    /// extension to PDF 2.0): a message authentication code over the whole
+    /// file that only someone with a password can make. `file` is the
+    /// buffer this document was loaded from.
+    ///
+    /// Call it after the document is decrypted, since the check needs the
+    /// file's key. PDF encryption alone does not show whether a file was
+    /// changed; with AES in CBC mode an attacker can alter data without
+    /// the password. [`Integrity::Valid`] says that this file is byte for
+    /// byte what a holder of a password wrote.
+    ///
+    /// A file calls for a code when its encryption dictionary has a
+    /// `/KDFSalt` or its permission bit 13 is clear; without a code it is
+    /// then [`Integrity::Missing`]. The document is loaded either way: the
+    /// caller decides what to do with the answer.
+    ///
+    /// A document that was never encrypted is [`Integrity::NotProtected`];
+    /// one that is still encrypted, and has a code, cannot be checked yet
+    /// and reports [`Integrity::Invalid`].
+    #[must_use]
+    pub fn integrity(&self, file: &[u8]) -> Integrity {
+        let auth_code = self.trailer.get_optional(b"AuthCode").map(Object::as_dict);
+        let Some(state) = self.integrity else {
+            return match auth_code {
+                Some(_) if self.is_encrypted() => {
+                    Integrity::Invalid("the document is still encrypted")
+                }
+                // A code needs encryption; without it there is no key.
+                Some(_) => Integrity::Invalid("a code on a file that is not encrypted"),
+                None => Integrity::NotProtected,
+            };
+        };
+        match (auth_code, state.key) {
+            (None, _) if state.required => Integrity::Missing,
+            (None, _) => Integrity::NotProtected,
+            (Some(Ok(auth_code)), Some(key)) => integrity::check(auth_code, &key, file),
+            (Some(Ok(_)), None) => Integrity::Invalid("the encryption dictionary has no salt"),
+            (Some(Err(_)), _) => Integrity::Invalid("the code is malformed"),
+        }
     }
 
     /// Decrypts a still-encrypted document with `password` (tried as the

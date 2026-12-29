@@ -164,6 +164,23 @@ impl HwKeys {
         }
     }
 
+    /// Counter mode: XORs `data` with the encryptions of the blocks `nonce`
+    /// followed by a 32-bit big-endian counter that starts at `counter`
+    /// and wraps, eight blocks in flight.
+    pub(super) fn ctr_xor(&self, nonce: &[u8; 12], counter: u32, data: &mut [u8]) {
+        // `HwKeys` exists only on a CPU with AES-NI.
+        assert!(has_aes_ni());
+        // SAFETY: `has_aes_ni()` returned true just above.
+        #[allow(unsafe_code)]
+        unsafe {
+            match self.rounds {
+                10 => ctr_ni::<10>(&self.enc, nonce, counter, data),
+                12 => ctr_ni::<12>(&self.enc, nonce, counter, data),
+                _ => ctr_ni::<14>(&self.enc, nonce, counter, data),
+            }
+        }
+    }
+
     /// CBC-encrypts the whole blocks of `data` into `out` (same length),
     /// starting from the chaining value `chain` and leaving the last
     /// ciphertext block in it.
@@ -340,6 +357,53 @@ fn cbc_encrypt_ni(
         store128(dst, c);
     }
     store128(chain, c);
+}
+
+/// Counter mode with AES-NI; see [`HwKeys::ctr_xor`].
+#[target_feature(enable = "aes")]
+fn ctr_ni<const NR: usize>(
+    enc: &[[u8; 16]; ROUND_KEYS_MAX],
+    nonce: &[u8; 12],
+    mut counter: u32,
+    data: &mut [u8],
+) {
+    const LANES: usize = 8;
+    const { assert!(NR == 10 || NR == 12 || NR == 14) };
+    let k = load_keys(enc);
+    let mut block = [0u8; 16];
+    block[..12].copy_from_slice(nonce);
+    let (groups, tail) = data.as_chunks_mut::<{ 16 * LANES }>();
+    for group in groups {
+        let blocks = group.as_chunks_mut::<16>().0;
+        let mut s = [_mm_setzero_si128(); LANES];
+        for lane in &mut s {
+            block[12..].copy_from_slice(&counter.to_be_bytes());
+            counter = counter.wrapping_add(1);
+            *lane = _mm_xor_si128(load128(&block), k[0]);
+        }
+        for key in &k[1..NR] {
+            for lane in &mut s {
+                *lane = _mm_aesenc_si128(*lane, *key);
+            }
+        }
+        for (lane, bytes) in s.iter().zip(blocks) {
+            let stream = _mm_aesenclast_si128(*lane, k[NR]);
+            store128(bytes, _mm_xor_si128(load128(bytes), stream));
+        }
+    }
+    for chunk in tail.chunks_mut(16) {
+        block[12..].copy_from_slice(&counter.to_be_bytes());
+        counter = counter.wrapping_add(1);
+        let mut s = _mm_xor_si128(load128(&block), k[0]);
+        for key in &k[1..NR] {
+            s = _mm_aesenc_si128(s, *key);
+        }
+        let mut stream = [0u8; 16];
+        store128(&mut stream, _mm_aesenclast_si128(s, k[NR]));
+        for (byte, key) in chunk.iter_mut().zip(stream) {
+            *byte ^= key;
+        }
+    }
 }
 
 /// Decrypts one block (after the round keys are in registers).

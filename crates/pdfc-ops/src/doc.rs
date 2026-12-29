@@ -68,8 +68,46 @@ pub fn open_with_password<'a>(bytes: &'a [u8], password: &[u8]) -> OpsResult<Doc
         decrypt_as_typed(&mut document, password, &pdfc_core::LoadOptions::default())
             .map_err(|_| OpsError::Unsupported("wrong password"))?;
     }
+    require_integrity(&document, bytes)?;
+    drop_integrity_code(&mut document);
     apply_signature_policy(&mut document, SignaturePolicy::Reject)?;
     Ok(document)
+}
+
+/// Refuses a decrypted file whose integrity code (ISO/TS 32004) says that
+/// it is not the file its writer encrypted: the code does not match, or
+/// the file calls for a code and has none, which is how a stripped code
+/// looks. A file without the extension passes.
+///
+/// # Errors
+/// [`OpsError::Unsupported`] with the reason. `pdfc_core::Document::load`
+/// and `integrity` open and judge such a file without refusing it.
+pub fn require_integrity(document: &Document<'_>, bytes: &[u8]) -> OpsResult<pdfc_core::Integrity> {
+    match document.integrity(bytes) {
+        pdfc_core::Integrity::Invalid(_) => Err(OpsError::Unsupported(
+            "the file was changed after it was encrypted: its integrity code does not match",
+        )),
+        pdfc_core::Integrity::Missing => Err(OpsError::Unsupported(
+            "the file calls for an integrity code and has none; it may have been changed",
+        )),
+        other => Ok(other),
+    }
+}
+
+/// Takes the integrity code out of a document once it has been checked.
+/// The code fits only the bytes it was read from, and its byte range must
+/// not pass for a signature's in the checks that follow. It sits in the
+/// trailer and, for a file with a cross-reference stream, in that stream's
+/// dictionary, which the loader keeps as an object.
+fn drop_integrity_code(document: &mut Document<'_>) {
+    document.trailer.remove(b"AuthCode");
+    for object in document.objects.values_mut() {
+        if let Object::Stream(stream) = object
+            && stream.dict.has_type(b"XRef")
+        {
+            stream.dict.remove(b"AuthCode");
+        }
+    }
 }
 
 /// Decrypts `document` with a password as a person typed it.
@@ -216,7 +254,7 @@ pub fn save_encrypted(
     document: &Document<'_>,
     settings: &pdfc_core::EncryptionSettings,
 ) -> OpsResult<Vec<u8>> {
-    if settings.algorithm != pdfc_core::EncryptionAlgorithm::Aes256 {
+    if !settings.algorithm.is_aes256() {
         return Ok(document.save_modern_encrypted(settings)?);
     }
     let mut prepared = settings.clone();
@@ -228,7 +266,35 @@ pub fn save_encrypted(
             *password = text.into_owned().into_bytes();
         }
     }
-    Ok(document.save_modern_encrypted(&prepared)?)
+    // AES-GCM (ISO/TS 32003) and the integrity code (ISO/TS 32004) are
+    // extensions to PDF 2.0: the file is 2.0 and names them in its catalog.
+    let mut extensions = Vec::new();
+    if settings.algorithm == pdfc_core::EncryptionAlgorithm::Aes256Gcm {
+        extensions.push(crate::pdf20::DeveloperExtension::aes_gcm());
+    }
+    if settings.integrity_check {
+        extensions.push(crate::pdf20::DeveloperExtension::integrity_protection());
+    }
+    if extensions.is_empty() {
+        return Ok(document.save_modern_encrypted(&prepared)?);
+    }
+    if !document.is_pdf20() {
+        return Err(invalid(
+            "AES-GCM encryption and the integrity code need a PDF 2.0 document; upgrade it first",
+        ));
+    }
+    let declared = crate::pdf20::read_extensions(document);
+    if extensions
+        .iter()
+        .all(|extension| declared.contains(extension))
+    {
+        return Ok(document.save_modern_encrypted(&prepared)?);
+    }
+    let mut copy = document.clone();
+    for extension in &extensions {
+        crate::pdf20::add_extension(&mut copy, extension)?;
+    }
+    Ok(copy.save_modern_encrypted(&prepared)?)
 }
 
 /// The pages in order, or an error when the document has none.
@@ -801,6 +867,11 @@ pub struct OpenOptions<'p> {
 pub struct OpenReport {
     /// Set when the file was encrypted and the password opened it.
     pub encryption: Option<pdfc_core::DecryptionInfo>,
+    /// For an encrypted file, what its integrity code (ISO/TS 32004) came
+    /// to: `Valid` when the file is byte for byte what was encrypted,
+    /// `NotProtected` when it has no code. A file whose code does not
+    /// match, or is missing where the file calls for one, is refused.
+    pub integrity: Option<pdfc_core::Integrity>,
     /// Set when the cross-reference data was recovered.
     pub recovery: Option<pdfc_core::XrefRecovery>,
     /// References to missing objects replaced with `null` (recovered files only).
@@ -891,6 +962,8 @@ pub fn open_bounded_with<'a>(bytes: &'a [u8], options: &OpenOptions<'_>) -> OpsR
             if pdf.was_encrypted() {
                 report.encryption = pdf.decryption();
                 debug_assert!(report.encryption.is_some());
+                report.integrity = Some(require_integrity(&pdf, bytes)?);
+                drop_integrity_code(&mut pdf);
             }
         }
     }

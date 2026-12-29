@@ -158,6 +158,7 @@ fn load_encrypted(h: &mut Harness) {
         let settings = EncryptionSettings {
             algorithm,
             seed: Some(b"load-encrypted bench".to_vec()),
+            integrity_check: false,
             ..EncryptionSettings::aes256(b"", b"owner")
         };
         let pdf = document.save_encrypted(&settings).expect("encrypt");
