@@ -170,14 +170,27 @@ pub fn pdf_doc_char(byte: u8) -> Option<char> {
 /// text and whether any byte was undefined.
 #[must_use]
 pub fn decode_pdf_doc(bytes: &[u8]) -> (String, bool) {
-    // Printable ASCII and the control codes below 0x18 map to themselves.
-    if bytes.iter().all(|&b| b < 0x18 || (0x20..0x7F).contains(&b)) {
-        let text = bytes.iter().map(|&b| char::from(b)).collect();
-        return (text, false);
-    }
-    let mut text = String::with_capacity(bytes.len());
+    // Printable ASCII and the control codes below 0x18 map to themselves,
+    // so the run of them at the start is copied as it is. Most strings are
+    // nothing else; the others pay for one scan, not two.
+    let plain = bytes
+        .iter()
+        .position(|&b| !(b < 0x18 || (0x20..0x7F).contains(&b)))
+        .unwrap_or(bytes.len());
+    // The other bytes take two or three bytes each in UTF-8.
+    let capacity = bytes.len() + (bytes.len() - plain);
+    let mut text = String::with_capacity(capacity);
+    let rest = match std::str::from_utf8(&bytes[..plain]) {
+        Ok(prefix) => {
+            text.push_str(prefix);
+            &bytes[plain..]
+        }
+        // Not reachable, since the prefix is ASCII; decoding everything
+        // the slow way is right in any case.
+        Err(_) => bytes,
+    };
     let mut errors = false;
-    for &byte in bytes {
+    for &byte in rest {
         if let Some(c) = pdf_doc_char(byte) {
             text.push(c);
         } else {

@@ -148,10 +148,13 @@ the steadier reading on a busy machine.
   only is timed again at full length (`--full --filter <race>`).
 - **When timing cannot tell.** On a machine that does other work the same
   race reads up to 25% apart between two rounds, and no number of rounds
-  brings that under 3%. Then the instructions one call executes are counted
-  for both builds (`scripts/bench-instructions.py`, which reads a
-  `valgrind --tool=callgrind` profile). That count does not depend on the
-  load, so it shows whether the change made the code path longer.
+  brings that under 3%. Then `scripts/bench-compare.py --instructions`
+  counts the instructions one call of each race executes, for both builds,
+  with valgrind. The count does not depend on the load, so it shows
+  reliably whether a change made a code path longer; the same pass line
+  applies to it. It does not see memory and cache effects, so a quiet
+  machine is still the last word. `scripts/bench-instructions.py` reads a
+  profile per function, to find where a difference comes from.
 - **Same benchmark program on both sides.** A race that only one side has
   changes the allocator's state for the races after it, which reads as a
   slowdown the library does not have. New races are merged first, and the

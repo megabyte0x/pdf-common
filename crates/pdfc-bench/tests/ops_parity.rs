@@ -618,14 +618,11 @@ fn page_level_rotation_quirks_agree() {
 #[test]
 fn structural_rejections_agree() {
     let classic = save(&mut rich_lopdf("1.7"), false);
-    let modern = save(&mut rich_lopdf("1.7"), true);
     let mut locked = rich_lopdf("1.7");
     encrypt_unknown_password(&mut locked);
     let mut opened = rich_lopdf("1.7");
     encrypt_empty_password(&mut opened);
     let cases = [
-        ("incremental", incremental_update(&classic)),
-        ("incremental over xref stream", incremental_update(&modern)),
         ("rebuilt xref", broken_startxref(&classic)),
         ("dangling entry", dangling_entry(&classic)),
         ("password encrypted", save(&mut locked, false)),
@@ -636,6 +633,40 @@ fn structural_rejections_agree() {
             check_all(label, bytes),
             [Outcome::Unsupported; 3],
             "{label}"
+        );
+    }
+}
+
+/// A deliberate divergence since the PDF 2.0 work: merge and rotate accept
+/// a file that was saved more than once (an incremental update), which the
+/// replaced implementation refuses. The update here only adds an object
+/// that nothing refers to, so the result must have the pages that both
+/// implementations produce for the file as it was before the update. Size
+/// analysis still refuses such a file in both.
+#[test]
+fn incremental_updates_are_accepted_by_merge_and_rotate() {
+    for modern in [false, true] {
+        let plain = save(&mut rich_lopdf("1.7"), modern);
+        let updated = incremental_update(&plain);
+        assert_eq!(check_size("incremental", &updated), Outcome::Unsupported);
+
+        assert!(pdfc_bench::baseline::merge::merge_pdfs(&[&updated]).is_err());
+        let merged = pdfc_ops::merge_pdfs(&[&updated]).expect("merge accepts the update");
+        let reference = pdfc_bench::baseline::merge::merge_pdfs(&[&plain]).unwrap();
+        assert_eq!(
+            summarize(&merged),
+            summarize(&reference),
+            "modern: {modern}"
+        );
+
+        assert!(pdfc_bench::baseline::rotate::rotate_pdf_right_angle(&updated, 90).is_err());
+        let rotated =
+            pdfc_ops::rotate_pdf_right_angle(&updated, 90).expect("rotate accepts the update");
+        let reference = pdfc_bench::baseline::rotate::rotate_pdf_right_angle(&plain, 90).unwrap();
+        assert_eq!(
+            summarize(&rotated),
+            summarize(&reference),
+            "modern: {modern}"
         );
     }
 }
