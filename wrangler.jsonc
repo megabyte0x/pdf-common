@@ -5,5 +5,7 @@
   "assets": { "directory": "./site" },
   // Keep both hosts as they are today; the custom domain is set in Cloudflare.
   "workers_dev": true,
-  "preview_urls": true
+  "preview_urls": true,
+  // Cloudflare builds a preview of every branch, and needs this block to do it.
+  "previews": {}
 }
