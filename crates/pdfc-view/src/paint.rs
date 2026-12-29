@@ -491,6 +491,10 @@ impl Painter {
         self
     }
 
+    pub(crate) const fn sample(&mut self, on: bool) {
+        self.raster.sampled = on;
+    }
+
     /// Pixels at the edges of several shapes since the last question.
     pub(crate) fn partly(&mut self) -> u64 {
         std::mem::take(&mut self.met.count)
@@ -1064,7 +1068,7 @@ impl Painter {
             },
             planes: [
                 clip.chain.as_ref().map(|c| self.clip_plane(c, b)),
-                mask.map(|m| self.mask_plane(m)),
+                mask.map(|m| self.mask_plane(m, b)),
             ],
         }
     }
@@ -1221,17 +1225,22 @@ impl Painter {
         }
     }
 
-    fn mask_plane(&mut self, mask: &Arc<SoftMask>) -> Arc<Plane> {
+    fn mask_plane(&mut self, mask: &Arc<SoftMask>, b: Box4) -> Arc<Plane> {
         let key = self.key(mask.id);
+        // Only as large as what asks for it. When something larger asks for
+        // the same mask, more probably will.
+        let mut bounds = meet(b, self.region);
         if let Some(p) = self.planes.get(&key) {
-            return p.clone();
+            if meet(p.bounds, bounds) == bounds {
+                return p.clone();
+            }
+            bounds = self.region;
         }
-        let mut layers = vec![self.layer(self.region)];
+        let mut layers = vec![self.layer(bounds)];
         self.list(&mask.list, &mut layers);
         while layers.len() > 1 {
             self.pop(&mut layers);
         }
-        let bounds = self.region;
         let look = |v: f32| match &mask.transfer {
             Some(t) => {
                 let x = v.clamp(0.0, 1.0) * 256.0;

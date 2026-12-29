@@ -1624,7 +1624,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                 let list = sub.finish();
                 self.stopped |= stopped;
                 match list {
-                    Some(l) if !stopped => self.shared.stamps.add(&at, &l, view),
+                    Some(l) if !stopped => self.shared.stamps.add(&at, &l, view, self.shared.fine > 0),
                     _ => return false,
                 }
             }
@@ -1633,6 +1633,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             stamp: picture,
             origin: at.origin,
             scale: at.scale,
+            nearest: self.shared.fine > 0,
         };
         if let Some(bounds) = self.seen(placed.bounds()) {
             let area = (bounds[2] - bounds[0]) as u64 * (bounds[3] - bounds[1]) as u64;

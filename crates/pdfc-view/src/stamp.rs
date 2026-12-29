@@ -124,7 +124,8 @@ impl Book {
         self.pictures.insert(at.key, None);
     }
 
-    pub(crate) fn add(&mut self, at: &Spot, list: &List, bounds: Box4) -> Arc<Stamp> {
+    pub(crate) fn add(&mut self, at: &Spot, list: &List, bounds: Box4, sampled: bool) -> Arc<Stamp> {
+        self.painter.sample(sampled);
         let px = self.painter.canvas(bounds, list, &[[0.0; 2]]);
         self.pixels += px.len();
         let s = Arc::new(Stamp { bounds, px });
@@ -144,6 +145,8 @@ pub(crate) struct Stamped {
     pub(crate) stamp: Arc<Stamp>,
     pub(crate) origin: [f64; 2],
     pub(crate) scale: f64,
+    /// Take one of its pixels instead of the average of many.
+    pub(crate) nearest: bool,
 }
 
 impl Stamped {
@@ -206,6 +209,21 @@ impl Shade for Stamped {
         let top = (f64::from(y) - o[1]) * k - f64::from(b[1]);
         let left = (f64::from(x) - o[0]) * k - f64::from(b[0]);
         out.fill([0.0; 4]);
+        if self.nearest {
+            let at = |v: f64, n: usize| {
+                let v = v + 0.5 * k;
+                (v >= 0.0 && v < n as f64).then_some(v as usize)
+            };
+            if let Some(y) = at(top, h) {
+                let row = &self.stamp.px[y * w..][..w];
+                for (i, o) in out.iter_mut().enumerate() {
+                    if let Some(x) = at(left + i as f64 * k, w) {
+                        *o = row[x];
+                    }
+                }
+            }
+            return;
+        }
         let Some((y0, y1, first, last)) = stretch(top, top + k, h) else {
             return;
         };

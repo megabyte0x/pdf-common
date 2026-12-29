@@ -20,7 +20,7 @@ const MEETINGS_MIN: f64 = 0.3;
 /// With this many, drawing the page once is given up.
 const MEETINGS_ENOUGH: u64 = 2;
 /// Pages that took longer than this are refined less.
-const FINEST_AFTER: Duration = Duration::from_millis(700);
+const FINEST_AFTER: Duration = Duration::from_secs(4);
 /// Threads that paint.
 const THREADS_MAX: usize = 64;
 /// Batches read before the first of them is painted.
@@ -419,13 +419,14 @@ impl Document {
             && spent < more
         {
             let mut fine = if spent < FINEST_AFTER { 8 } else { 4 };
+            if let Some(f) = std::env::var("FINE").ok().and_then(|v| v.parse().ok()) { fine = f; }
             fine = fine.min(SIDE_MAX / width.max(height));
             let end = begun + spent + more;
             let end = limit.map_or(end, |l| l.min(end));
-            // Half of the time for the first try, the rest for a cheaper one.
+            // Most of the time for the first try, the rest for a cheaper one.
             while fine >= 2 && !finer {
                 let left = end.saturating_duration_since(Instant::now());
-                let limit = Some(if fine > 4 { end - left / 2 } else { end });
+                let limit = Some(if fine > 4 { end - left / 4 } else { end });
                 let t=Instant::now(); let samples = self.pass(page, [width, height], fine, limit, u64::MAX, options); if std::env::var_os("PARTLY").is_some() { eprintln!("spent {spent:?} fine {fine} {:?} {}", t.elapsed(), samples.complete);}
                 if samples.complete {
                     average(&samples.rgb, fine as usize, width as usize, &mut rgb, threads_of(options));
