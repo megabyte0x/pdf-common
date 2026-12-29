@@ -1,10 +1,14 @@
-//! Checking digital signatures: the certificates (X.509), signature
-//! containers (CMS, as PKCS #7 and `CAdES` use it) and timestamps (RFC 3161)
-//! that a signed PDF carries, written from the public specifications on
+//! Digital signatures of PDFs: checking the certificates (X.509),
+//! signature containers (CMS, as PKCS #7 and `CAdES` use it) and
+//! timestamps (RFC 3161) that a signed PDF carries, and signing through a
+//! signer the caller supplies. Written from the public specifications on
 //! top of `pdfc-crypto`.
 //!
-//! The crate checks signatures and never makes one. It ships no list of
-//! trusted roots: the caller says which certificates it trusts.
+//! The crate holds no private keys and makes no signature itself: to sign
+//! it prepares the file and the bytes to be signed, and wraps the
+//! signature the caller's signer returns. It ships no list of trusted
+//! roots: the caller says which certificates it trusts. It opens no
+//! network connection.
 //!
 //! ```
 //! use pdfc_sign::SignError;
@@ -27,6 +31,8 @@
 //! | [`algorithm`] | Algorithm identifiers and public keys | RFC 4055, 5480, 8410, 8702 |
 //! | [`pdf`] | The signatures of a PDF and what each covers | ISO 32000-2 §12.8, `PAdES` |
 //! | [`changes`] | What was changed in a file after a signature | ISO 32000-2 §12.8.2.2 |
+//! | [`encode`] | Writes DER, the signature container and timestamp requests | X.690, RFC 5652, RFC 3161 |
+//! | [`signing`] | Signs a PDF, timestamps it, adds validation data | ISO 32000-2 §12.8, `PAdES` |
 //!
 //! # What is not checked
 //!
@@ -49,9 +55,11 @@ pub mod chain;
 pub mod changes;
 pub mod cms;
 pub mod der;
+pub mod encode;
 pub mod oid;
 pub mod pdf;
 pub mod revocation;
+pub mod signing;
 pub mod tsp;
 pub mod x509;
 

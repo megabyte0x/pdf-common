@@ -89,6 +89,7 @@ mod document;
 mod encryption;
 mod error;
 mod filters;
+mod incremental;
 mod lexer;
 mod object;
 mod parser;

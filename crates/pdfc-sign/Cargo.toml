@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 # The signed test files and their generator stay in the repository.
-exclude = ["tests/data/", "tests/pdf.rs", "tools/"]
+exclude = ["tests/data/", "tests/pdf.rs", "tests/signing.rs", "tools/"]
 
 [dependencies]
 pdfc-core.workspace = true
