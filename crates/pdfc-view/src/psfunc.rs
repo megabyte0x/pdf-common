@@ -2087,38 +2087,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-mod probe {
-    use super::*;
-    #[test]
-    #[ignore = "looks at local files"]
-    fn probe() {
-        let Ok(path) = std::env::var("PROBE") else { return };
-        let doc = crate::Document::open(std::fs::read(path).unwrap()).unwrap();
-        for n in 1..60 {
-            let o = doc.load(n);
-            let Some(s) = o.stream() else { continue };
-            if doc.int(&s.dict, b"FunctionType") != Some(4) { continue }
-            let src = crate::filter::decode_plain(&doc, s, 1 << 30);
-            let d = doc.nums(&doc.get(&s.dict, b"Domain"), 64).unwrap();
-            let r = doc.nums(&doc.get(&s.dict, b"Range"), 64).unwrap();
-            let d: Vec<[f64; 2]> = d.chunks(2).map(|p| [p[0], p[1]]).collect();
-            let t = std::time::Instant::now();
-            let p = Program::compile(&src, &d, r.len() / 2);
-            eprintln!("{n} {d:?} bytes {} {p:?} {:?}", src.len(), t.elapsed());
-            let Some(p) = p else { continue };
-            if let Some(f) = &p.fast {
-                eprintln!("ins {} regs {}", f.ins.len(), f.regs);
-                for i in f.ins.iter().skip(40).take(60) { eprintln!("{i:?}"); }
-                let x: Vec<[f64; LANES]> = d.iter().map(|d| [f64::midpoint(d[0], d[1]); LANES]).collect();
-                let xs: Vec<&[f64; LANES]> = x.iter().collect();
-                let mut o = vec![[0.0; LANES]; r.len() / 2];
-                let mut m = Machine::default();
-                let t = std::time::Instant::now();
-                for _ in 0..100 { p.eval_many(&mut m, &xs, LANES, &mut o); }
-                eprintln!("100 batches {:?}", t.elapsed());
-            }
-        }
-    }
-}
