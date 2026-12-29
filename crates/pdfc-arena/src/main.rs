@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long a page may take to be drawn better.
-const REFINE_FOR: Duration = Duration::from_secs(40);
+const REFINE_FOR: Duration = Duration::from_secs(36);
 
 fn quoted(e: impl Display) -> String {
     format!("\"{}\"", e.to_string().replace(['"', '\\'], "'"))
