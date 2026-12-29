@@ -60,7 +60,9 @@ pub(super) struct Refinement<'a> {
 struct Rows<'a> {
     /// The previous decoded row.
     previous: &'a [u8],
-    /// Reference rows before, at and after the current one.
+    /// Reference rows before, at and after the current one, from eight pixels
+    /// left of the decoded bitmap to eight pixels right of it. The reference
+    /// can go on there.
     before: &'a [u8],
     middle: &'a [u8],
     after: &'a [u8],
@@ -96,22 +98,24 @@ pub(super) fn decode(
     let stride = stride(width);
     let base = out.len();
     out.try_reserve(total).map_err(|_| Error::Limit)?;
-    // Six aligned rows and a blank one.
-    let bytes = stride.checked_mul(7).ok_or(Error::Limit)?;
+    // Three wide rows, three plain ones and room for rounding.
+    let wide = stride + 2;
+    let bytes = wide.checked_mul(6).ok_or(Error::Limit)?;
     budget.spend(bytes as u64 / 8)?;
     let mut scratch = Vec::new();
     scratch.try_reserve_exact(bytes).map_err(|_| Error::Limit)?;
     scratch.resize(bytes, 0);
     let (blank, scratch) = scratch.split_at_mut(stride);
-    let (mut before, scratch) = scratch.split_at_mut(stride);
-    let (mut middle, scratch) = scratch.split_at_mut(stride);
-    let (mut after, scratch) = scratch.split_at_mut(stride);
+    let (mut before, scratch) = scratch.split_at_mut(wide);
+    let (mut middle, scratch) = scratch.split_at_mut(wide);
+    let (mut after, scratch) = scratch.split_at_mut(wide);
     let (adaptive, adaptive_reference) = scratch.split_at_mut(stride);
     let adaptive_reference = &mut adaptive_reference[..stride];
     let row_at = |y: i64| reference.row(y.saturating_sub(dy));
     let from = dx.saturating_neg();
-    align(middle, row_at(-1), from);
-    align(after, row_at(0), from);
+    let left = from.saturating_sub(8);
+    align(middle, row_at(-1), left);
+    align(after, row_at(0), left);
     let (ax, ay) = template.current;
     let (rx, ry) = template.reference;
     let mut skipping = false;
@@ -130,7 +134,7 @@ pub(super) fn decode(
             from.map_or(&blank[..], |from| &done[from..from + stride])
         };
         (before, middle, after) = (middle, after, before);
-        align(after, row_at(i64::from(y) + 1), from);
+        align(after, row_at(i64::from(y) + 1), left);
         if !template.small {
             if ay < 0 {
                 align(adaptive, row_above(ay.unsigned_abs() as usize), ax.into());
@@ -155,7 +159,7 @@ pub(super) fn decode(
             let ax = if ay == 0 { ax.into() } else { 0 };
             decode_row::<false, true>(d, contexts, &rows, row, width, skipping, ax);
         }
-        let cost = ROW_COST + u64::from(width);
+        let cost = ROW_COST + 2 * u64::from(width);
         if budget
             .spend(cost)
             .and_then(|()| {
@@ -190,27 +194,26 @@ fn decode_row<const SMALL: bool, const SAME_ROW: bool>(
     let stride = row.len();
     let rows = Rows {
         previous: &rows.previous[..stride],
-        before: &rows.before[..stride],
-        middle: &rows.middle[..stride],
-        after: &rows.after[..stride],
+        before: &rows.before[..stride + 2],
+        middle: &rows.middle[..stride + 2],
+        after: &rows.after[..stride + 2],
         adaptive: &rows.adaptive[..stride],
         adaptive_reference: &rows.adaptive_reference[..stride],
     };
     let mut d = *decoder;
     // Three bytes of each row, with the byte being decoded in the middle.
     let mut previous = u32::from(rows.previous[0]);
-    let mut before = u32::from(rows.before[0]);
-    let mut middle = u32::from(rows.middle[0]);
-    let mut after = u32::from(rows.after[0]);
+    let start = |row: &[u8]| u32::from(row[0]) << 8 | u32::from(row[1]);
+    let mut before = start(rows.before);
+    let mut middle = start(rows.middle);
+    let mut after = start(rows.after);
     let mut history = 0_u128;
     for index in 0..stride {
-        let slide = |window: &mut u32, row: &[u8]| {
-            *window = (*window << 8) | row.get(index + 1).map_or(0, |&b| u32::from(b));
-        };
-        slide(&mut previous, rows.previous);
-        slide(&mut before, rows.before);
-        slide(&mut middle, rows.middle);
-        slide(&mut after, rows.after);
+        let next = rows.previous.get(index + 1).map_or(0, |&b| u32::from(b));
+        previous = (previous << 8) | next;
+        before = (before << 8) | u32::from(rows.before[index + 2]);
+        middle = (middle << 8) | u32::from(rows.middle[index + 2]);
+        after = (after << 8) | u32::from(rows.after[index + 2]);
         let adaptive = u32::from(rows.adaptive[index]);
         let adaptive_reference = u32::from(rows.adaptive_reference[index]);
         let pixels = (width - index as u32 * 8).min(8);

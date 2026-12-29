@@ -6,8 +6,9 @@
 use super::{
     Budget, Error, Offset,
     bitmap::{View, align, grow, load, stride},
-    mq::Decoder,
+    mq::{Decoder, entry},
 };
+use std::hint::select_unpredictable;
 
 /// Runs of context pixels in the decoded row and the two rows above it, from
 /// the least significant context bit up. The `ahead` counts are the pixels of
@@ -95,7 +96,7 @@ const SHAPES: [Shape; 5] = [
 const MAX_ADAPTIVE_PIXELS: usize = 12;
 const MAX_CONTEXTS: usize = 1 << 16;
 /// Work units of a row besides its pixels.
-const ROW_COST: u64 = 8;
+const ROW_COST: u64 = 16;
 
 /// A template with its adaptive pixels.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -225,6 +226,10 @@ fn rows<const INDEX: usize, const CONTEXTS: usize>(
         scratch.resize(bytes, 0);
     }
     let mut repeated = false;
+    let mut dense = false;
+    // Pixels decoded one by one, and the data used, since the last decision.
+    let mut pixels = 0;
+    let mut position = d.position();
     for y in 0..height {
         grow(out, base, y, stride, total);
         if region.typical {
@@ -240,11 +245,25 @@ fn rows<const INDEX: usize, const CONTEXTS: usize>(
         };
         let above = row_above(1);
         let top = row_above(2);
+        let before = d.position();
         let coded = if repeated {
             row.copy_from_slice(above);
             0
         } else if nominal {
-            nominal_row::<INDEX, CONTEXTS>(d, contexts, above, top, row, width)
+            let coded = if dense {
+                dense_row::<INDEX, CONTEXTS>(d, contexts, above, top, row, width);
+                u64::from(width)
+            } else {
+                nominal_row::<INDEX, CONTEXTS>(d, contexts, above, top, row, width)
+            };
+            pixels += coded;
+            if y % DENSITY_ROWS == DENSITY_ROWS - 1 {
+                let bits = 8 * (d.position() - position) as u64;
+                dense = 100 * bits > DENSE_BITS * pixels.max(u64::from(width));
+                position = d.position();
+                pixels = 0;
+            }
+            coded
         } else {
             let mut aligned = scratch.chunks_exact_mut(stride);
             for &((dx, dy), _) in &template.moved[..template.moved_count] {
@@ -261,12 +280,14 @@ fn rows<const INDEX: usize, const CONTEXTS: usize>(
             moved_row::<INDEX, CONTEXTS>(d, contexts, template, &rows, row, width);
             u64::from(width) * (2 + template.moved_count as u64)
         };
-        let cost = ROW_COST + stride as u64 / 4 + coded;
+        // Every coded bit is a surprise that costs about as much as a pixel.
+        let bits = 8 * (d.position() - before) as u64;
+        let cost = ROW_COST + stride as u64 / 2 + coded + bits;
         if budget
             .spend(cost)
             .and_then(|()| {
                 if d.is_past_end() {
-                    budget.spend_past_end(cost + u64::from(width))
+                    budget.spend_past_end(cost)
                 } else {
                     Ok(())
                 }
@@ -354,6 +375,134 @@ fn nominal_row<const INDEX: usize, const CONTEXTS: usize>(
     }
     *decoder = d;
     u64::from(width).saturating_sub(8 * skipped)
+}
+
+/// Coded bits per hundred pixels of a row that make its pixels too uncertain
+/// for the branch predictor, as in dithered pictures.
+const DENSE_BITS: u64 = 45;
+/// Rows between decisions about the density.
+const DENSITY_ROWS: u32 = 16;
+
+/// State of [`dense_row`] within a row.
+///
+/// Contexts that share all but their two latest pixels form a group. The
+/// group for a pixel loads two pixels early and its transitions one pixel
+/// early, so their latency is hidden without a branch on any decoded pixel.
+struct Lookahead<'a, 'b> {
+    d: Decoder<'a>,
+    groups: &'b mut [[u8; 4]],
+    /// Transitions of the pixel to decode.
+    entry: u64,
+    /// Groups of the pixel to decode and of the pixel after it.
+    group: usize,
+    group_next: usize,
+    /// States in `group_next`.
+    states_next: u32,
+    /// Decoded pixels of the row, the latest in bit 0.
+    history: u32,
+}
+
+impl Lookahead<'_, '_> {
+    #[inline(always)]
+    fn load(&self, group: usize) -> u32 {
+        u32::from_le_bytes(self.groups[group])
+    }
+
+    /// Transitions of the next pixel after a white and a black one.
+    #[inline(always)]
+    fn candidates(&self) -> (u64, u64) {
+        let pair = self.states_next >> (16 * (self.history & 1));
+        (entry(pair as u8), entry((pair >> 8) as u8))
+    }
+
+    /// Decodes one pixel. `rows` holds the group bits from the rows above for
+    /// two pixels ahead, and `carried` masks the decoded pixels in a group.
+    #[inline(always)]
+    fn step(&mut self, carried: u32, rows: usize) {
+        let (mut white, mut black) = self.candidates();
+        let group_last = rows | (self.history & carried) as usize;
+        let mut states_last = self.load(group_last);
+        let (pixel, next) = self.d.decide(self.entry);
+        let slot = self.history & 3;
+        self.groups[self.group][slot as usize] = next;
+        // The states loaded early can include the one that just changed.
+        // Patch them, because loading them again would wait for the store.
+        let patch = |states: u32| states & !(0xff << (8 * slot)) | u32::from(next) << (8 * slot);
+        if self.group == group_last {
+            states_last = patch(states_last);
+        }
+        if self.group == self.group_next {
+            self.states_next = patch(self.states_next);
+            (white, black) = self.candidates();
+        }
+        self.entry = select_unpredictable(pixel != 0, black, white);
+        self.history = (self.history << 1) | pixel;
+        self.group = self.group_next;
+        self.group_next = group_last;
+        self.states_next = states_last;
+    }
+}
+
+/// Decodes the same rows as [`nominal_row`] in a steady time per pixel.
+#[inline(never)]
+fn dense_row<const INDEX: usize, const CONTEXTS: usize>(
+    decoder: &mut Decoder<'_>,
+    contexts: &mut [u8; CONTEXTS],
+    above: &[u8],
+    top: &[u8],
+    row: &mut [u8],
+    width: u32,
+) {
+    let shape = const { &SHAPES[INDEX] };
+    // Pixels of the decoded row in a group.
+    let kept = shape.current - 2;
+    let stride = row.len();
+    let (above, top) = (&above[..stride], &top[..stride]);
+    let mut above_bits = u32::from(above[0]);
+    let mut top_bits = u32::from(top[0]);
+    // Group bits from the rows above for a pixel of the middle byte.
+    let group = |above_bits: u32, top_bits: u32, x: u32| {
+        let above = (above_bits >> (16 - shape.above_ahead - x)) & ((1 << shape.above) - 1);
+        let top = (top_bits >> (16 - shape.top_ahead - x)) & ((1 << shape.top) - 1);
+        ((above << kept) | (top << (kept + shape.above))) as usize % (CONTEXTS / 4)
+    };
+    let (groups, _) = contexts.as_chunks_mut::<4>();
+    let first = group(above_bits << 8, top_bits << 8, 0);
+    let second = group(above_bits << 8, top_bits << 8, 1);
+    let mut cursor = Lookahead {
+        d: *decoder,
+        entry: entry(groups[first][0]),
+        group: first,
+        group_next: second,
+        states_next: u32::from_le_bytes(groups[second]),
+        groups,
+        history: 0,
+    };
+    let full = (width / 8) as usize;
+    for (index, target) in row.iter_mut().enumerate() {
+        let next = |row: &[u8]| row.get(index + 1).map_or(0, |&b| u32::from(b));
+        above_bits = (above_bits << 8) | next(above);
+        top_bits = (top_bits << 8) | next(top);
+        let mut step = |x| cursor.step((1 << kept) - 1, group(above_bits, top_bits, x + 2));
+        if index < full {
+            step(0);
+            step(1);
+            step(2);
+            step(3);
+            step(4);
+            step(5);
+            step(6);
+            step(7);
+            *target = cursor.history as u8;
+        } else {
+            for x in 0..width % 8 {
+                step(x);
+            }
+            *target = (cursor.history << (8 - width % 8)) as u8;
+        }
+    }
+    *decoder = cursor.d;
+    decoder.settle();
 }
 
 /// Decoded rows that a context reaches.

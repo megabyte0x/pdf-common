@@ -13,6 +13,8 @@ use super::{
 const MAX_PATTERNS: u32 = 1 << 16;
 /// Work units of a grid cell besides the pixels of its pattern.
 const CELL_COST: u64 = 4;
+/// Work units of a grid row besides its cells.
+const ROW_COST: u64 = 16;
 
 /// Patterns of one size, stored one after another.
 pub(super) struct Patterns {
@@ -195,7 +197,7 @@ pub(super) fn decode(
         if !complete && planes.iter().all(|plane| row >= plane.height) {
             break;
         }
-        budget.spend(u64::from(grid.width) * CELL_COST)?;
+        budget.spend(ROW_COST + u64::from(grid.width) * CELL_COST)?;
         values.clear();
         values.resize(stride * 8, 0_u16);
         // The highest plane comes first. Each lower one is coded as its

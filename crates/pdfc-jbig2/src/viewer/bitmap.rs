@@ -237,11 +237,23 @@ impl Bitmap {
         }
         let skipped = left - x;
         let end = width + i64::from(shift);
+        // Whole words of aligned rows, as in regions as wide as the page.
+        let aligned = if shift == 0 && skipped == 0 {
+            (width / WORD_BITS) as usize
+        } else {
+            0
+        };
         for _ in 0..rows {
             let row = &source.data[from..from + from_stride];
-            let mut at = 0;
+            let (words, _) = row[..aligned * 8].as_chunks::<8>();
+            let (targets, _) = self.data[to..to + aligned * 8].as_chunks_mut::<8>();
+            for (target, &new) in targets.iter_mut().zip(words) {
+                let old = u64::from_be_bytes(*target);
+                *target = apply(old, u64::from_be_bytes(new), u64::MAX).to_be_bytes();
+            }
+            let mut at = aligned as i64 * WORD_BITS;
             let mut mask = u64::MAX >> shift;
-            let mut target = to;
+            let mut target = to + aligned * 8;
             while at < end {
                 if end - at < WORD_BITS {
                     mask &= u64::MAX << (WORD_BITS - (end - at));

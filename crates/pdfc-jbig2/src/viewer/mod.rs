@@ -26,7 +26,7 @@ use symbols::{Dictionary, DictionaryTables, Glyphs, MAX_SYMBOLS};
 const MAX_SIDE: u32 = 1 << 24;
 /// Work of one segment after its data has ended. A correct stream needs some,
 /// because encoders drop trailing bytes that a decoder can restore.
-const MAX_PAST_END_WORK: u64 = 1 << 25;
+const MAX_PAST_END_WORK: u64 = 1 << 26;
 /// Work charged for every segment, which bounds their number.
 const SEGMENT_COST: u64 = 1 << 10;
 /// Bytes charged for a stored segment besides its contents.
@@ -58,7 +58,7 @@ impl Default for Limits {
         Self {
             max_page_bytes: 128 * 1024 * 1024,
             max_memory_bytes: 256 * 1024 * 1024 + 64 * 1024,
-            max_work: 1 << 28,
+            max_work: 200_000_000,
         }
     }
 }
@@ -626,7 +626,11 @@ impl Image {
         if immediate {
             if let Some(page) = &mut self.page {
                 let words = page.combine(bitmap.view(), place.x, place.y, place.operator);
-                self.drawn |= bitmap.height > 0;
+                // Text and halftones that end early start as a blank bitmap.
+                self.drawn |= bitmap.height > 0
+                    && (result.is_ok()
+                        || header.kind >= 36
+                        || bitmap.data.iter().any(|&byte| byte != 0));
                 self.budget.release(bytes);
                 self.budget.spend(words / 4)?;
             }

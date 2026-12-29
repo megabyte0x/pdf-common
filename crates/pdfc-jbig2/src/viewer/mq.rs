@@ -15,19 +15,47 @@ const ESTIMATE_MASK: u64 = 0xffff << REGISTER_SHIFT;
 const BUFFERED_BITS_MAX: u32 = 48;
 const STATE_SLOTS: usize = 256;
 
-/// Estimates of the states whose more probable symbol is white, in the
-/// register position. The other states hold a value that no interval can
-/// give up, so one comparison finds the common white pixel.
-static WHITE_ESTIMATES: [u64; STATE_SLOTS] = {
+/// Estimates of the states that expect `color`, in the register position. The
+/// other states hold a value that no interval can give up, so one comparison
+/// finds the common pixel.
+const fn estimates(color: usize) -> [u64; STATE_SLOTS] {
     let mut table = [INTERVAL_MIN; STATE_SLOTS];
-    let mut slot = 0;
+    let mut slot = color;
     while slot < STATE_SLOTS {
         table[slot] = transitions(slot as u8) & ESTIMATE_MASK;
-        table[slot + 1] = INTERVAL_MIN;
         slot += 2;
     }
     table
+}
+
+/// Lookup tables by context state. They share one static, so that the row
+/// loops need one register for their address.
+struct Tables {
+    white: [u64; STATE_SLOTS],
+    black: [u64; STATE_SLOTS],
+    transitions: [u64; STATE_SLOTS],
+}
+
+static TABLES: Tables = Tables {
+    white: estimates(0),
+    black: estimates(1),
+    transitions: {
+        let mut table = [0; STATE_SLOTS];
+        let mut slot = 0;
+        while slot < STATE_SLOTS {
+            table[slot] = transitions(slot as u8);
+            slot += 1;
+        }
+        table
+    },
 };
+
+/// Transitions of a context: its estimate in the register position, and in the
+/// low bytes the next context after an MPS and an LPS and the context itself.
+#[inline(always)]
+pub(super) fn entry(state: u8) -> u64 {
+    TABLES.transitions[usize::from(state)]
+}
 
 /// Decoder over any bytes. Past a marker or the end of the data it reads one
 /// bits, as T.88 requires, and [`Decoder::is_past_end`] reports it.
@@ -78,30 +106,34 @@ impl<'a> Decoder<'a> {
     /// Decodes one decision and updates the context.
     #[inline(always)]
     pub(super) fn bit(&mut self, state: &mut u8) -> u32 {
-        let remaining = self
-            .interval
-            .wrapping_sub(WHITE_ESTIMATES[usize::from(*state)]);
+        let slot = usize::from(*state);
+        let remaining = self.interval - TABLES.white[slot];
         if remaining > self.floor {
             self.interval = remaining;
             return 0;
+        }
+        let remaining = self.interval - TABLES.black[slot];
+        if remaining > self.floor {
+            self.interval = remaining;
+            return 1;
         }
         self.bit_uncommon(state)
     }
 
     #[inline(always)]
     fn bit_uncommon(&mut self, state: &mut u8) -> u32 {
-        let entry = transitions(*state);
+        let entry = entry(*state);
         let estimate = entry & ESTIMATE_MASK;
         let remaining = self.interval - estimate;
-        if remaining > self.floor {
-            self.interval = remaining;
-            return *state as u32 & 1;
-        }
         let upper = self.code >= remaining;
         let rare = upper ^ (remaining < estimate);
         let interval = select_unpredictable(upper, estimate, remaining);
         self.code = select_unpredictable(upper, self.code.wrapping_sub(remaining), self.code);
-        let shift = interval.leading_zeros();
+        // The more probable symbol without renormalization is not left here,
+        // so the interval always doubles. The low bit only tells the compiler
+        // that the interval is not zero.
+        let shift = (interval | 1).leading_zeros();
+        debug_assert!((1..16).contains(&shift));
         self.interval = interval << shift;
         let bit = (*state & 1) ^ u8::from(rare);
         *state = (entry >> select_unpredictable(rare, 8, 0)) as u8;
@@ -115,15 +147,50 @@ impl<'a> Decoder<'a> {
         u32::from(bit)
     }
 
+    /// Bytes of data used so far.
+    pub(super) fn position(&self) -> usize {
+        self.position
+    }
+
+    /// Decodes one decision without a branch on its outcome, given the
+    /// [`entry`] of its context. Returns the bit and the next context.
+    #[inline(always)]
+    pub(super) fn decide(&mut self, entry: u64) -> (u32, u8) {
+        let estimate = entry & ESTIMATE_MASK;
+        let remaining = self.interval - estimate;
+        let upper = self.code >= remaining;
+        let rare = upper ^ (remaining < estimate);
+        let interval = select_unpredictable(upper, estimate, remaining);
+        self.code = select_unpredictable(upper, self.code.wrapping_sub(remaining), self.code);
+        let shift = (interval | 1).leading_zeros();
+        self.interval = interval << shift;
+        // Without renormalization the context stays as it is.
+        let kept = select_unpredictable(shift == 0, 16, 0);
+        let next = (entry >> select_unpredictable(rare, 8, kept)) as u8;
+        if shift > self.buffered {
+            *self = self.refill(shift);
+        } else {
+            self.code <<= shift;
+            self.buffered -= shift;
+        }
+        ((entry >> 16) as u32 & 1 ^ u32::from(rare), next)
+    }
+
+    /// Ends a row of [`Decoder::decide`], which leaves the floor behind.
+    pub(super) fn settle(&mut self) {
+        self.floor = self.code.max(INTERVAL_MIN - 1);
+    }
+
     /// Decodes `count` white pixels of one context at once, if none of them
     /// changes the context.
     #[inline(always)]
     pub(super) fn white_run(&mut self, state: u8, count: u64) -> bool {
         debug_assert!((1..=64).contains(&count));
-        let entry = transitions(state);
+        let entry = entry(state);
         let cost = (entry >> REGISTER_SHIFT) * count;
-        debug_assert!(self.interval > self.floor);
-        let room = (self.interval - self.floor - 1) >> REGISTER_SHIFT;
+        // Corrupt carries can leave the code above the interval, and then
+        // nothing fits.
+        let room = self.interval.saturating_sub(self.floor).saturating_sub(1) >> REGISTER_SHIFT;
         let fits = state & 1 == 0 && cost <= room;
         if fits {
             self.interval -= cost << REGISTER_SHIFT;
