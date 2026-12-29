@@ -1,0 +1,19 @@
+[package]
+name = "pdfc-sign"
+description = "Checks digital signatures in PDFs: certificates (X.509), signature containers (CMS, CAdES) and timestamps, written from scratch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+# The signed test files and their generator stay in the repository.
+exclude = ["tests/data/", "tests/pdf.rs", "tools/"]
+
+[dependencies]
+pdfc-core.workspace = true
+pdfc-crypto.workspace = true
+pdfc-encoding.workspace = true
+
+[lints]
+workspace = true

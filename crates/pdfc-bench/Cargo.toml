@@ -42,6 +42,7 @@ pdfc-compress.workspace = true
 pdfc-build.workspace = true
 pdfc-core.workspace = true
 pdfc-crypto.workspace = true
+pdfc-sign.workspace = true
 pdfc-encoding.workspace = true
 pdfc-flate.workspace = true
 pdfc-jpeg.workspace = true
