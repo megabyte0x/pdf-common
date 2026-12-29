@@ -152,10 +152,12 @@ fn a_table_too_wide_is_skipped_not_judged() {
 
 #[test]
 fn encrypted_documents_are_not_judged() {
-    let document = load(UaPart::Ua1);
+    let plain = load(UaPart::Ua1);
     let mut settings = pdfc_core::EncryptionSettings::aes256(b"user", b"owner");
     settings.permissions = pdfc_core::Permissions::NONE;
-    let bytes = document.save_encrypted(&settings).unwrap();
+    // AES-128 can still keep assistive technology out.
+    settings.algorithm = pdfc_core::EncryptionAlgorithm::Aes128;
+    let bytes = plain.save_encrypted(&settings).unwrap();
     let mut document = Document::load(&bytes).unwrap();
     let report = check(&document, Standard::Ua1);
     assert_eq!(report.findings, []);
@@ -164,6 +166,15 @@ fn encrypted_documents_are_not_judged() {
     let report = check(&document, Standard::Ua1);
     let rules: Vec<Rule> = report.findings.iter().map(|found| found.rule).collect();
     assert_eq!(rules, [Rule::AccessForbidden]);
+
+    // AES-256 cannot: PDF 2.0 retires that restriction, and the writer
+    // always allows extraction for accessibility.
+    settings.algorithm = pdfc_core::EncryptionAlgorithm::Aes256;
+    let bytes = plain.save_encrypted(&settings).unwrap();
+    let mut document = Document::load(&bytes).unwrap();
+    document.decrypt(b"user").unwrap();
+    let report = check(&document, Standard::Ua1);
+    assert_eq!(report.findings, []);
 }
 
 /// Bytes changed at random: checking must neither fail nor take long.

@@ -223,7 +223,12 @@ pub fn pdf_doc_byte(c: char) -> Option<u8> {
 /// `PDFDocEncoding` byte.
 #[must_use]
 pub fn encode_pdf_doc(text: &str) -> Option<Vec<u8>> {
-    text.chars().map(pdf_doc_byte).collect()
+    // At most one byte per character, so the buffer never grows.
+    let mut bytes = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        bytes.push(pdf_doc_byte(c)?);
+    }
+    Some(bytes)
 }
 
 /// Encodes a PDF text string: `PDFDocEncoding` when every character has a

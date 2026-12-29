@@ -51,7 +51,8 @@ pub struct Permissions {
     pub annotate: bool,
     /// Bit 9: fill existing form fields (revision 3 and later).
     pub fill_forms: bool,
-    /// Bit 10: extract text and graphics for accessibility (revision 3 and later).
+    /// Bit 10: extract text and graphics for accessibility (revisions 3 and
+    /// 4). PDF 2.0 retires the restriction, so revision 6 always allows it.
     pub accessibility: bool,
     /// Bit 11: assemble the document: insert, rotate, delete pages, bookmarks
     /// (revision 3 and later).
@@ -89,7 +90,8 @@ impl Permissions {
     };
 
     /// The `/P` value for `revision` (bits 9 to 12 are set for revision 2,
-    /// which does not define them).
+    /// which does not define them, and bit 10 for revision 6, where it is
+    /// always set).
     #[must_use]
     pub fn to_p(self, revision: i64) -> i32 {
         let flags = [
@@ -98,7 +100,8 @@ impl Permissions {
             (self.copy, 5),
             (self.annotate, 6),
             (self.fill_forms || revision == 2, 9),
-            (self.accessibility || revision == 2, 10),
+            // PDF 2.0 retires this restriction: bit 10 is always set.
+            (self.accessibility || revision == 2 || revision == 6, 10),
             (self.assemble || revision == 2, 11),
             (self.print_high_quality || revision == 2, 12),
         ];
@@ -136,11 +139,15 @@ pub struct EncryptionSettings {
     pub algorithm: EncryptionAlgorithm,
     /// The password needed to open the document (may be empty). Revisions
     /// 2 to 4 use the first 32 bytes (`PDFDocEncoding`); revision 6 the first
-    /// 127 bytes of UTF-8 (`SASLprep` normalisation is not applied).
+    /// 127 bytes of UTF-8, which ISO 32000-2 expects to be prepared with
+    /// `SASLprep` first. This crate uses the bytes as given;
+    /// `pdfc_encoding::saslprep` prepares a password, and `pdfc-ops` does
+    /// so in its own entry points.
     pub user_password: Vec<u8>,
-    /// The password that grants every permission. When empty, revisions 2
-    /// to 4 use the user password (as the standard prescribes) and
-    /// revision 6 uses an empty owner password.
+    /// The password that grants every permission. When empty, the user
+    /// password is used in its place: revisions 2 to 4 prescribe that, and
+    /// for revision 6 an empty owner password would open the file for
+    /// anyone, whatever the user password is.
     pub owner_password: Vec<u8>,
     /// What the user password allows.
     pub permissions: Permissions,
@@ -211,18 +218,20 @@ impl Encryptor {
             EncryptionAlgorithm::Aes128 => CryptMethod::AesV2,
             EncryptionAlgorithm::Aes256 => CryptMethod::AesV3,
         };
-        let writer_cipher = if method == CryptMethod::AesV3 {
+        let file_cipher = if method == CryptMethod::AesV3 {
             assert_eq!(key.len(), 32);
             pdfc_crypto::aes::Aes::new(&key).ok().map(Box::new)
         } else {
             None
         };
         let handler = SecurityHandler {
-            writer_cipher,
+            file_cipher,
             key,
             strings: method,
             streams: method,
+            embedded_files: None,
             named: Vec::new(),
+            permissions_verified: None,
             encrypt_metadata: settings.encrypt_metadata,
             password: PasswordKind::Owner,
             revision: u8::try_from(revision).unwrap_or(6),
@@ -340,10 +349,18 @@ fn legacy_dictionary(
 }
 
 fn modern_request(settings: &EncryptionSettings, p: i64, rng: &mut HashDrbg) -> ModernRequest {
+    // An empty owner password would let anyone open the file as its owner
+    // without typing anything, whatever the user password is. As in the
+    // older revisions, the user password then stands in for it.
+    let owner_password = if settings.owner_password.is_empty() {
+        &settings.user_password
+    } else {
+        &settings.owner_password
+    };
     ModernRequest {
         file_key: rng.bytes(),
         user_password: settings.user_password.clone(),
-        owner_password: settings.owner_password.clone(),
+        owner_password: owner_password.clone(),
         permissions: p,
         encrypt_metadata: settings.encrypt_metadata,
         salts: ModernSalts {
