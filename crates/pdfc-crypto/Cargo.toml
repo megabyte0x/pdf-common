@@ -1,12 +1,14 @@
 [package]
 name = "pdfc-crypto"
-description = "MD5, SHA-2, RC4 and AES for PDF security handlers and fingerprints, written from scratch (replaces md-5, sha2, aes, cbc, ecb, spark-md5)"
+description = "Hashes, AES, RC4 and signature verification (RSA, ECDSA, EdDSA) for PDF security handlers, fingerprints and signatures, written from scratch"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme.workspace = true
+# The Wycheproof vectors and the test that runs them stay in the repository.
+exclude = ["tests/data/", "tests/public_key.rs", "tools/"]
 
 [dependencies]
 

@@ -62,8 +62,15 @@ flate2 = "=1.1.11"
 crc32fast = "=1.5.6"
 adler2 = "=2.0.1"
 md-5 = "=0.11.0"
-sha2 = "=0.11.3"
+sha2 = { version = "=0.11.3", features = ["oid"] }
 aes = "=0.9.4"
+# Signature checking and the hashes it needs (pdfc-crypto's rsa, ec, eddsa,
+# sha1 and sha3 modules).
+sha1 = "=0.11.0"
+sha3 = "=0.12.0"
+rsa = { version = "=0.10.0", features = ["pkcs1v15"] }
+p256 = { version = "=0.14.0", features = ["ecdsa"] }
+ed25519-dalek = "=3.0.0"
 cbc = { version = "=0.2.1", features = ["alloc"] }
 zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
 jpeg-encoder = "=0.7.1"

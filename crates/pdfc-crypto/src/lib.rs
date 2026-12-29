@@ -4,9 +4,9 @@
 //!
 //! # Scope
 //!
-//! This crate provides exactly what `pdfc-core` needs to read and write
-//! documents protected by the PDF standard security handler, plus what the
-//! application needs to fingerprint files:
+//! This crate provides what `pdfc-core` needs to read and write documents
+//! protected by the PDF standard security handler, what the application
+//! needs to fingerprint files, and what checking a PDF signature needs:
 //!
 //! | Module   | Algorithms                | Specification        | Used for                                   |
 //! |----------|---------------------------|----------------------|--------------------------------------------|
@@ -15,16 +15,23 @@
 //! | [`rc4`]  | RC4                       | de facto standard    | Security handler revisions 2–4             |
 //! | [`aes`]  | AES-128/192/256, CBC, ECB | FIPS 197, SP 800-38A | `/AESV2`, `/AESV3`, revision 6 key checks  |
 //! | [`random`] | SHA-256 hash DRBG       | after SP 800-90A     | Salts, IVs and file keys when encrypting   |
+//! | [`sha1`] | SHA-1                     | FIPS 180-4           | Checking old signatures and certificates   |
+//! | [`sha3`] | SHA3-256/384/512, SHAKE128/256 | FIPS 202        | Signatures (ISO/TS 32001), Ed448           |
+//! | [`hash`] | One type for every hash, HMAC, HKDF | RFC 2104, RFC 5869 | Signature checking, integrity checks (ISO/TS 32004) |
+//! | [`rsa`]  | RSA signature **verification**: PKCS #1 v1.5 and PSS | RFC 8017 | Signatures and certificates |
+//! | [`ec`]   | ECDSA **verification** on P-256, P-384, P-521 and the Brainpool r1 curves | FIPS 186-5, RFC 5639 | Signatures (ISO/TS 32002) and certificates |
+//! | [`eddsa`] | Ed25519 and Ed448 **verification** | RFC 8032    | Signatures (ISO/TS 32002)                  |
 //!
 //! It replaces the `md-5`, `sha2`, `aes`, `cbc` and `ecb` crates (pulled in
 //! by `lopdf` for encryption) and the JavaScript `spark-md5` package used
 //! by the "fingerprint PDF" tool.
 //!
-//! It is **not** a general-purpose cryptography library. MD5 and RC4 are
-//! broken and exist only because PDF requires them; there is no
-//! authenticated encryption and no key derivation beyond what callers
-//! build from these primitives. The [`random`] generator is only as good as
-//! its seed (see its documentation).
+//! It is **not** a general-purpose cryptography library. MD5, RC4 and
+//! SHA-1 are broken and exist only because PDF requires them; there is no
+//! authenticated encryption. The public-key modules **check** signatures
+//! and never make one: there is no private-key code, so a signature is
+//! made by a signer the caller supplies. The [`random`] generator is only
+//! as good as its seed (see its documentation).
 //!
 //! # Security notes
 //!
@@ -37,7 +44,19 @@
 //!   does.
 //! * **RC4 is not constant time.** Its state table is indexed by secret
 //!   values by design. Use it only to read and write legacy documents.
-//! * **MD5 and SHA-2** have no secret-dependent branches or lookups.
+//! * **MD5, SHA-1, SHA-2 and SHA-3** have no secret-dependent branches or
+//!   lookups.
+//! * **Signature checking is not constant time, on purpose.** It works on
+//!   public keys, public signatures and public digests only, so its
+//!   big-number arithmetic takes shortcuts that depend on the values. Do
+//!   not build private-key operations on the internals.
+//! * **Signature checking is strict.** Encodings that are not canonical
+//!   (a DER signature with padding, an Ed25519 `S` at or above the group
+//!   order, a point off the curve, an RSA signature of the wrong length)
+//!   are rejected. The checks run against the Wycheproof test vectors.
+//!   RSA keys must have 1024 to 8192 bits; whether a 1024-bit key or a
+//!   SHA-1 digest is still *acceptable* is the caller's policy
+//!   ([`hash::HashAlgorithm::is_broken`]).
 //! * **Comparisons**: use [`constant_time_eq`] to compare a computed
 //!   password hash with the value stored in the document.
 //! * **PKCS#7 padding** is validated without data-dependent branches, so
@@ -94,10 +113,17 @@
 //! ```
 
 pub mod aes;
+mod bigint;
+pub mod ec;
+pub mod eddsa;
+pub mod hash;
 pub mod md5;
 pub mod random;
 pub mod rc4;
+pub mod rsa;
+pub mod sha1;
 pub mod sha2;
+pub mod sha3;
 
 mod buffer;
 mod error;
