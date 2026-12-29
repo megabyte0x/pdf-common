@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Benchmark references — pdf-common docs</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem("pdfc-theme");
+    const theme = saved === "dark" || saved === "light"
+      ? saved
+      : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  } catch (_) {}
+})();
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body class="docs">
+<!-- Made by scripts/build-docs.py from docs/benchmarks/REFERENCES.md. Edit that file, not this one. -->
+<nav class="topbar" aria-label="Primary">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="../index.html"><span class="brand-sq" aria-hidden="true"></span><span>PDF-COMMON</span></a>
+    <div class="nav-links">
+      <a href="../index.html#install">INSTALL</a>
+      <a href="../index.html#races">RACES</a>
+      <a class="keep" href="index.html" aria-current="page">DOCS</a>
+      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
+      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
+    </div>
+  </div>
+</nav>
+<div class="wrap doc-layout">
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="reading.html">Read PDF pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html" aria-current="page">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <main class="doc-body">
+<h1 id="benchmark-references">Benchmark references</h1>
+<p>Every speed comparison names one <strong>target</strong> reference, the library the 1.5× goal is measured against, and, where it differs, one <strong>Rust context</strong> row, shown for comparison but not counted toward the goal.</p>
+<h2 id="how-references-are-chosen">How references are chosen</h2>
+<ol>
+<li><strong>Target:</strong> the library most of the industry uses for the job. When that is a C or C++ library with a maintained Rust binding, the target is that library.</li>
+<li><strong>Otherwise:</strong> the most-adopted Rust crate for the job, by crates.io downloads and reverse dependencies.</li>
+<li><strong>Rust context:</strong> the most-adopted pure-Rust crate, when the target isn't one.</li>
+<li><strong>No archived or deprecated libraries.</strong> Replace a reference when its maintainers archive it or point users elsewhere.</li>
+<li><strong>Latest stable release, pinned exactly.</strong> Rust crates are pinned in <code>crates/pdfc-bench/Cargo.toml</code>, JavaScript packages in <code>crates/pdfc-bench/package.json</code>, Python packages in <code>crates/pdfc-bench/requirements.txt</code>. Homebrew tools and libraries are listed below with the version measured.</li>
+</ol>
+<p>Versions below were checked on 2026-12-14 against crates.io, npm, PyPI and Homebrew, with no open vulnerabilities in OSV.dev.</p>
+<h2 id="references-by-job">References by job</h2>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Job</th>
+<th>Bench</th>
+<th>Target (1.5× goal)</th>
+<th>Rust context</th>
+<th>Replaces</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PDF load, merge, rotate, size analysis</td>
+<td><code>pdf</code></td>
+<td>qpdf 12.4.3 (C++ library)</td>
+<td>lopdf 0.48.0</td>
+<td>lopdf as target</td>
+</tr>
+<tr>
+<td>PDF editing: split, extract, delete, encrypt</td>
+<td><code>editing</code></td>
+<td>qpdf 12.4.3</td>
+<td>lopdf 0.48.0</td>
+<td>lopdf as target</td>
+</tr>
+<tr>
+<td>PDF editing: n-up, stamp text</td>
+<td><code>editing</code></td>
+<td>pdf-lib 1.17.1 (JavaScript)</td>
+<td>lopdf 0.48.0</td>
+<td>lopdf as target</td>
+</tr>
+<tr>
+<td>Content walk and text extraction</td>
+<td><code>reading</code></td>
+<td>PDFium chromium/8206 (pdfium-binaries, via pdfium-render 0.9.7)</td>
+<td>lopdf 0.48.0; PyMuPDF 2.2, pdf.js 6.5.438</td>
+<td>lopdf as target</td>
+</tr>
+<tr>
+<td>Page rendering</td>
+<td><code>reading</code></td>
+<td>PDFium chromium/8206 in process; for the font pages, PDFium through pypdfium2 5.15.2</td>
+<td>lopdf 0.48.0 + tiny-skia 0.12.0; PyMuPDF 2.2, pdf.js 6.5.438</td>
+<td>lopdf + tiny-skia, and PyMuPDF, PDFium and pdf.js all as targets</td>
+</tr>
+<tr>
+<td>PDF creation</td>
+<td><code>creation</code></td>
+<td>pdf-lib 1.17.1</td>
+<td>lopdf 0.48.0</td>
+<td>lopdf as target</td>
+</tr>
+<tr>
+<td>PDF compression</td>
+<td><code>creation</code></td>
+<td>Ghostscript 10.08.1</td>
+<td>none</td>
+<td>Ghostscript version refresh</td>
+</tr>
+<tr>
+<td>Office to PDF</td>
+<td><code>creation</code></td>
+<td>LibreOffice 26.8.3</td>
+<td>none</td>
+<td>LibreOffice version refresh</td>
+</tr>
+<tr>
+<td>PPTX writing</td>
+<td><code>pptx</code></td>
+<td>pptxgenjs 4.0.1</td>
+<td>none</td>
+<td>pptxgenjs 3.12.0</td>
+</tr>
+<tr>
+<td>MD5, SHA-256, SHA-512, AES-256-CBC</td>
+<td><code>crypto</code></td>
+<td>OpenSSL 3.5.10</td>
+<td>md-5 0.11.0, sha2 0.11.3, aes 0.9.4 + cbc 0.2.1</td>
+<td>RustCrypto as target</td>
+</tr>
+<tr>
+<td>zlib compress and decompress</td>
+<td><code>flate</code></td>
+<td>zlib 1.4</td>
+<td>flate2 1.1.11 (miniz_oxide)</td>
+<td>flate2 as target</td>
+</tr>
+<tr>
+<td>CRC-32, Adler-32</td>
+<td><code>flate</code></td>
+<td>zlib 1.4</td>
+<td>crc32fast 1.5.6, adler2 2.0.1</td>
+<td>crc32fast, adler2 as target</td>
+</tr>
+<tr>
+<td>Text encodings</td>
+<td><code>encoding</code></td>
+<td>encoding_rs 0.8.44 (Firefox)</td>
+<td>same</td>
+<td>none</td>
+</tr>
+<tr>
+<td>Font parsing and outlines</td>
+<td><code>font</code></td>
+<td>FreeType 2.15.0</td>
+<td>skrifa 0.50.0</td>
+<td>ttf-parser (maintenance mode)</td>
+</tr>
+<tr>
+<td>Text shaping and layout</td>
+<td><code>font</code>, <code>engines</code></td>
+<td>HarfBuzz 15.2.0</td>
+<td>HarfRust 0.16.2</td>
+<td>rustybuzz (archived)</td>
+</tr>
+<tr>
+<td>Font subsetting</td>
+<td><code>font</code></td>
+<td>HarfBuzz hb-subset 15.2.0</td>
+<td>subsetter 0.2.6</td>
+<td>subsetter as target</td>
+</tr>
+<tr>
+<td>JPEG decode and encode</td>
+<td><code>jpeg</code>, <code>jpeg_decode</code></td>
+<td>libjpeg-turbo 3.2.1</td>
+<td>zune-jpeg 0.5.15 (decode), jpeg-encoder 0.7.1 (encode)</td>
+<td>jpeg-decoder (maintenance mode)</td>
+</tr>
+<tr>
+<td>PNG decode and encode</td>
+<td><code>png</code></td>
+<td>png 0.18.1 (Chromium's PNG decoder since M136)</td>
+<td>same</td>
+<td>none</td>
+</tr>
+<tr>
+<td>WebP</td>
+<td><code>webp</code></td>
+<td>libwebp (webp 0.3.1)</td>
+<td>image-webp 0.2.5</td>
+<td>none</td>
+</tr>
+<tr>
+<td>JPEG 2000</td>
+<td><code>engines</code></td>
+<td>hayro-jpeg2000 0.6.0, until OpenJPEG ships a fix (see below)</td>
+<td>none</td>
+<td>version refresh</td>
+</tr>
+<tr>
+<td>CCITT fax</td>
+<td><code>engines</code></td>
+<td>fax 0.3.0 (used by <code>tiff</code> and <code>image</code>)</td>
+<td>hayro-ccitt 0.6.0</td>
+<td>hayro-ccitt as target</td>
+</tr>
+<tr>
+<td>JBIG2</td>
+<td><code>engines</code></td>
+<td>hayro-jbig2 0.5.0</td>
+<td>none</td>
+<td>version refresh</td>
+</tr>
+<tr>
+<td>ICC and Lab color</td>
+<td><code>engines</code></td>
+<td>LittleCMS 2.20</td>
+<td>moxcms 0.9.3</td>
+<td>moxcms as target</td>
+</tr>
+<tr>
+<td>2D rasterization</td>
+<td><code>raster</code></td>
+<td>Skia (skia-safe 0.159.0)</td>
+<td>tiny-skia 0.12.0</td>
+<td>tiny-skia as target</td>
+</tr>
+<tr>
+<td>ZIP read and write</td>
+<td><code>zip</code></td>
+<td>zip 9.9.0</td>
+<td>same</td>
+<td>version refresh</td>
+</tr>
+<tr>
+<td>HTML sanitization</td>
+<td><code>sanitize</code></td>
+<td>ammonia 4.2.6</td>
+<td>same</td>
+<td>none</td>
+</tr>
+<tr>
+<td>HTTP serving</td>
+<td><code>http</code></td>
+<td>hyper 1.13.1</td>
+<td>same</td>
+<td>tiny_http (unmaintained since 2024)</td>
+</tr>
+<tr>
+<td>OCR</td>
+<td><code>ocr</code></td>
+<td>Tesseract 5.5.5</td>
+<td>none</td>
+<td>version refresh</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="known-limits">Known limits</h2>
+<ul>
+<li><strong>Font-page rendering:</strong> the in-process PDFium bench covers the grid page and text extraction. The Helvetica, Times-Roman and Courier pages are rendered by the Python and JavaScript helpers, so PDFium through pypdfium2 (its bundled build, 8149) is the target there.</li>
+<li><strong>JPEG 2000:</strong> the industry library is OpenJPEG, but 2.5.4, the latest release, has an unfixed encoder bug (CVE-2026-107080, medium; fix in <a href="https://github.com/uclouvain/openjpeg/pull/1674">PR #1674</a>). OpenJPEG becomes the target, with hayro-jpeg2000 as Rust context, once a release or a patched Homebrew build includes the fix.
+OpenJPEG 2.5.4 is still installed as a Homebrew dependency of Ghostscript and Tesseract. Those benches only decode our own fixtures with it, which never reaches the affected encoder code.</li>
+<li><strong>JBIG2:</strong> the industry decoder is jbig2dec (C, used by MuPDF and Ghostscript), but its Rust bindings were last released in 2020. hayro-jbig2 is the most-adopted maintained option.</li>
+<li><strong>CCITT:</strong> libtiff has no maintained Rust binding that exposes its fax decoder, so the target is <code>fax</code>, the CCITT decoder that the <code>tiff</code> and <code>image</code> crates use.</li>
+<li><strong>ZIP, HTML sanitization, HTTP, text encodings and PNG:</strong> the most-adopted implementation is itself a Rust crate, so the target and the Rust context are the same.</li>
+<li><strong>External processes:</strong> Ghostscript, LibreOffice, Tesseract, pdf-lib and pptxgenjs run as separate processes. Their timings include process startup unless the harness times inside the process; each bench file says which.</li>
+</ul>
+
+<p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/REFERENCES.md">Edit this page on GitHub</a></p>
+  </main>
+  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#how-references-are-chosen">How references are chosen</a></li><li><a href="#references-by-job">References by job</a></li><li><a href="#known-limits">Known limits</a></li></ul></nav>
+</div>
+<script src="docs.js"></script>
+</body>
+</html>

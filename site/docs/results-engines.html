@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF engine benchmarks — pdf-common docs</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem("pdfc-theme");
+    const theme = saved === "dark" || saved === "light"
+      ? saved
+      : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  } catch (_) {}
+})();
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body class="docs">
+<!-- Made by scripts/build-docs.py from docs/benchmarks/engines.md. Edit that file, not this one. -->
+<nav class="topbar" aria-label="Primary">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="../index.html"><span class="brand-sq" aria-hidden="true"></span><span>PDF-COMMON</span></a>
+    <div class="nav-links">
+      <a href="../index.html#install">INSTALL</a>
+      <a href="../index.html#races">RACES</a>
+      <a class="keep" href="index.html" aria-current="page">DOCS</a>
+      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
+      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
+    </div>
+  </div>
+</nav>
+<div class="wrap doc-layout">
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="reading.html">Read PDF pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html" aria-current="page">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <main class="doc-body">
+<h1 id="pdf-engine-benchmarks">PDF engine benchmarks</h1>
+<p>Apple M2 Pro, macOS arm64, Rust 1.100.1, branch <code>bench/references</code> at <code>27111d0</code> with <code>--features industry-refs</code>. Times are medians from a full run, with 30 batches after a one-second warm-up; results near 1.5× were run two or three times (see <a href="results-apple.html#method">Apple M2 Pro results</a>). Speedup is the target reference's time divided by pdf-common's time. The targets are <code>fax</code> (CCITT), <code>hayro-jbig2</code> (JBIG2), <code>hayro-jpeg2000</code> (JPEG 2000, until OpenJPEG ships a fix), LittleCMS (ICC and Lab) and HarfBuzz (shaping); see <a href="references.html">What we race against</a>.</p>
+<p><img src="img/engines.svg" alt="14 of 27 PDF engine comparisons meet 1.5×" loading="lazy" /></p>
+<h2 id="at-least-15">At least 1.5×</h2>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Group</th>
+<th>pdf-common</th>
+<th>Reference</th>
+<th style="text-align:right">pdf-common µs</th>
+<th style="text-align:right">Reference µs</th>
+<th style="text-align:right">Runs</th>
+<th style="text-align:right">Speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>engines</td>
+<td><code>ccitt/g3-2701x210/pdfc-ccitt</code></td>
+<td><code>ccitt/g3-2701x210/fax</code></td>
+<td style="text-align:right">8.3069</td>
+<td style="text-align:right">14.261</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">1.717×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-cmyk/lut16/pdfc-color</code></td>
+<td><code>icc-cmyk/lut16/lcms2</code></td>
+<td style="text-align:right">20.101</td>
+<td style="text-align:right">107.36</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">5.341×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-cmyk/lut8/pdfc-color</code></td>
+<td><code>icc-cmyk/lut8/lcms2</code></td>
+<td style="text-align:right">20.053</td>
+<td style="text-align:right">104.39</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">5.206×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-cmyk/mab/pdfc-color</code></td>
+<td><code>icc-cmyk/mab/lcms2</code></td>
+<td style="text-align:right">16.255</td>
+<td style="text-align:right">106.52</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">6.553×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-lut/rgb-lut16/pdfc-color</code></td>
+<td><code>icc-lut/rgb-lut16/lcms2</code></td>
+<td style="text-align:right">19.48</td>
+<td style="text-align:right">65.041</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.339×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-lut/rgb-mab/pdfc-color</code></td>
+<td><code>icc-lut/rgb-mab/lcms2</code></td>
+<td style="text-align:right">19.452</td>
+<td style="text-align:right">62.747</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.226×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-rgb/v2/pdfc-color</code></td>
+<td><code>icc-rgb/v2/lcms2</code></td>
+<td style="text-align:right">15.555</td>
+<td style="text-align:right">28.341</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.822×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-rgb/v4/pdfc-color</code></td>
+<td><code>icc-rgb/v4/lcms2</code></td>
+<td style="text-align:right">8.2975</td>
+<td style="text-align:right">26.234</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.162×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jbig2/mmr-overlap/pdfc-jbig2</code></td>
+<td><code>jbig2/mmr-overlap/hayro-jbig2</code></td>
+<td style="text-align:right">31.223</td>
+<td style="text-align:right">360.84</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">11.56×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jbig2/mmr-single/pdfc-jbig2</code></td>
+<td><code>jbig2/mmr-single/hayro-jbig2</code></td>
+<td style="text-align:right">10.652</td>
+<td style="text-align:right">77.759</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">7.3×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jpx/j2k-119x101/pdfc-jpx</code></td>
+<td><code>jpx/j2k-119x101/hayro-jpeg2000</code></td>
+<td style="text-align:right">780.59</td>
+<td style="text-align:right">1484.2</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.901×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jpx/jp2-64x64/pdfc-jpx</code></td>
+<td><code>jpx/jp2-64x64/hayro-jpeg2000</code></td>
+<td style="text-align:right">222.85</td>
+<td style="text-align:right">373.97</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.678×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jpx/rgb-53-128x128/pdfc-jpx</code></td>
+<td><code>jpx/rgb-53-128x128/hayro-jpeg2000</code></td>
+<td style="text-align:right">3186</td>
+<td style="text-align:right">9261.3</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.907×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>lab/d50/pdfc-color</code></td>
+<td><code>lab/d50/lcms2</code></td>
+<td style="text-align:right">9.2954</td>
+<td style="text-align:right">55.153</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">5.933×</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="below-15">Below 1.5×</h2>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Group</th>
+<th>pdf-common</th>
+<th>Reference</th>
+<th style="text-align:right">pdf-common µs</th>
+<th style="text-align:right">Reference µs</th>
+<th style="text-align:right">Runs</th>
+<th style="text-align:right">Speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>engines</td>
+<td><code>ccitt/g4-2701x210/pdfc-ccitt</code></td>
+<td><code>ccitt/g4-2701x210/fax</code></td>
+<td style="text-align:right">5.787</td>
+<td style="text-align:right">8.6071</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.487×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jbig2/arith-generic/pdfc-jbig2</code></td>
+<td><code>jbig2/arith-generic/hayro-jbig2</code></td>
+<td style="text-align:right">758.77</td>
+<td style="text-align:right">151.09</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.1991×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jbig2/symbol-text/pdfc-jbig2</code></td>
+<td><code>jbig2/symbol-text/hayro-jbig2</code></td>
+<td style="text-align:right">145.29</td>
+<td style="text-align:right">56.265</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.3873×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>jpx/rgb-97-128x128/pdfc-jpx</code></td>
+<td><code>jpx/rgb-97-128x128/hayro-jpeg2000</code></td>
+<td style="text-align:right">3057.9</td>
+<td style="text-align:right">4126</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.349×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/arabic/pdfc-shape</code></td>
+<td><code>shape/arabic/harfbuzz</code></td>
+<td style="text-align:right">1.4026</td>
+<td style="text-align:right">0.55628</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.3966×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/bengali/pdfc-shape</code></td>
+<td><code>shape/bengali/harfbuzz</code></td>
+<td style="text-align:right">6.5785</td>
+<td style="text-align:right">7.0676</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.074×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/bidi/pdfc-shape</code></td>
+<td><code>shape/bidi/harfbuzz</code></td>
+<td style="text-align:right">3.0074</td>
+<td style="text-align:right">1.7198</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.5719×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/devanagari/pdfc-shape</code></td>
+<td><code>shape/devanagari/harfbuzz</code></td>
+<td style="text-align:right">6.2268</td>
+<td style="text-align:right">6.047</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.9711×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/gujarati/pdfc-shape</code></td>
+<td><code>shape/gujarati/harfbuzz</code></td>
+<td style="text-align:right">2.6284</td>
+<td style="text-align:right">2.5512</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.9706×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/gurmukhi/pdfc-shape</code></td>
+<td><code>shape/gurmukhi/harfbuzz</code></td>
+<td style="text-align:right">1.1585</td>
+<td style="text-align:right">0.8473</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.7314×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/latin/pdfc-shape</code></td>
+<td><code>shape/latin/harfbuzz</code></td>
+<td style="text-align:right">2.127</td>
+<td style="text-align:right">1.1901</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.5595×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/marks-arabic/pdfc-shape</code></td>
+<td><code>shape/marks-arabic/harfbuzz</code></td>
+<td style="text-align:right">3.5359</td>
+<td style="text-align:right">2.9896</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.8455×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/marks-latin/pdfc-shape</code></td>
+<td><code>shape/marks-latin/harfbuzz</code></td>
+<td style="text-align:right">2.4704</td>
+<td style="text-align:right">2.0175</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.8167×</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="rust-context">Rust context</h2>
+<p>Not counted toward the target.</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Group</th>
+<th>pdf-common</th>
+<th>Reference</th>
+<th style="text-align:right">pdf-common µs</th>
+<th style="text-align:right">Reference µs</th>
+<th style="text-align:right">Runs</th>
+<th style="text-align:right">Speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>engines</td>
+<td><code>ccitt/g3-2701x210/pdfc-ccitt</code></td>
+<td><code>ccitt/g3-2701x210/hayro-ccitt</code></td>
+<td style="text-align:right">8.3069</td>
+<td style="text-align:right">8.2832</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">0.9971×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>ccitt/g4-2701x210/pdfc-ccitt</code></td>
+<td><code>ccitt/g4-2701x210/hayro-ccitt</code></td>
+<td style="text-align:right">5.787</td>
+<td style="text-align:right">5.1662</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">0.8927×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-cmyk/lut16/pdfc-color</code></td>
+<td><code>icc-cmyk/lut16/moxcms</code></td>
+<td style="text-align:right">20.101</td>
+<td style="text-align:right">15.346</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.7634×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-cmyk/lut8/pdfc-color</code></td>
+<td><code>icc-cmyk/lut8/moxcms</code></td>
+<td style="text-align:right">20.053</td>
+<td style="text-align:right">15.401</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.768×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-cmyk/mab/pdfc-color</code></td>
+<td><code>icc-cmyk/mab/moxcms</code></td>
+<td style="text-align:right">16.255</td>
+<td style="text-align:right">15.302</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.9414×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-lut/rgb-lut16/pdfc-color</code></td>
+<td><code>icc-lut/rgb-lut16/moxcms</code></td>
+<td style="text-align:right">19.48</td>
+<td style="text-align:right">12.029</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.6175×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-lut/rgb-mab/pdfc-color</code></td>
+<td><code>icc-lut/rgb-mab/moxcms</code></td>
+<td style="text-align:right">19.452</td>
+<td style="text-align:right">12.052</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.6196×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-rgb/v2/pdfc-color</code></td>
+<td><code>icc-rgb/v2/moxcms</code></td>
+<td style="text-align:right">15.555</td>
+<td style="text-align:right">5.4485</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0.3503×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>icc-rgb/v4/pdfc-color</code></td>
+<td><code>icc-rgb/v4/moxcms</code></td>
+<td style="text-align:right">8.2975</td>
+<td style="text-align:right">8.3828</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.01×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>lab/d50/pdfc-color</code></td>
+<td><code>lab/d50/moxcms</code></td>
+<td style="text-align:right">9.2954</td>
+<td style="text-align:right">12.699</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.366×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/arabic/pdfc-shape</code></td>
+<td><code>shape/arabic/harfrust</code></td>
+<td style="text-align:right">1.4026</td>
+<td style="text-align:right">3.5493</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.531×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/bengali/pdfc-shape</code></td>
+<td><code>shape/bengali/harfrust</code></td>
+<td style="text-align:right">6.5785</td>
+<td style="text-align:right">8.3109</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.263×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/bidi/pdfc-shape</code></td>
+<td><code>shape/bidi/harfrust</code></td>
+<td style="text-align:right">3.0074</td>
+<td style="text-align:right">8.1566</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.712×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/devanagari/pdfc-shape</code></td>
+<td><code>shape/devanagari/harfrust</code></td>
+<td style="text-align:right">6.2268</td>
+<td style="text-align:right">7.8243</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.257×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/gujarati/pdfc-shape</code></td>
+<td><code>shape/gujarati/harfrust</code></td>
+<td style="text-align:right">2.6284</td>
+<td style="text-align:right">5.4943</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">2.09×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/gurmukhi/pdfc-shape</code></td>
+<td><code>shape/gurmukhi/harfrust</code></td>
+<td style="text-align:right">1.1585</td>
+<td style="text-align:right">2.0541</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.773×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/latin/pdfc-shape</code></td>
+<td><code>shape/latin/harfrust</code></td>
+<td style="text-align:right">2.127</td>
+<td style="text-align:right">2.2929</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.078×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/marks-arabic/pdfc-shape</code></td>
+<td><code>shape/marks-arabic/harfrust</code></td>
+<td style="text-align:right">3.5359</td>
+<td style="text-align:right">5.1381</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.453×</td>
+</tr>
+<tr>
+<td>engines</td>
+<td><code>shape/marks-latin/pdfc-shape</code></td>
+<td><code>shape/marks-latin/harfrust</code></td>
+<td style="text-align:right">2.4704</td>
+<td style="text-align:right">3.334</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.35×</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="workloads">Workloads</h2>
+<ul>
+<li>CCITT compares packed pixels with <code>fax</code> 0.3.0 (the decoder the <code>tiff</code> and <code>image</code> crates use; <code>hayro-ccitt</code> 0.6.0 is context) and JBIG2 with <code>hayro-jbig2</code> 0.5.0. The JBIG2 MMR pages contain one Group 4 region or three overlapping regions. The new JBIG2 arithmetic workloads decode a 256×128 template-0 arithmetic generic region (<code>jbig2/arith-generic</code>) and a 256×256 page with a 16-symbol local arithmetic dictionary and 320 text instances (<code>jbig2/symbol-text</code>). CCITT uncompressed mode and damaged-row recovery (<code>decode_with_recovery</code>) are skipped because <code>fax</code> has no equivalent decoder.</li>
+<li>JPEG 2000 lossless fixtures (<code>jp2-64x64</code>, 1 resolution; <code>j2k-119x101</code>, 2 resolutions; <code>rgb-53-128x128</code>, reversible 5/3 RCT, 5 resolutions, 32×32 codeblocks) check exact pixel equality for both <code>pdfc-jpx</code> and <code>hayro-jpeg2000</code> 0.6.0 against the source pixels. Irreversible <code>rgb-97-128x128</code> (9/7 ICT, 5 resolutions, 32×32 codeblocks, OpenJPEG 2.5.3) checks both decoders against the source pixels (mean absolute error ≤ 2.0 levels) and against each other within 4 levels per channel (<code>pdfc-jpx</code> uses <code>f64</code> IDWT; <code>hayro-jpeg2000</code> uses <code>f32</code>/SIMD IDWT).</li>
+<li>ICC and Lab convert 4,919 RGB/Lab pixels or 4,096 CMYK pixels (8⁴ grid) to sRGB with prebuilt transforms. The target is LittleCMS 2.20 (through the <code>lcms2</code> crate) and <code>moxcms</code> 0.9.3 is context. All three convert the whole buffer: <code>pdfc-color</code> through its safe-Rust <code>convert_u8</code> batch kernels, LittleCMS with its default optimized transforms, and <code>moxcms</code> with NEON SIMD and pre-baked 33³/17⁴ 8-bit LUTs. <code>pdfc-color</code> evaluates the Lab cube, matrix and output encoding per pixel instead of interpolating final 8-bit values. Both <code>lab/d50</code> implementations now convert 8-bit Lab input inside the timed loop. Timings exclude cache setup during warm-up. Maximum allowed difference is 2 levels for matrix/TRC profiles and 16 levels for LUT/Lab profiles (<code>pdfc-color</code> matches LittleCMS 2.17 within 1 level).</li>
+<li>Shaping uses preloaded DejaVu Sans for <code>shape/latin</code>, <code>shape/arabic</code>, <code>shape/marks-latin</code>, <code>shape/marks-arabic</code>, and <code>shape/bidi</code> (where <code>pdfc-shape</code> segments and shapes the mixed Hebrew/Latin/digit paragraph while HarfBuzz 15.2.0, the target, and HarfRust 0.16.2, the context row, shape the pre-segmented visual runs, since neither has a bidi algorithm), and macOS system fonts (<code>Kohinoor.ttc</code>, <code>KohinoorBangla.ttc</code>, <code>KohinoorGujarati.ttc</code>, <code>Gurmukhi Sangam MN.ttc</code>) for the four Indic scripts. Checks cover glyph IDs, byte clusters, offsets, positions, and advances.</li>
+</ul>
+<h2 id="reproduce">Reproduce</h2>
+<p>Install the system C/C++ reference libraries (exact versions in <code>docs/benchmarks/REFERENCES.md</code>):</p>
+<pre><code class="language-sh">brew install openssl@3 zlib freetype harfbuzz jpeg-turbo little-cms2 qpdf ghostscript tesseract pkgconf
+export PKG_CONFIG_PATH=&quot;$(brew --prefix zlib)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:${PKG_CONFIG_PATH:-}&quot;
+export OPENSSL_DIR=&quot;$(brew --prefix openssl@3)&quot;
+</code></pre>
+<p>Set <code>PDFC_BENCH_FONT_DIR</code> to the directory containing <code>truetype/dejavu/DejaVuSans.ttf</code>. Without it, the harness checks <code>/usr/share/fonts</code> and skips DejaVu shaping rows if the font is absent; Indic rows are skipped when the macOS system fonts are absent.</p>
+<pre><code class="language-sh">cargo test --locked -p pdfc-bench --features industry-refs --test engine_parity
+cargo bench --locked -p pdfc-bench --features industry-refs --bench engines
+</code></pre>
+<p>DejaVu Sans SHA-256 was <code>abdc775b21b1bc470d50c97e790d276f2054b7504e56e5bd3e64f48d68582322</code>.</p>
+
+<p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/engines.md">Edit this page on GitHub</a></p>
+  </main>
+  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#at-least-15">At least 1.5×</a></li><li><a href="#below-15">Below 1.5×</a></li><li><a href="#rust-context">Rust context</a></li><li><a href="#workloads">Workloads</a></li><li><a href="#reproduce">Reproduce</a></li></ul></nav>
+</div>
+<script src="docs.js"></script>
+</body>
+</html>

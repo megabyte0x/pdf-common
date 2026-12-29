@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 878" font-family="system-ui,sans-serif" font-size="14" fill="#163346">
+<title>PDF engine speed against industry-standard reference libraries</title>
+<rect width="880" height="878" fill="#f6f9fb" rx="14"/>
+<text x="32" y="48" font-size="25" font-weight="700">PDF engines against reference libraries</text>
+<text x="32" y="78" font-size="16">Reference time ÷ pdf-common time, log₂ axis. Right of 1× is faster.</text>
+<circle cx="40" cy="108" r="6" fill="#007e70"/><text x="54" y="113">At least 1.5×</text>
+<circle cx="190" cy="108" r="5" fill="#f6f9fb" stroke="#cc5528" stroke-width="2.5"/><text x="204" y="113">Below 1.5×</text>
+<line x1="300.0" y1="136" x2="300.0" y2="816" stroke="#d5dee5"/><text x="300.0" y="836" text-anchor="middle" font-size="13">0.25×</text>
+<line x1="383.3" y1="136" x2="383.3" y2="816" stroke="#d5dee5"/><text x="383.3" y="836" text-anchor="middle" font-size="13">0.5×</text>
+<line x1="466.7" y1="136" x2="466.7" y2="816" stroke="#d5dee5"/><text x="466.7" y="836" text-anchor="middle" font-size="13">1×</text>
+<line x1="550.0" y1="136" x2="550.0" y2="816" stroke="#d5dee5"/><text x="550.0" y="836" text-anchor="middle" font-size="13">2×</text>
+<line x1="633.3" y1="136" x2="633.3" y2="816" stroke="#d5dee5"/><text x="633.3" y="836" text-anchor="middle" font-size="13">4×</text>
+<line x1="716.7" y1="136" x2="716.7" y2="816" stroke="#d5dee5"/><text x="716.7" y="836" text-anchor="middle" font-size="13">8×</text>
+<line x1="800.0" y1="136" x2="800.0" y2="816" stroke="#d5dee5"/><text x="800.0" y="836" text-anchor="middle" font-size="13">16×</text>
+<line x1="515.4" y1="128" x2="515.4" y2="816" stroke="#cc5528" stroke-width="2" stroke-dasharray="5 4"/><text x="521.4" y="126" font-size="13">1.5× target</text>
+<text x="32" y="155">ccitt/g3-2701x210</text><text x="286" y="155" text-anchor="end" font-size="12" fill="#4d6474">vs fax</text>
+<g><title>ccitt/g3-2701x210: 1.72× fax (pdfc-ccitt)</title><circle cx="531.7" cy="150" r="6" fill="#007e70"/><text x="542.7" y="155" font-size="13">1.72×</text></g>
+<text x="32" y="179">ccitt/g4-2701x210</text><text x="286" y="179" text-anchor="end" font-size="12" fill="#4d6474">vs fax</text>
+<g><title>ccitt/g4-2701x210: 1.49× fax (pdfc-ccitt)</title><circle cx="514.4" cy="174" r="5" fill="#f6f9fb" stroke="#cc5528" stroke-width="2.5"/><text x="503.4" y="179" text-anchor="end" font-size="13">1.49×</text></g>
+<text x="32" y="203">jbig2/arith-generic</text><text x="286" y="203" text-anchor="end" font-size="12" fill="#4d6474">vs hayro-jbig2</text>
+<g><title>jbig2/arith-generic: 0.20× hayro-jbig2 (pdfc-jbig2)</title><circle cx="300.0" cy="198" r="5" fill="#f6f9fb" stroke="#cc5528" stroke-width="2.5"/><text x="311.0" y="203" font-size="13">0.20×</text></g>
+<text x="32" y="227">jbig2/mmr-overlap</text><text x="286" y="227" text-anchor="end" font-size="12" fill="#4d6474">vs hayro-jbig2</text>
+<g><title>jbig2/mmr-overlap: 11.56× hayro-jbig2 (pdfc-jbig2)</title><circle cx="760.9" cy="222" r="6" fill="#007e70"/><text x="771.9" y="227" font-size="13">11.56×</text></g>
+<text x="32" y="251">jbig2/mmr-single</text><text x="286" y="251" text-anchor="end" font-size="12" fill="#4d6474">vs hayro-jbig2</text>
+<g><title>jbig2/mmr-single: 7.30× hayro-jbig2 (pdfc-jbig2)</title><circle cx="705.7" cy="246" r="6" fill="#007e70"/><text x="716.7" y="251" font-size="13">7.30×</text></g>
+<text x="32" y="275">jbig2/symbol-text</text><text x="286" y="275" text-anchor="end" font-size="12" fill="#4d6474">vs hayro-jbig2</text>
+<g><title>jbig2/symbol-text: 0.39× hayro-jbig2 (pdfc-jbig2)</title><circle cx="352.6" cy="270" r="5" fill="#f6f9fb" stroke="#cc5528" stroke-width="2.5"/><text x="363.6" y="275" font-size="13">0.39×</text></g>
+<text x="32" y="299">jpx/j2k-119x101</text><text x="286" y="299" text-anchor="end" font-size="12" fill="#4d6474">vs hayro-jpeg2000</text>
+<g><title>jpx/j2k-119x101: 1.90× hayro-jpeg2000 (pdfc-jpx)</title><circle cx="543.9" cy="294" r="6" fill="#007e70"/><text x="554.9" y="299" font-size="13">1.90×</text></g>
+<text x="32" y="323">jpx/jp2-64x64</text><text x="286" y="323" text-anchor="end" font-size="12" fill="#4d6474">vs hayro-jpeg2000</text>
+<g><title>jpx/jp2-64x64: 1.68× hayro-jpeg2000 (pdfc-jpx)</title><circle cx="528.9" cy="318" r="6" fill="#007e70"/><text x="539.9" y="323" font-size="13">1.68×</text></g>
+<text x="32" y="347">jpx/rgb-53-128x128</text><text x="286" y="347" text-anchor="end" font-size="12" fill="#4d6474">vs hayro-jpeg2000</text>
+<g><title>jpx/rgb-53-128x128: 2.91× hayro-jpeg2000 (pdfc-jpx)</title><circle cx="595.0" cy="342" r="6" fill="#007e70"/><text x="606.0" y="347" font-size="13">2.91×</text></g>
+<text x="32" y="371">jpx/rgb-97-128x128</text><text x="286" y="371" text-anchor="end" font-size="12" fill="#4d6474">vs hayro-jpeg2000</text>
+<g><title>jpx/rgb-97-128x128: 1.35× hayro-jpeg2000 (pdfc-jpx)</title><circle cx="502.7" cy="366" r="5" fill="#f6f9fb" stroke="#cc5528" stroke-width="2.5"/><text x="491.7" y="371" text-anchor="end" font-size="13">1.35×</text></g>
+<text x="32" y="395">icc-rgb/v2</text><text x="286" y="395" text-anchor="end" font-size="12" fill="#4d6474">vs lcms2</text>
+<g><title>icc-rgb/v2: 1.82× lcms2 (pdfc-color)</title><circle cx="538.8" cy="390" r="6" fill="#007e70"/><text x="549.8" y="395" font-size="13">1.82×</text></g>
+<text x="32" y="419">icc-rgb/v4</text><text x="286" y="419" text-anchor="end" font-size="12" fill="#4d6474">vs lcms2</text>
+<g><title>icc-rgb/v4: 3.16× lcms2 (pdfc-color)</title><circle cx="605.1" cy="414" r="6" fill="#007e70"/><text x="616.1" y="419" font-size="13">3.16×</text></g>
+<text x="32" y="443">icc-lut/rgb-lut16</text><text x="286" y="443" text-anchor="end" font-size="12" fill="#4d6474">vs lcms2</text>
+<g><title>icc-lut/rgb-lut16: 3.34× lcms2 (pdfc-color)</title><circle cx="611.6" cy="438" r="6" fill="#007e70"/><text x="622.6" y="443" font-size="13">3.34×</text></g>
+<text x="32" y="467">icc-lut/rgb-mab</text><text x="286" y="467" text-anchor="end" font-size="12" fill="#4d6474">vs lcms2</text>
+<g><title>icc-lut/rgb-mab: 3.23× lcms2 (pdfc-color)</title><circle cx="607.5" cy="462" r="6" fill="#007e70"/><text x="618.5" y="467" font-size="13">3.23×</text></g>
+<text x="32" y="491">icc-cmyk/lut16</text><text x="286" y="491" text-anchor="end" font-size="12" fill="#4d6474">vs lcms2</text>
+<g><title>icc-cmyk/lut16: 5.34× lcms2 (pdfc-color)</title><circle cx="668.1" cy="486" r="6" fill="#007e70"/><text x="679.1" y="491" font-size="13">5.34×</text></g>
+<text x="32" y="515">icc-cmyk/lut8</text><text x="286" y="515" text-anchor="end" font-size="12" fill="#4d6474">vs lcms2</text>
+<g><title>icc-cmyk/lut8: 5.21× lcms2 (pdfc-color)</title><circle cx="665.0" cy="510" r="6" fill="#007e70"/><text x="676.0" y="515" font-size="13">5.21×</text></g>
+<text x="32" y="539">icc-cmyk/mab</text><text x="286" y="539" text-anchor="end" font-size="12" fill="#4d6474">vs lcms2</text>
+<g><title>icc-cmyk/mab: 6.55× lcms2 (pdfc-color)</title><circle cx="692.7" cy="534" r="6" fill="#007e70"/><text x="703.7" y="539" font-size="13">6.55×</text></g>
+<text x="32" y="563">lab/d50</text><text x="286" y="563" text-anchor="end" font-size="12" fill="#4d6474">vs lcms2</text>
+<g><title>lab/d50: 5.93× lcms2 (pdfc-color)</title><circle cx="680.7" cy="558" r="6" fill="#007e70"/><text x="691.7" y="563" font-size="13">5.93×</text></g>
+<text x="32" y="587">shape/arabic</text><text x="286" y="587" text-anchor="end" font-size="12" fill="#4d6474">vs harfbuzz</text>
+<g><title>shape/arabic: 0.40× harfbuzz (pdfc-shape)</title><circle cx="355.5" cy="582" r="5" fill="#f6f9fb" stroke="#cc5528" stroke-width="2.5"/><text x="366.5" y="587" font-size="13">0.40×</text></g>
+<text x="32" y="611">shape/bengali</text><text x="286" y="611" text-anchor="end" font-size="12" fill="#4d6474">vs harfbuzz</text>
+<g><title>shape/bengali: 1.07× harfbuzz (pdfc-shape)</title><circle cx="475.2" cy="606" r="5" fill="#f6f9fb" stroke="#cc5528" stroke-width="2.5"/><text x="464.2" y="611" text-anchor="end" font-size="13">1.07×</text></g>
+<text x="32" y="635">shape/bidi</text><text x="286" y="635" text-anchor="end" font-size="12" fill="#4d6474">vs harfbuzz</text>
+<g><title>shape/bidi: 0.57× harfbuzz (pdfc-shape)</title><circle cx="399.5" cy="630" r="5" fill="#f6f9fb" stroke="#cc5528" stroke-width="2.5"/><text x="388.5" y="635" text-anchor="end" font-size="13">0.57×</text></g>
+<text x="32" y="659">shape/devanagari</text><text x="286" y="659" text-anchor="end" font-size="12" fill="#4d6474">vs harfbuzz</text>
+<g><title>shape/devanagari: 0.97× harfbuzz (pdfc-shape)</title><circle cx="463.1" cy="654" r="5" fill="#f6f9fb" stroke="#cc5528" stroke-width="2.5"/><text x="452.1" y="659" text-anchor="end" font-size="13">0.97×</text></g>
+<text x="32" y="683">shape/gujarati</text><text x="286" y="683" text-anchor="end" font-size="12" fill="#4d6474">vs harfbuzz</text>
+<g><title>shape/gujarati: 0.97× harfbuzz (pdfc-shape)</title><circle cx="463.1" cy="678" r="5" fill="#f6f9fb" stroke="#cc5528" stroke-width="2.5"/><text x="452.1" y="683" text-anchor="end" font-size="13">0.97×</text></g>
+<text x="32" y="707">shape/gurmukhi</text><text x="286" y="707" text-anchor="end" font-size="12" fill="#4d6474">vs harfbuzz</text>
+<g><title>shape/gurmukhi: 0.73× harfbuzz (pdfc-shape)</title><circle cx="429.1" cy="702" r="5" fill="#f6f9fb" stroke="#cc5528" stroke-width="2.5"/><text x="418.1" y="707" text-anchor="end" font-size="13">0.73×</text></g>
+<text x="32" y="731">shape/latin</text><text x="286" y="731" text-anchor="end" font-size="12" fill="#4d6474">vs harfbuzz</text>
+<g><title>shape/latin: 0.56× harfbuzz (pdfc-shape)</title><circle cx="396.9" cy="726" r="5" fill="#f6f9fb" stroke="#cc5528" stroke-width="2.5"/><text x="385.9" y="731" text-anchor="end" font-size="13">0.56×</text></g>
+<text x="32" y="755">shape/marks-arabic</text><text x="286" y="755" text-anchor="end" font-size="12" fill="#4d6474">vs harfbuzz</text>
+<g><title>shape/marks-arabic: 0.85× harfbuzz (pdfc-shape)</title><circle cx="446.5" cy="750" r="5" fill="#f6f9fb" stroke="#cc5528" stroke-width="2.5"/><text x="435.5" y="755" text-anchor="end" font-size="13">0.85×</text></g>
+<text x="32" y="779">shape/marks-latin</text><text x="286" y="779" text-anchor="end" font-size="12" fill="#4d6474">vs harfbuzz</text>
+<g><title>shape/marks-latin: 0.82× harfbuzz (pdfc-shape)</title><circle cx="442.3" cy="774" r="5" fill="#f6f9fb" stroke="#cc5528" stroke-width="2.5"/><text x="431.3" y="779" text-anchor="end" font-size="13">0.82×</text></g>
+<text x="32" y="864" font-size="13">14 of 27 meet 1.5×. Apple M2 Pro, medians of 30 batches; see engines.md and REFERENCES.md.</text></svg>

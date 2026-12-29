@@ -29,4 +29,4 @@ Local PDF already uses the shared Rust implementations for size analysis, merge,
 - Extend Office layout fidelity, document styling and non-Latin coverage. Keep a full Office renderer for complex documents.
 - Evaluate placement-aware downsampling, PDF/A and additional OCR languages separately.
 
-Whisper, browser page capture through html2canvas, unused lamejs and browser polyfills are outside MEG-117.
+Whisper, browser page capture through html2canvas, unused lamejs and browser polyfills are outside this library's scope.

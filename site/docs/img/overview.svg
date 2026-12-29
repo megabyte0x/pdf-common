@@ -1,0 +1,226 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 1110" font-family="system-ui,sans-serif" font-size="16" fill="#163346">
+<title>Current target comparisons by crate</title>
+<rect width="880" height="1110" fill="#f6f9fb" rx="14"/>
+<text x="32" y="48" font-size="26" font-weight="700">Speed against reference libraries</text>
+<text x="32" y="81">109 of 163 meet 1.5× against industry-standard references · Apple M2 Pro</text>
+<text x="32" y="126">Crate</text><text x="222" y="126">One block per comparison</text>
+<text x="665" y="126" fill="#007263">≥ 1.5×</text>
+<text x="756" y="126" fill="#ae421e">Below 1.5×</text>
+<text x="32" y="164">pdfc-build</text>
+<rect x="222" y="149" width="19" height="18" rx="3" fill="#007e70"/>
+<text x="688" y="164" text-anchor="middle">1</text><text x="795" y="164" text-anchor="middle">0</text>
+<text x="32" y="198">pdfc-ccitt</text>
+<rect x="222" y="183" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="183" width="19" height="18" rx="3" fill="#cc5528"/>
+<text x="688" y="198" text-anchor="middle">1</text><text x="795" y="198" text-anchor="middle">1</text>
+<text x="32" y="232">pdfc-color</text>
+<rect x="222" y="217" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="217" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="217" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="291" y="217" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="314" y="217" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="337" y="217" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="360" y="217" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="383" y="217" width="19" height="18" rx="3" fill="#007e70"/>
+<text x="688" y="232" text-anchor="middle">8</text><text x="795" y="232" text-anchor="middle">0</text>
+<text x="32" y="266">pdfc-compress</text>
+<rect x="222" y="251" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="251" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="251" width="19" height="18" rx="3" fill="#007e70"/>
+<text x="688" y="266" text-anchor="middle">3</text><text x="795" y="266" text-anchor="middle">0</text>
+<text x="32" y="300">pdfc-content</text>
+<rect x="222" y="285" width="19" height="18" rx="3" fill="#cc5528"/>
+<text x="688" y="300" text-anchor="middle">0</text><text x="795" y="300" text-anchor="middle">1</text>
+<text x="32" y="334">pdfc-core</text>
+<rect x="222" y="319" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="319" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="319" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="291" y="319" width="19" height="18" rx="3" fill="#cc5528"/>
+<text x="688" y="334" text-anchor="middle">2</text><text x="795" y="334" text-anchor="middle">2</text>
+<text x="32" y="368">pdfc-crypto</text>
+<rect x="222" y="353" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="245" y="353" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="268" y="353" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="291" y="353" width="19" height="18" rx="3" fill="#cc5528"/>
+<text x="688" y="368" text-anchor="middle">0</text><text x="795" y="368" text-anchor="middle">4</text>
+<text x="32" y="402">pdfc-encoding</text>
+<rect x="222" y="387" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="387" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="387" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="291" y="387" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="314" y="387" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="337" y="387" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="360" y="387" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="383" y="387" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="406" y="387" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="429" y="387" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="452" y="387" width="19" height="18" rx="3" fill="#007e70"/>
+<text x="688" y="402" text-anchor="middle">11</text><text x="795" y="402" text-anchor="middle">0</text>
+<text x="32" y="436">pdfc-flate</text>
+<rect x="222" y="421" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="421" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="421" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="291" y="421" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="314" y="421" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="337" y="421" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="360" y="421" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="383" y="421" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="406" y="421" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="429" y="421" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="452" y="421" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="475" y="421" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="498" y="421" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="521" y="421" width="19" height="18" rx="3" fill="#007e70"/>
+<text x="688" y="436" text-anchor="middle">14</text><text x="795" y="436" text-anchor="middle">0</text>
+<text x="32" y="470">pdfc-font</text>
+<rect x="222" y="455" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="455" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="455" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="291" y="455" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="314" y="455" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="337" y="455" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="360" y="455" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="383" y="455" width="19" height="18" rx="3" fill="#cc5528"/>
+<text x="688" y="470" text-anchor="middle">4</text><text x="795" y="470" text-anchor="middle">4</text>
+<text x="32" y="504">pdfc-http</text>
+<rect x="222" y="489" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="489" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="489" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="291" y="489" width="19" height="18" rx="3" fill="#007e70"/>
+<text x="688" y="504" text-anchor="middle">4</text><text x="795" y="504" text-anchor="middle">0</text>
+<text x="32" y="538">pdfc-jbig2</text>
+<rect x="222" y="523" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="523" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="523" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="291" y="523" width="19" height="18" rx="3" fill="#cc5528"/>
+<text x="688" y="538" text-anchor="middle">2</text><text x="795" y="538" text-anchor="middle">2</text>
+<text x="32" y="572">pdfc-jpeg</text>
+<rect x="222" y="557" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="557" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="557" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="291" y="557" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="314" y="557" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="337" y="557" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="360" y="557" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="383" y="557" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="406" y="557" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="429" y="557" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="452" y="557" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="475" y="557" width="19" height="18" rx="3" fill="#cc5528"/>
+<text x="688" y="572" text-anchor="middle">6</text><text x="795" y="572" text-anchor="middle">6</text>
+<text x="32" y="606">pdfc-jpx</text>
+<rect x="222" y="591" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="591" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="591" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="291" y="591" width="19" height="18" rx="3" fill="#cc5528"/>
+<text x="688" y="606" text-anchor="middle">3</text><text x="795" y="606" text-anchor="middle">1</text>
+<text x="32" y="640">pdfc-ocr</text>
+<rect x="222" y="625" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="245" y="625" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="268" y="625" width="19" height="18" rx="3" fill="#cc5528"/>
+<text x="688" y="640" text-anchor="middle">0</text><text x="795" y="640" text-anchor="middle">3</text>
+<text x="32" y="674">pdfc-office</text>
+<rect x="222" y="659" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="659" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="659" width="19" height="18" rx="3" fill="#007e70"/>
+<text x="688" y="674" text-anchor="middle">3</text><text x="795" y="674" text-anchor="middle">0</text>
+<text x="32" y="708">pdfc-ops</text>
+<rect x="222" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="291" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="314" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="337" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="360" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="383" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="406" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="429" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="452" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="475" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="498" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="521" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="544" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="567" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="590" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="613" y="693" width="19" height="18" rx="3" fill="#007e70"/>
+<text x="688" y="708" text-anchor="middle">18</text><text x="795" y="708" text-anchor="middle">0</text>
+<text x="32" y="742">pdfc-png</text>
+<rect x="222" y="727" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="727" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="727" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="291" y="727" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="314" y="727" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="337" y="727" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="360" y="727" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="383" y="727" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="406" y="727" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="429" y="727" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="452" y="727" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="475" y="727" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="498" y="727" width="19" height="18" rx="3" fill="#007e70"/>
+<text x="688" y="742" text-anchor="middle">13</text><text x="795" y="742" text-anchor="middle">0</text>
+<text x="32" y="776">pdfc-pptx</text>
+<rect x="222" y="761" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="761" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="761" width="19" height="18" rx="3" fill="#007e70"/>
+<text x="688" y="776" text-anchor="middle">3</text><text x="795" y="776" text-anchor="middle">0</text>
+<text x="32" y="810">pdfc-raster</text>
+<rect x="222" y="795" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="795" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="795" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="291" y="795" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="314" y="795" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="337" y="795" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="360" y="795" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="383" y="795" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="406" y="795" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="429" y="795" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="452" y="795" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="475" y="795" width="19" height="18" rx="3" fill="#cc5528"/>
+<text x="688" y="810" text-anchor="middle">2</text><text x="795" y="810" text-anchor="middle">10</text>
+<text x="32" y="844">pdfc-render</text>
+<rect x="222" y="829" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="245" y="829" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="268" y="829" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="291" y="829" width="19" height="18" rx="3" fill="#cc5528"/>
+<text x="688" y="844" text-anchor="middle">0</text><text x="795" y="844" text-anchor="middle">4</text>
+<text x="32" y="878">pdfc-sanitize</text>
+<rect x="222" y="863" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="863" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="863" width="19" height="18" rx="3" fill="#007e70"/>
+<text x="688" y="878" text-anchor="middle">3</text><text x="795" y="878" text-anchor="middle">0</text>
+<text x="32" y="912">pdfc-shape</text>
+<rect x="222" y="897" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="245" y="897" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="268" y="897" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="291" y="897" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="314" y="897" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="337" y="897" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="360" y="897" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="383" y="897" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="406" y="897" width="19" height="18" rx="3" fill="#cc5528"/>
+<text x="688" y="912" text-anchor="middle">0</text><text x="795" y="912" text-anchor="middle">9</text>
+<text x="32" y="946">pdfc-text</text>
+<rect x="222" y="931" width="19" height="18" rx="3" fill="#007e70"/>
+<text x="688" y="946" text-anchor="middle">1</text><text x="795" y="946" text-anchor="middle">0</text>
+<text x="32" y="980">pdfc-webp</text>
+<rect x="222" y="965" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="965" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="268" y="965" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="291" y="965" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="314" y="965" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="337" y="965" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="360" y="965" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="383" y="965" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="406" y="965" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="429" y="965" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="452" y="965" width="19" height="18" rx="3" fill="#cc5528"/>
+<rect x="475" y="965" width="19" height="18" rx="3" fill="#cc5528"/>
+<text x="688" y="980" text-anchor="middle">5</text><text x="795" y="980" text-anchor="middle">7</text>
+<text x="32" y="1014">pdfc-zip</text>
+<rect x="222" y="999" width="19" height="18" rx="3" fill="#007e70"/>
+<rect x="245" y="999" width="19" height="18" rx="3" fill="#007e70"/>
+<text x="688" y="1014" text-anchor="middle">2</text><text x="795" y="1014" text-anchor="middle">0</text>
+<text x="32" y="1055">pdfc-wasm has standalone timings only. pdfc-bench runs the comparisons.</text>
+<text x="32" y="1082">Rust context rows are not counted. See RESULTS.md and REFERENCES.md.</text>
+</svg>

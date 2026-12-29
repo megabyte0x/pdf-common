@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Library map — pdf-common docs</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem("pdfc-theme");
+    const theme = saved === "dark" || saved === "light"
+      ? saved
+      : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  } catch (_) {}
+})();
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body class="docs">
+<!-- Made by scripts/build-docs.py from docs/LIBRARY_MAP.md. Edit that file, not this one. -->
+<nav class="topbar" aria-label="Primary">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="../index.html"><span class="brand-sq" aria-hidden="true"></span><span>PDF-COMMON</span></a>
+    <div class="nav-links">
+      <a href="../index.html#install">INSTALL</a>
+      <a href="../index.html#races">RACES</a>
+      <a class="keep" href="index.html" aria-current="page">DOCS</a>
+      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
+      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
+    </div>
+  </div>
+</nav>
+<div class="wrap doc-layout">
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="reading.html">Read PDF pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li></ul><p>Reference</p><ul><li><a href="library-map.html" aria-current="page">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <main class="doc-body">
+<h1 id="library-map">Library map</h1>
+<p>The libraries pdf-common rebuilds, what each crate covers, and where each one stands. &quot;Covers&quot; lists the parts of each library a PDF toolchain typically calls; pdf-common rebuilds those parts, not each library's full surface.</p>
+<h2 id="rust-libraries">Rust libraries</h2>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Library</th>
+<th>Licence</th>
+<th>Covers</th>
+<th>pdf-common crate</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>lopdf 0.47</td>
+<td>MIT</td>
+<td>Load, page tree, xref inspection, encryption detection, <code>save_modern</code></td>
+<td><code>pdfc-core</code></td>
+<td>Done</td>
+</tr>
+<tr>
+<td>flate2, miniz_oxide, zlib-rs, adler2, crc32fast</td>
+<td>MIT/Apache-2.0, Zlib</td>
+<td>FlateDecode streams, object-stream output</td>
+<td><code>pdfc-flate</code></td>
+<td>Done</td>
+</tr>
+<tr>
+<td>aes, cbc, ecb, md-5, sha2 (and RC4)</td>
+<td>MIT/Apache-2.0</td>
+<td>Standard Security Handler</td>
+<td><code>pdfc-crypto</code></td>
+<td>Done</td>
+</tr>
+<tr>
+<td>weezl</td>
+<td>MIT/Apache-2.0</td>
+<td>LZWDecode</td>
+<td><code>pdfc-core</code> (filters)</td>
+<td>Done</td>
+</tr>
+<tr>
+<td>nom</td>
+<td>MIT</td>
+<td>Lexer/parser</td>
+<td><code>pdfc-core</code> (hand-written parser)</td>
+<td>Done</td>
+</tr>
+<tr>
+<td>encoding_rs, stringprep</td>
+<td>MIT/Apache-2.0</td>
+<td>WHATWG codecs, PDF strings and glyph names</td>
+<td><code>pdfc-encoding</code>, <code>pdfc-core</code></td>
+<td>Streaming conversion implemented. No fixed-buffer API or R6 SASLprep</td>
+</tr>
+<tr>
+<td>wasm-bindgen, js-sys</td>
+<td>MIT/Apache-2.0</td>
+<td>WASM glue</td>
+<td><code>pdfc-wasm</code> (plain C ABI, no glue)</td>
+<td>Done</td>
+</tr>
+<tr>
+<td>zip</td>
+<td>MIT</td>
+<td>Archive read/write</td>
+<td><code>pdfc-zip</code></td>
+<td>Done</td>
+</tr>
+<tr>
+<td>jpeg-encoder</td>
+<td>MIT/Apache-2.0</td>
+<td>Baseline JPEG encoding</td>
+<td><code>pdfc-jpeg</code></td>
+<td>Done</td>
+</tr>
+<tr>
+<td>lopdf-based size analysis, merge, rotation</td>
+<td>—</td>
+<td>Common PDF operations</td>
+<td><code>pdfc-ops</code>, <code>pdfc-wasm</code></td>
+<td>Done</td>
+</tr>
+<tr>
+<td>tiny-skia</td>
+<td>BSD-3-Clause</td>
+<td>Paths, images, gradients, clipping, blend modes and transparency groups</td>
+<td><code>pdfc-raster</code></td>
+<td>Drawing only. Page interpretation and rendering use <code>pdfc-content</code> and <code>pdfc-render</code></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="pdf-image-filters-and-text-layout">PDF image filters and text layout</h2>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Standard</th>
+<th>Crate</th>
+<th>PDF consumer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ITU T.4 / T.6</td>
+<td><code>pdfc-ccitt</code></td>
+<td>CCITTFaxDecode and raw MMR for JBIG2</td>
+</tr>
+<tr>
+<td>ITU T.88</td>
+<td><code>pdfc-jbig2</code></td>
+<td>JBIG2Decode, generic and text regions with MMR, arithmetic and limited Huffman coding</td>
+</tr>
+<tr>
+<td>ITU T.800</td>
+<td><code>pdfc-jpx</code></td>
+<td>JPXDecode, single-tile 8-bit grayscale and RGB subset</td>
+</tr>
+<tr>
+<td>PDF color spaces and ICC</td>
+<td><code>pdfc-color</code></td>
+<td>Image samples, strokes and fills in <code>pdfc-render</code></td>
+</tr>
+<tr>
+<td>OpenType layout</td>
+<td><code>pdfc-shape</code></td>
+<td>Positioned runs for <code>pdfc-build</code> using <code>pdfc-font</code></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="embedded-server">Embedded server</h2>
+<p><code>pdfc-http</code> covers the local serving use case of FlyingFox, with <code>hyper</code> as its benchmark reference. It supports HTTP/1.1 routing, static files, byte ranges, WebSockets and a static-server C interface. TLS, HTTP/2, HTTP/3 and WebSocket extensions are outside its scope.</p>
+<h2 id="javascript-libraries">JavaScript libraries</h2>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Library</th>
+<th>Licence</th>
+<th>Covers</th>
+<th>pdf-common crate</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pdf-lib</td>
+<td>MIT</td>
+<td>Create/load docs, copyPages, embedJpg/Png/Font, drawText/Line/Rectangle/Image, embedPage, setRotation, save</td>
+<td><code>pdfc-ops</code> (copy/split), <code>pdfc-build</code></td>
+<td><a href="create-and-convert.html">Creation and drawing subset</a></td>
+</tr>
+<tr>
+<td>@pdf-lib/fontkit</td>
+<td>MIT</td>
+<td>SFNT, collections, WOFF/WOFF2, outlines, layout and subsets</td>
+<td><code>pdfc-font</code></td>
+<td>TrueType, CFF and CFF2 subsets. Complex shaping covers Arabic, Hebrew and selected Indic scripts. No vertical layout</td>
+</tr>
+<tr>
+<td>@pdf-lib/upng</td>
+<td>MIT</td>
+<td>PNG read/write, APNG frames</td>
+<td><code>pdfc-png</code></td>
+<td>APNG encoding is RGBA8 only. No gamma or colour management</td>
+</tr>
+<tr>
+<td>jszip</td>
+<td>MIT or GPL-3.0</td>
+<td>Archives of split PDFs, EPUB, PPTX</td>
+<td><code>pdfc-zip</code></td>
+<td>Done</td>
+</tr>
+<tr>
+<td>MozJPEG (@jsquash/jpeg)</td>
+<td>IJG/BSD, Apache-2.0</td>
+<td>Baseline and progressive encode, sequential and progressive decode</td>
+<td><code>pdfc-jpeg</code></td>
+<td>No arithmetic coding, 12-bit encoding or CMYK encoding</td>
+</tr>
+<tr>
+<td>libwebp (@jsquash/webp)</td>
+<td>BSD-3-Clause, Apache-2.0</td>
+<td>VP8 and VP8L read/write, animated encode and decode</td>
+<td><code>pdfc-webp</code></td>
+<td>Lossy sides up to 16,383 pixels, lossless up to 16,384. No metadata writing, or cropping and scaling during decode</td>
+</tr>
+<tr>
+<td>spark-md5</td>
+<td>WTFPL</td>
+<td>File fingerprints</td>
+<td><code>pdfc-crypto</code></td>
+<td>Done</td>
+</tr>
+<tr>
+<td>pako</td>
+<td>MIT, Zlib</td>
+<td>DEFLATE in JS</td>
+<td><code>pdfc-flate</code></td>
+<td>Done</td>
+</tr>
+<tr>
+<td>DOMPurify</td>
+<td>MPL-2.0 or Apache-2.0</td>
+<td>HTML, SVG and MathML sanitisation</td>
+<td><code>pdfc-sanitize</code></td>
+<td>String output. No hooks or live DOM output</td>
+</tr>
+<tr>
+<td>jspdf + html2canvas</td>
+<td>MIT</td>
+<td>HTML→PDF</td>
+<td><code>pdfc-build</code></td>
+<td>Basic HTML text layout only, no CSS or canvas</td>
+</tr>
+<tr>
+<td>pptxgenjs</td>
+<td>MIT</td>
+<td>Generate presentations, including tables and charts</td>
+<td><code>pdfc-pptx</code></td>
+<td>Write only. No animations, media playback or automatic PDF conversion</td>
+</tr>
+<tr>
+<td>transformers.js + Whisper</td>
+<td>Apache-2.0 / MIT</td>
+<td>Speech recognition</td>
+<td>—</td>
+<td>Outside this library's scope</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="larger-engines">Larger engines</h2>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Engine</th>
+<th>Licence</th>
+<th>Covers</th>
+<th>pdf-common crate</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pdf.js</td>
+<td>Apache-2.0</td>
+<td>Rendering pages, text extraction, outlines</td>
+<td><code>pdfc-content</code>, <code>pdfc-text</code>, <code>pdfc-render</code></td>
+<td><a href="reading.html">Reading candidates and gaps</a></td>
+</tr>
+<tr>
+<td>PDFium</td>
+<td>BSD-3-Clause</td>
+<td>Viewing and editing</td>
+<td><code>pdfc-render</code></td>
+<td>Page rendering candidate, editing outside scope</td>
+</tr>
+<tr>
+<td>coherentpdf</td>
+<td>AGPL-3.0-or-later</td>
+<td>Page editing, splitting, merging, imposition and stamps</td>
+<td><code>pdfc-ops</code></td>
+<td>Also supports bookmarks, labels, attachments and metadata. Encryption on save in <code>pdfc-core</code></td>
+</tr>
+<tr>
+<td>PyMuPDF</td>
+<td>AGPL-3.0-only</td>
+<td>Page boxes, redaction, image and font inventory</td>
+<td><code>pdfc-ops</code></td>
+<td>Redaction covers vector paths and shadings visually without removing them. Full text extraction and conversion pending</td>
+</tr>
+<tr>
+<td>Ghostscript</td>
+<td>AGPL-3.0-only</td>
+<td>Compression, PDF/A, rasterising</td>
+<td><code>pdfc-compress</code></td>
+<td>Stream recompression, JPEG downsampling, font subsetting and a <a href="create-and-convert.html">closed PDF/A subset</a>. Rasterising is in <code>pdfc-render</code></td>
+</tr>
+<tr>
+<td>Tesseract</td>
+<td>Apache-2.0</td>
+<td>Printed text recognition with fast and best LSTM models</td>
+<td><code>pdfc-ocr</code></td>
+<td>Requires external traineddata. Word lists are supplied by the caller, not read from traineddata. No legacy engine or script detection</td>
+</tr>
+<tr>
+<td>LibreOffice</td>
+<td>MPL-2.0</td>
+<td>Office formats→PDF</td>
+<td><code>pdfc-office</code></td>
+<td><a href="create-and-convert.html">DOCX, XLSX and PPTX subset</a></td>
+</tr>
+</tbody>
+</table></div>
+
+<p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/LIBRARY_MAP.md">Edit this page on GitHub</a></p>
+  </main>
+  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#rust-libraries">Rust libraries</a></li><li><a href="#pdf-image-filters-and-text-layout">PDF image filters and text layout</a></li><li><a href="#embedded-server">Embedded server</a></li><li><a href="#javascript-libraries">JavaScript libraries</a></li><li><a href="#larger-engines">Larger engines</a></li></ul></nav>
+</div>
+<script src="docs.js"></script>
+</body>
+</html>

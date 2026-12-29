@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Get started — pdf-common docs</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem("pdfc-theme");
+    const theme = saved === "dark" || saved === "light"
+      ? saved
+      : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  } catch (_) {}
+})();
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body class="docs">
+<!-- Made by scripts/build-docs.py from docs/GETTING-STARTED.md. Edit that file, not this one. -->
+<nav class="topbar" aria-label="Primary">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="../index.html"><span class="brand-sq" aria-hidden="true"></span><span>PDF-COMMON</span></a>
+    <div class="nav-links">
+      <a href="../index.html#install">INSTALL</a>
+      <a href="../index.html#races">RACES</a>
+      <a class="keep" href="index.html" aria-current="page">DOCS</a>
+      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
+      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
+    </div>
+  </div>
+</nav>
+<div class="wrap doc-layout">
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html" aria-current="page">Get started</a></li></ul><p>Guides</p><ul><li><a href="reading.html">Read PDF pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <main class="doc-body">
+<h1 id="get-started">Get started</h1>
+<p>pdf-common is a set of Rust libraries for opening, reading, building and shrinking PDFs. They use no outside code, and you install only the parts you need. You need Rust 1.88 or later.</p>
+<h2 id="install">Install</h2>
+<p>Pick one or more groups. Nothing is on by default.</p>
+<pre><code class="language-sh">cargo add pdfc --features pdf,read
+</code></pre>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Group</th>
+<th>What it does</th>
+<th>Crates</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pdf</code></td>
+<td>Open, repair, decrypt, merge, split, edit and save PDFs</td>
+<td><a href="https://docs.rs/pdfc-core"><code>pdfc-core</code></a>, <a href="https://docs.rs/pdfc-crypto"><code>pdfc-crypto</code></a>, <a href="https://docs.rs/pdfc-ops"><code>pdfc-ops</code></a></td>
+</tr>
+<tr>
+<td><code>read</code></td>
+<td>Extract text and outlines, and turn pages into images</td>
+<td><a href="https://docs.rs/pdfc-core"><code>pdfc-core</code></a>, <a href="https://docs.rs/pdfc-content"><code>pdfc-content</code></a>, <a href="https://docs.rs/pdfc-text"><code>pdfc-text</code></a>, <a href="https://docs.rs/pdfc-render"><code>pdfc-render</code></a>, <a href="https://docs.rs/pdfc-raster"><code>pdfc-raster</code></a></td>
+</tr>
+<tr>
+<td><code>create</code></td>
+<td>Build new PDFs with text, drawings, images and fonts</td>
+<td><a href="https://docs.rs/pdfc-build"><code>pdfc-build</code></a></td>
+</tr>
+<tr>
+<td><code>compress</code></td>
+<td>Shrink PDFs and convert them to PDF/A</td>
+<td><a href="https://docs.rs/pdfc-compress"><code>pdfc-compress</code></a></td>
+</tr>
+<tr>
+<td><code>images</code></td>
+<td>JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles</td>
+<td><a href="https://docs.rs/pdfc-jpeg"><code>pdfc-jpeg</code></a>, <a href="https://docs.rs/pdfc-png"><code>pdfc-png</code></a>, <a href="https://docs.rs/pdfc-webp"><code>pdfc-webp</code></a>, <a href="https://docs.rs/pdfc-jpx"><code>pdfc-jpx</code></a>, <a href="https://docs.rs/pdfc-jbig2"><code>pdfc-jbig2</code></a>, <a href="https://docs.rs/pdfc-ccitt"><code>pdfc-ccitt</code></a>, <a href="https://docs.rs/pdfc-color"><code>pdfc-color</code></a></td>
+</tr>
+<tr>
+<td><code>fonts</code></td>
+<td>Fonts, text shaping and character encodings</td>
+<td><a href="https://docs.rs/pdfc-font"><code>pdfc-font</code></a>, <a href="https://docs.rs/pdfc-shape"><code>pdfc-shape</code></a>, <a href="https://docs.rs/pdfc-encoding"><code>pdfc-encoding</code></a></td>
+</tr>
+<tr>
+<td><code>ocr</code></td>
+<td>Read printed text from images</td>
+<td><a href="https://docs.rs/pdfc-ocr"><code>pdfc-ocr</code></a></td>
+</tr>
+<tr>
+<td><code>office</code></td>
+<td>Convert DOCX, XLSX and PPTX to PDF, and write PowerPoint files</td>
+<td><a href="https://docs.rs/pdfc-office"><code>pdfc-office</code></a>, <a href="https://docs.rs/pdfc-pptx"><code>pdfc-pptx</code></a></td>
+</tr>
+<tr>
+<td><code>archives</code></td>
+<td>DEFLATE, zlib and ZIP</td>
+<td><a href="https://docs.rs/pdfc-flate"><code>pdfc-flate</code></a>, <a href="https://docs.rs/pdfc-zip"><code>pdfc-zip</code></a></td>
+</tr>
+<tr>
+<td><code>web</code></td>
+<td>Small HTTP server and HTML, SVG and MathML sanitizer</td>
+<td><a href="https://docs.rs/pdfc-http"><code>pdfc-http</code></a>, <a href="https://docs.rs/pdfc-sanitize"><code>pdfc-sanitize</code></a></td>
+</tr>
+</tbody>
+</table></div>
+<p>Each crate also installs by itself. If you only need PNG images, for example:</p>
+<pre><code class="language-sh">cargo add pdfc-png
+</code></pre>
+<h2 id="your-first-program">Your first program</h2>
+<p>This merges two files, saves the result and prints the text on its first page. It uses the <code>pdf</code> and <code>read</code> groups.</p>
+<pre><code class="language-rust">use pdfc::{core::Document, ops, text};
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    // Merge two files.
+    let (a, b) = (std::fs::read(&quot;a.pdf&quot;)?, std::fs::read(&quot;b.pdf&quot;)?);
+    let merged = ops::merge_pdfs(&amp;[&amp;a, &amp;b])?;
+    std::fs::write(&quot;merged.pdf&quot;, &amp;merged)?;
+
+    // Read the text on the first page.
+    let doc = Document::load(&amp;merged)?;
+    println!(&quot;{}&quot;, text::extract_text(&amp;doc, 1)?);
+    Ok(())
+}
+</code></pre>
+<p>Inside <code>pdfc</code>, each module is one crate without its <code>pdfc-</code> prefix: <code>pdfc::text</code> is <code>pdfc-text</code>.</p>
+<h2 id="where-to-go-next">Where to go next</h2>
+<ul>
+<li><a href="reading.html">Read PDF pages</a>: text, bookmarks and page images, and what isn't supported yet.</li>
+<li><a href="create-and-convert.html">Create, compress and convert</a>: new PDFs, smaller PDFs, PDF/A, and Office files to PDF.</li>
+<li><a href="library-map.html">Library map</a>: which library each crate stands in for, and how far it goes.</li>
+<li><a href="benchmarks.html">Benchmarks, in plain words</a>: how the speed claims are measured.</li>
+</ul>
+<p>Every function is described on docs.rs, one site per crate. Start with <a href="https://docs.rs/pdfc-core">pdfc-core</a>, <a href="https://docs.rs/pdfc-ops">pdfc-ops</a> or <a href="https://docs.rs/pdfc-text">pdfc-text</a>.</p>
+
+<p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/GETTING-STARTED.md">Edit this page on GitHub</a></p>
+  </main>
+  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#install">Install</a></li><li><a href="#your-first-program">Your first program</a></li><li><a href="#where-to-go-next">Where to go next</a></li></ul></nav>
+</div>
+<script src="docs.js"></script>
+</body>
+</html>

@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Checked against the references&#x27; own benchmarks — pdf-common docs</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem("pdfc-theme");
+    const theme = saved === "dark" || saved === "light"
+      ? saved
+      : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  } catch (_) {}
+})();
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body class="docs">
+<!-- Made by scripts/build-docs.py from docs/benchmarks/UPSTREAM.md. Edit that file, not this one. -->
+<nav class="topbar" aria-label="Primary">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="../index.html"><span class="brand-sq" aria-hidden="true"></span><span>PDF-COMMON</span></a>
+    <div class="nav-links">
+      <a href="../index.html#install">INSTALL</a>
+      <a href="../index.html#races">RACES</a>
+      <a class="keep" href="index.html" aria-current="page">DOCS</a>
+      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
+      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
+    </div>
+  </div>
+</nav>
+<div class="wrap doc-layout">
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="reading.html">Read PDF pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html" aria-current="page">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <main class="doc-body">
+<h1 id="checked-against-the-references-own-benchmarks">Checked against the references' own benchmarks</h1>
+<p>Our benchmark rows were written by us, so they could favour our code. To check them, each crate we worked on in December 2026 was also run through <strong>the reference library's own benchmark</strong>, on the reference's own inputs, with the same timing method on both sides. Where the reference ships no benchmark, the closest thing it does ship was used, and that is said below.</p>
+<p>All numbers here come from the Intel Xeon machine described in <a href="results-intel.html">Intel results</a>, measured on 2026-12-23. Speedup is the reference's time divided by ours, so above 1× means pdf-common is faster. The harnesses and exact commands are in <code>crates/pdfc-bench/upstream/&lt;group&gt;/README.md</code>.</p>
+<p><strong>The short version:</strong> on the references' own inputs, most crates are still faster, but often by less than on our own rows, and a few are slower. Those are listed plainly so that published claims stay honest.</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Crate</th>
+<th>Reference's own benchmark</th>
+<th>What we found</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pdfc-jpeg</td>
+<td>libjpeg-turbo <code>tjbench</code> 3.2.1</td>
+<td>Large images: baseline encode 1.60–1.77×, progressive encode 2.34–2.42×, thumbnail decode 1.81×. <strong>libjpeg-turbo's own small test images (about 120×96): we are slower, 0.37–0.77× to encode and 0.70–1.05× to decode.</strong> Decoding large images on one core is 0.81–1.11×; the decode wins come from using several cores.</td>
+</tr>
+<tr>
+<td>pdfc-webp</td>
+<td>libwebp 1.3.1 <code>dwebp</code>/<code>cwebp</code> timing and its 131-file test corpus</td>
+<td>All 131 corpus files decode to exactly libwebp's pixels. Corpus totals on one thread each: about level (1.02× lossy, 1.00× lossless); with our automatic second thread, 1.14× and 1.39×. <code>cwebp -q 75</code> encode: 1.83×.</td>
+</tr>
+<tr>
+<td>pdfc-png</td>
+<td>png 0.18.1 <code>benches/decoder.rs</code> and its corpus</td>
+<td><strong>About level overall: 0.86–1.21× on most real files, store-only images about 0.5×.</strong> The 1.5× results come from our own synthetic rows. Part of the gap is the API: pdfc-png makes a new output buffer for every call, png decodes into the caller's.</td>
+</tr>
+<tr>
+<td>pdfc-encoding</td>
+<td>encoding_rs's author's suite, <code>encoding_bench</code> (commit <code>b57962b</code>)</td>
+<td>UTF-16 decode 2.3–7.6× on every page; UTF-8 decode 1.13–2.21×; windows-1252 decode 1.44–1.67×; other single-byte decode 0.92–1.25×; encode 0.75–4.12×.</td>
+</tr>
+<tr>
+<td>pdfc-font</td>
+<td>FreeType 2.15.0 <code>ftbench</code></td>
+<td>Character lookup 2.5–3.1× (DejaVu Sans) and 11–13× (Inter). Opening a font is also faster on both.</td>
+</tr>
+<tr>
+<td>pdfc-font, pdfc-shape</td>
+<td>HarfBuzz 15.2.0 <code>perf/benchmark-shape</code> texts, replayed line by line</td>
+<td>Roboto English 0.70–0.78×, Source Serif 0.95×, Noto Sans Devanagari 1.23–1.49×, Amiri Arabic 1.21×, Inter 1.37–1.53×. Nastaliq, Gulzar and Duployan aren't supported well enough to time.</td>
+</tr>
+<tr>
+<td>pdfc-raster</td>
+<td>Skia <code>nanobench</code> workloads, ported (Skia's own build system wasn't available)</td>
+<td>Blend rectangles and sprites 1.22–3.53×; small rectangles 1.64–2.24×; anti-aliased clips 0.31–0.76×; path fills 0.49–1.16× (unchanged in this round).</td>
+</tr>
+<tr>
+<td>pdfc-crypto</td>
+<td><code>openssl speed -evp</code></td>
+<td>AES-256-CBC decrypt 1.9–2.8× from 64 B to 4 MiB. Hashes at 8 KiB and up: MD5 1.10–1.13×, SHA-256 0.99–1.05×, SHA-512 0.76–1.11×; on 16-byte inputs 2–2.6×.</td>
+</tr>
+<tr>
+<td>pdfc-core</td>
+<td>qpdf 12.4.3 <code>performance_check</code> script, on our four load fixtures</td>
+<td>Whole-process times are dominated by start-up and swing about 2× between runs, so they aren't used as a claim. qpdf's default corpus isn't one of the repo's named fixtures and wasn't downloaded.</td>
+</tr>
+<tr>
+<td>pdfc-ocr</td>
+<td>Tesseract 5.5.5's documented 36-page recognition timing (<code>benchmark/lstm/README.md</code>)</td>
+<td>1.9–2.5× faster, with the same error rate on the pages that have ground truth. Depends on AVX-512 VNNI on this chip.</td>
+</tr>
+<tr>
+<td>pdfc-ccitt</td>
+<td>fax's corpus benchmark (its <code>bench/unified-corpus</code> branch, 42 real scans), ported to fax 0.3.0</td>
+<td>1.58× in total; 5 of the 42 scans are under 1.5×, all tiny or nearly blank pages.</td>
+</tr>
+<tr>
+<td>pdfc-jpx</td>
+<td>hayro's <code>jpx_decode_bench</code> rule on its 208 conformance streams</td>
+<td>We decode 23 of them (the rest use features we don't support yet). On those 23: 2.21× in total, 1 stream under 1.5×.</td>
+</tr>
+<tr>
+<td>pdfc-jbig2</td>
+<td>none: hayro removed its JBIG2 benchmark before 0.5.0</td>
+<td>On the 192 test streams that ship with hayro-jbig2, 61 decode in both decoders and <strong>we are slower on 60 of them (0.67× in total).</strong> No general JBIG2 speed claim should be made.</td>
+</tr>
+<tr>
+<td>pdfc-content, pdfc-render</td>
+<td>PDFium <code>safetynet</code> / <code>pdfium_test</code></td>
+<td>Not run: it needs PDFium's build tools (gn, depot_tools) and its test corpus host refused the download. The replay harness is written and waiting for the corpus.</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="what-this-means-for-public-claims">What this means for public claims</h2>
+<ul>
+<li>Say which inputs a number comes from. &quot;1.6× faster than libjpeg-turbo on large photos&quot; is supported; &quot;faster than libjpeg-turbo&quot; on its own is not.</li>
+<li>Say when a result uses more than one core (JPEG decode, WebP decode of large frames) and the reference uses one.</li>
+<li>Don't publish a JBIG2 or a general PNG speed claim yet.</li>
+</ul>
+
+<p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/UPSTREAM.md">Edit this page on GitHub</a></p>
+  </main>
+  
+</div>
+<script src="docs.js"></script>
+</body>
+</html>

@@ -30,10 +30,10 @@
     </a>
     <div class="nav-links">
       <a href="#install">INSTALL</a>
-      <a href="#sprint">TIMING</a>
+      <a href="#races">RACES</a>
       <a href="#crates">CRATES</a>
-      <a href="#benchmarks">RACES</a>
-      <a href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
+      <a class="keep" href="docs/index.html">DOCS</a>
+      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
       <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
     </div>
   </div>
@@ -43,27 +43,87 @@
   <div class="wrap">
     <div class="hero-grid">
       <h1>Pure-Rust PDF stack,<br>measured against C &amp; C++.</h1>
-      <div class="hero-aside">
-        <p>22 of 27 zero-dependency crates raced against PDFium, qpdf, Skia, FreeType, HarfBuzz, libjpeg-turbo, libwebp, zlib, OpenSSL, and Tesseract.</p>
-        <div class="mono meta-line" id="platform"></div>
+      <div class="hero-side">
+        <p>27 libraries to open, read, build and shrink PDFs, with no outside code. Install only the parts you need.</p>
+        <div class="cmd">
+          <code>cargo add pdfc --features pdf</code>
+          <button type="button" class="bracket-btn" data-copy="cargo add pdfc --features pdf">[COPY]</button>
+        </div>
+        <p class="hero-links"><a href="#install">Pick your parts</a><a href="docs/index.html">Read the docs</a></p>
       </div>
     </div>
 
-    <div class="instrument install" id="install">
-      <div class="inst-head">
-        <span>INSTALL</span>
-        <span id="install-does" aria-live="polite">Pick the groups you need</span>
+    <figure class="player" id="film" data-player>
+      <video src="media/film.mp4" data-small="media/film-small.mp4" poster="media/film.webp" width="1280" height="720" muted loop playsinline controls preload="none" aria-label="The pdf-common launch film, 36 seconds. One PDF page comes apart into layers, 27 Rust crates replace the C and C++ libraries behind them, three jobs race against qpdf and PDFium, and all 149 races are shown."></video>
+      <div class="chapters" role="group" aria-label="Scenes in the film">
+        <button type="button" data-t="0">One page</button>
+        <button type="button" data-t="8.5">27 crates</button>
+        <button type="button" data-t="12">Merge</button>
+        <button type="button" data-t="16">Encrypt</button>
+        <button type="button" data-t="20">Read text</button>
+        <button type="button" data-t="24">149 races</button>
+        <button type="button" data-t="27.5">Install</button>
       </div>
-      <div class="install-cmd">
-        <code id="install-code">cargo add pdfc --features pdf</code>
-        <button type="button" class="bracket-btn" id="install-copy" data-copy="cargo add pdfc --features pdf">[COPY]</button>
-      </div>
-      <div class="chips" id="install-groups" role="group" aria-label="Groups to install"></div>
-      <p class="install-one">Only need one library? Add it by name, like <code>cargo add pdfc-png</code>.</p>
-    </div>
+      <figcaption>
+        <span>36 seconds. Pick a scene to jump to it.</span>
+        <span class="player-btns">
+          <button type="button" class="bracket-btn" data-sound hidden>[SOUND ON]</button>
+          <button type="button" class="bracket-btn" data-toggle hidden aria-label="Pause the film">[PAUSE]</button>
+        </span>
+      </figcaption>
+    </figure>
+  </div>
+</header>
 
+<main class="wrap">
+  <section id="install" aria-labelledby="install-title">
+    <div class="sec-head">
+      <div class="sec-title">
+        <span class="sec-idx">01</span>
+        <h2 id="install-title">Install what you need</h2>
+      </div>
+      <a class="sec-link" href="docs/index.html#your-first-program">Your first program</a>
+    </div>
+    <p class="sec-lead">Nothing is on by default. Pick the parts you want, then copy the command.</p>
+    <div class="cmd cmd-big">
+      <code id="install-code">cargo add pdfc --features pdf</code>
+      <button type="button" class="bracket-btn" id="install-copy" data-copy="cargo add pdfc --features pdf">[COPY]</button>
+    </div>
+    <div class="groups" id="install-groups" role="group" aria-label="Parts to install"></div>
+    <p class="sec-lead after">Every crate also installs by itself, like <code>cargo add pdfc-png</code>.</p>
+  </section>
+
+  <section id="races" aria-labelledby="races-title">
+    <div class="sec-head">
+      <div class="sec-title">
+        <span class="sec-idx">02</span>
+        <h2 id="races-title">Three jobs, side by side</h2>
+      </div>
+      <a class="sec-link" href="#benchmarks">All 149 races</a>
+    </div>
+    <div class="stage" data-player>
+      <div class="stage-video">
+        <video src="media/races.mp4" poster="media/races.webp" width="1280" height="720" muted loop playsinline controls preload="none" aria-label="Three animated races, slowed down: merging two PDFs, encrypting one, and reading the text on a page. pdf-common finishes first in each."></video>
+      </div>
+      <div class="stage-list" role="group" aria-label="Pick a race">
+        <button type="button" data-t="0" id="race-merge"></button>
+        <button type="button" data-t="4" id="race-encrypt"></button>
+        <button type="button" data-t="8" id="race-text"></button>
+        <p>Slowed down so you can see it. Median times on one Intel Xeon server. <a href="docs/benchmarks.html">How a race is run</a>
+          <button type="button" class="bracket-btn" data-toggle hidden aria-label="Pause the races">[PAUSE]</button></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="numbers" aria-labelledby="numbers-title">
+    <div class="sec-head">
+      <div class="sec-title">
+        <span class="sec-idx">03</span>
+        <h2 id="numbers-title">Where it stands</h2>
+      </div>
+      <span class="mono muted sec-note" id="platform"></span>
+    </div>
     <div class="kpi-grid" id="tiles"></div>
-
     <div class="instrument">
       <div class="inst-head">
         <span>ALL 149 RACES &middot; LOG SPEEDUP</span>
@@ -75,66 +135,23 @@
       </div>
       <div id="hero-swarm" class="swarm-plot"></div>
     </div>
-  </div>
-</header>
-
-<main class="wrap">
-  <section id="sprint" aria-labelledby="sprint-title">
-    <div class="sec-head">
-      <div class="sec-title">
-        <span class="sec-idx">01</span>
-        <h2 id="sprint-title">Head-to-head wall clock</h2>
-      </div>
-      <button type="button" class="bracket-btn" id="replay-btn">[&#8635; REPLAY]</button>
-    </div>
-    <div class="sprint-grid" id="sprint-grid"></div>
-    <div class="clip-grid">
-      <figure class="instrument clip">
-        <div class="inst-head">
-          <span>MERGE / PDFC-OPS VS QPDF</span>
-          <button type="button" class="bracket-btn" data-clip-toggle hidden aria-label="Pause clip: merge race">[PAUSE]</button>
-        </div>
-        <video src="media/merge.mp4" poster="media/merge.webp" width="960" height="540" muted loop playsinline controls preload="none" aria-label="Animated race: pdfc-ops merges two 400-page PDFs in 3.4 ms, qpdf takes 11.9 ms. 3.5 times the speed."></video>
-      </figure>
-      <figure class="instrument clip">
-        <div class="inst-head">
-          <span>ENCRYPT / PDFC-OPS VS QPDF</span>
-          <button type="button" class="bracket-btn" data-clip-toggle hidden aria-label="Pause clip: encrypt race">[PAUSE]</button>
-        </div>
-        <video src="media/encrypt.mp4" poster="media/encrypt.webp" width="960" height="540" muted loop playsinline controls preload="none" aria-label="Animated race: pdfc-ops encrypts 400 pages with AES-256 in 3.0 ms, qpdf takes 26.2 ms. 8.8 times the speed."></video>
-      </figure>
-      <figure class="instrument clip">
-        <div class="inst-head">
-          <span>READ TEXT / PDFC-TEXT VS PDFIUM</span>
-          <button type="button" class="bracket-btn" data-clip-toggle hidden aria-label="Pause clip: text race">[PAUSE]</button>
-        </div>
-        <video src="media/text.mp4" poster="media/text.webp" width="960" height="540" muted loop playsinline controls preload="none" aria-label="Animated race: pdfc-text pulls the text out of one page in 19.7 microseconds, PDFium takes 707.8. 36 times the speed."></video>
-      </figure>
-    </div>
   </section>
 
   <section id="crates" aria-labelledby="crates-title">
     <div class="sec-head">
       <div class="sec-title">
-        <span class="sec-idx">02</span>
+        <span class="sec-idx">04</span>
         <h2 id="crates-title">22 benchmarked crates</h2>
       </div>
-      <span class="mono muted" style="font-size:11.5px">CLICK ANY CELL TO INSPECT</span>
+      <span class="mono muted sec-note">CLICK ANY CELL TO INSPECT</span>
     </div>
-    <figure class="instrument clip clip-wide">
-      <div class="inst-head">
-        <span>ONE PDF PAGE, TAKEN APART</span>
-        <button type="button" class="bracket-btn" data-clip-toggle hidden aria-label="Pause clip: page layers">[PAUSE]</button>
-      </div>
-      <video src="media/page-layers.mp4" poster="media/page-layers.webp" width="1280" height="720" muted loop playsinline controls preload="none" aria-label="Animation: one PDF page comes apart into four layers, unpack, images, shapes and text, then goes back together."></video>
-    </figure>
     <div class="cards" id="cards"></div>
   </section>
 
   <section id="benchmarks" aria-labelledby="race-title">
     <div class="sec-head">
       <div class="sec-title">
-        <span class="sec-idx">03</span>
+        <span class="sec-idx">05</span>
         <h2 id="race-title">Every race</h2>
       </div>
       <div class="view-switch" role="group" aria-label="View">
@@ -173,6 +190,24 @@
       <div id="race-table" class="table-view" hidden></div>
     </figure>
   </section>
+
+  <section id="docs" aria-labelledby="docs-title">
+    <div class="sec-head">
+      <div class="sec-title">
+        <span class="sec-idx">06</span>
+        <h2 id="docs-title">Documentation</h2>
+      </div>
+      <a class="sec-link" href="docs/index.html">All docs</a>
+    </div>
+    <div class="doc-cards">
+      <a href="docs/index.html"><strong>Get started</strong><span>Install, and merge and read your first PDF.</span></a>
+      <a href="docs/reading.html"><strong>Read PDF pages</strong><span>Text, bookmarks and page images.</span></a>
+      <a href="docs/create-and-convert.html"><strong>Create, compress and convert</strong><span>New PDFs, smaller PDFs, PDF/A and Office files.</span></a>
+      <a href="docs/library-map.html"><strong>Library map</strong><span>What each crate stands in for, and how far it goes.</span></a>
+      <a href="docs/benchmarks.html"><strong>Benchmarks, in plain words</strong><span>How the races are run and what they don't show.</span></a>
+      <a href="https://docs.rs/pdfc-core" target="_blank" rel="noopener"><strong>API reference &#8599;</strong><span>Every function, crate by crate, on docs.rs.</span></a>
+    </div>
+  </section>
 </main>
 
 <dialog id="detail" aria-labelledby="detail-title">
@@ -200,10 +235,10 @@
         <button type="button" class="bracket-btn" data-copy="cargo bench --locked -p pdfc-bench --features industry-refs --bench png">[COPY]</button>
       </div>
       <div class="footer-links">
-        <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/RESULTS-x86.md" target="_blank" rel="noopener">X86-64</a>
-        <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/RESULTS.md" target="_blank" rel="noopener">APPLE M2</a>
-        <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/UPSTREAM.md" target="_blank" rel="noopener">UPSTREAM</a>
-        <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/WHY-PDF-COMMON.md" target="_blank" rel="noopener">NOTES</a>
+        <a href="docs/results-intel.html">X86-64</a>
+        <a href="docs/results-apple.html">APPLE M2</a>
+        <a href="docs/upstream.html">UPSTREAM</a>
+        <a href="docs/why.html">NOTES</a>
         <a href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB</a>
       </div>
     </div>

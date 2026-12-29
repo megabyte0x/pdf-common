@@ -73,16 +73,16 @@
   // ---------- install command ----------
   // The groups are the features in crates/pdfc/Cargo.toml.
   const installGroups = {
-    pdf: "Open, repair, decrypt, merge, split, edit and save PDFs",
-    read: "Extract text and outlines, and turn pages into images",
-    create: "Build new PDFs with text, drawings, images and fonts",
-    compress: "Shrink PDFs and convert them to PDF/A",
-    images: "JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles",
-    fonts: "Fonts, text shaping and character encodings",
-    ocr: "Read printed text from images",
-    office: "Convert DOCX, XLSX and PPTX to PDF, and write PowerPoint files",
-    archives: "DEFLATE, zlib and ZIP",
-    web: "Small HTTP server and HTML, SVG and MathML sanitizer",
+    pdf: ["Open, repair, decrypt, merge, split, edit and save PDFs", "core crypto ops"],
+    read: ["Extract text and outlines, and turn pages into images", "core content text render raster"],
+    create: ["Build new PDFs with text, drawings, images and fonts", "build"],
+    compress: ["Shrink PDFs and convert them to PDF/A", "compress"],
+    images: ["JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles", "jpeg png webp jpx jbig2 ccitt color"],
+    fonts: ["Fonts, text shaping and character encodings", "font shape encoding"],
+    ocr: ["Read printed text from images", "ocr"],
+    office: ["Convert DOCX, XLSX and PPTX to PDF, and write PowerPoint files", "office pptx"],
+    archives: ["DEFLATE, zlib and ZIP", "flate zip"],
+    web: ["Small HTTP server and HTML, SVG and MathML sanitizer", "http sanitize"],
   };
   const chosen = new Set(["pdf"]);
   function syncInstall() {
@@ -90,19 +90,18 @@
     const cmd = `cargo add pdfc --features ${picked.join(",")}`;
     $("#install-code").textContent = cmd;
     $("#install-copy").dataset.copy = cmd;
-    $("#install-does").textContent = picked.length === 1 ? installGroups[picked[0]] : `${picked.length} groups`;
-    document.querySelectorAll("#install-groups .chip").forEach((c) =>
+    document.querySelectorAll("#install-groups button").forEach((c) =>
       c.setAttribute("aria-pressed", String(chosen.has(c.dataset.f)))
     );
   }
   $("#install-groups").innerHTML = Object.entries(installGroups)
-    .map(([g, does]) => `<button type="button" class="chip" data-f="${g}" title="${esc(does)}">${g}</button>`)
+    .map(([g, [does, crates]]) => `<button type="button" data-f="${g}"><strong>${g}</strong><span>${esc(does)}</span><small>${crates}</small></button>`)
     .join("");
   $("#install-groups").addEventListener("click", (e) => {
-    const b = e.target.closest(".chip");
+    const b = e.target.closest("button");
     if (!b) return;
     const g = b.dataset.f;
-    // Nothing is on by default, so at least one group stays picked.
+    // At least one part stays picked, since pdfc is empty without any.
     if (!chosen.has(g)) chosen.add(g);
     else if (chosen.size > 1) chosen.delete(g);
     syncInstall();
@@ -154,7 +153,7 @@
     </div>
   `;
 
-  $("#platform").textContent = `${D.meta.short} / ${D.meta.commit} / RUST ${D.meta.rust}`;
+  $("#platform").textContent = D.meta.short;
 
   // ---------- hero beeswarm ----------
   function drawHeroSwarm() {
@@ -218,70 +217,23 @@
     });
   }
 
-  // ---------- animated head-to-head race bars ----------
-  const sprints = [
-    { id: "ocr-page-14px-sans/pdfc-ocr", title: "OCR page" },
-    { id: "encrypt-aes256/text-400p/pdfc-ops", title: "Encrypt 400p" },
-    { id: "merge-2x/text-400p/pdfc-ops", title: "Merge 2\u00d7400p" },
-    { id: "zlib-decompress/text-4MB/pdfc-flate", title: "Inflate 4 MB" },
-    { id: "sanitize-article-1m/pdfc-sanitize", title: "Sanitize 1 MB" },
-  ]
-    .map((h) => ({ ...h, row: rows.find((r) => r.id === h.id) }))
-    .filter((h) => h.row);
-
-  function drawSprint() {
-    $("#sprint-grid").innerHTML = sprints
-      .map(({ title, row }) => {
-        const i = rows.indexOf(row);
-        return `<div class="sprint-card" data-i="${i}" role="button" tabindex="0">
-          <div class="sprint-top">
-            <span class="sprint-name">${esc(title)}</span>
-            <span class="sprint-x">${x2(row.ratio)}</span>
-          </div>
-          <div class="sprint-lane">
-            <div class="lane-row">
-              <div class="lane-meta"><strong>pdf-common</strong><span>${time(row.ours_us)}</span></div>
-              <div class="lane-track"><div class="lane-fill ours" data-ratio="${row.ratio}"></div></div>
-            </div>
-            <div class="lane-row">
-              <div class="lane-meta"><span>${esc(row.ref_lib)}</span><span>${time(row.ref_us)}</span></div>
-              <div class="lane-track"><div class="lane-fill ref" data-ratio="1"></div></div>
-            </div>
-          </div>
-        </div>`;
-      })
-      .join("");
-
-    $("#sprint-grid").querySelectorAll(".sprint-card").forEach((el) => {
-      const open = () => openDetail(rows[+el.dataset.i]);
-      el.addEventListener("click", open);
-      el.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }
-      });
+  // ---------- the three races beside the reel ----------
+  const reel = [
+    { el: "#race-merge", id: "merge-2x/text-400p/pdfc-ops", title: "Merge two 400-page PDFs" },
+    { el: "#race-encrypt", id: "encrypt-aes256/text-400p/pdfc-ops", title: "Encrypt 400 pages" },
+    { el: "#race-text", id: "extract/45-lines/pdfc-text", title: "Read the text on a page" },
+  ];
+  function drawReel() {
+    reel.forEach(({ el, id, title }) => {
+      const r = rows.find((x) => x.id === id);
+      const slow = Math.max(r.ours_us, r.ref_us);
+      const lane = (name, us, cls) =>
+        `<span class="race-lane ${cls}"><span class="race-meta"><span>${esc(name)}</span><span>${time(us)}</span></span><i style="width:${Math.max(1, (100 * us) / slow).toFixed(1)}%"></i></span>`;
+      $(el).innerHTML =
+        `<span class="race-top"><strong>${esc(title)}</strong><b>${x2(r.ratio)}</b></span>` +
+        lane(r.crate, r.ours_us, "ours") + lane(r.ref_lib, r.ref_us, "ref");
     });
   }
-
-  let sprintAnimId = 0;
-  function runSprint() {
-    cancelAnimationFrame(sprintAnimId);
-    const fills = [...document.querySelectorAll(".sprint-card .lane-fill")];
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      fills.forEach((el) => { el.style.width = "100%"; });
-      return;
-    }
-    const DURATION = 1350;
-    const start = performance.now();
-    function tick(now) {
-      const t = Math.min(1, (now - start) / DURATION);
-      fills.forEach((el) => {
-        const speed = parseFloat(el.dataset.ratio) || 1;
-        el.style.width = (Math.min(1, t * speed) * 100).toFixed(1) + "%";
-      });
-      if (t < 1) sprintAnimId = requestAnimationFrame(tick);
-    }
-    sprintAnimId = requestAnimationFrame(tick);
-  }
-  $("#replay-btn").addEventListener("click", runSprint);
 
   // ---------- architectural crate grid with inline dot strips ----------
   function drawCards() {
@@ -570,60 +522,98 @@
   dlg.addEventListener("close", () => history.replaceState(null, "", location.pathname + location.search));
   dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
 
-  // ---------- film clips ----------
-  // Clips always start by themselves: they are silent, short and can be paused.
+  // ---------- video players ----------
+  // The film and the race reel always start by themselves, silently, and can be paused.
   // Workers static assets answer Range requests with the whole file, which Safari
-  // refuses to play as video, so each clip is fetched once and played from a blob.
-  function wireClips() {
-    const clips = [...document.querySelectorAll(".clip")].map((fig) => {
-      const video = fig.querySelector("video");
-      const btn = fig.querySelector("[data-clip-toggle]");
-      const url = video.getAttribute("src");
-      const clip = { wanted: true, near: false };
+  // refuses to play as video, so each file is fetched once and played from a blob.
+  function wirePlayers() {
+    const players = [...document.querySelectorAll("[data-player]")].map((root) => {
+      const video = root.querySelector("video");
+      const scenes = [...root.querySelectorAll("[data-t]")];
+      const starts = scenes.map((s) => parseFloat(s.dataset.t));
+      const toggle = root.querySelector("[data-toggle]");
+      const sound = root.querySelector("[data-sound]");
+      const small = video.dataset.small && matchMedia("(max-width: 600px)").matches;
+      const url = small ? video.dataset.small : video.getAttribute("src");
+      const me = { wanted: true, near: false };
       let loading = null;
+      let frame = 0;
 
       video.removeAttribute("src");
       video.controls = false;
       video.muted = true;
-      btn.hidden = false;
+      toggle.hidden = false;
 
       const load = () => (loading = loading || fetch(url)
         .then((r) => { if (!r.ok) throw new Error(r.status); return r.blob(); })
         .then((b) => { video.src = URL.createObjectURL(b); })
         .catch(() => { video.src = url; }));
-      clip.sync = () => {
-        if (!clip.wanted || !clip.near) { video.pause(); return; }
+
+      // Marks the scene that's playing and fills its bar.
+      const mark = () => {
+        const t = video.currentTime;
+        scenes.forEach((s, i) => {
+          const end = i + 1 < starts.length ? starts[i + 1] : video.duration || starts[i] + 1;
+          const on = t >= starts[i] && t < end;
+          s.style.setProperty("--done", on ? ((t - starts[i]) / (end - starts[i])).toFixed(3) : t >= end ? 1 : 0);
+          if (on !== (s.getAttribute("aria-current") === "true")) s.setAttribute("aria-current", String(on));
+        });
+      };
+      const tick = () => { mark(); frame = video.paused ? 0 : requestAnimationFrame(tick); };
+      video.addEventListener("play", () => { if (!frame) tick(); });
+      video.addEventListener("seeked", mark);
+
+      const label = () => {
+        toggle.textContent = me.wanted ? "[PAUSE]" : "[PLAY]";
+        toggle.setAttribute("aria-label", toggle.getAttribute("aria-label").replace(/^\w+/, me.wanted ? "Pause" : "Play"));
+      };
+      me.sync = () => {
+        if (!me.wanted || !me.near) { video.pause(); return; }
         load().then(() => {
-          if (!clip.wanted || !clip.near) return;
+          if (!me.wanted || !me.near) return;
           const p = video.play();
           if (p) p.catch(() => {});
         });
       };
-      btn.addEventListener("click", () => {
-        clip.wanted = !clip.wanted;
-        btn.textContent = clip.wanted ? "[PAUSE]" : "[PLAY]";
-        btn.setAttribute("aria-label", btn.getAttribute("aria-label").replace(/^\w+/, clip.wanted ? "Pause" : "Play"));
-        clip.sync();
-      });
-      new IntersectionObserver(([e]) => { clip.near = e.isIntersecting; clip.sync(); }, { rootMargin: "200px 0px" }).observe(video);
-      return clip;
+      const start = (t) => {
+        me.wanted = me.near = true;
+        label();
+        load().then(() => {
+          const go = () => { video.currentTime = t; me.sync(); };
+          if (video.readyState >= 1) go();
+          else video.addEventListener("loadedmetadata", go, { once: true });
+        });
+      };
+      toggle.addEventListener("click", () => { me.wanted = !me.wanted; label(); me.sync(); });
+      video.addEventListener("click", () => toggle.click());
+      scenes.forEach((s, i) => s.addEventListener("click", () => start(starts[i])));
+      if (sound) {
+        sound.hidden = false;
+        sound.addEventListener("click", () => {
+          video.muted = !video.muted;
+          sound.textContent = video.muted ? "[SOUND ON]" : "[SOUND OFF]";
+          if (!video.muted) start(0);
+        });
+      }
+      new IntersectionObserver(([e]) => { me.near = e.isIntersecting; me.sync(); }, { rootMargin: "100px 0px" }).observe(video);
+      mark();
+      return me;
     });
     // Some browsers hold even silent video until the visitor does something
     // (iPhones in Low Power Mode, for one), so the first touch, key or click starts it.
     ["pointerup", "touchend", "keydown"].forEach((ev) =>
       addEventListener(ev, (e) => {
-        if (!(e.target.closest && e.target.closest("[data-clip-toggle]"))) clips.forEach((c) => c.sync());
+        if (!(e.target.closest && e.target.closest("[data-player]"))) players.forEach((p) => p.sync());
       }, { once: true, passive: true })
     );
   }
 
   // Init
   drawHeroSwarm();
-  drawSprint();
-  runSprint();
+  drawReel();
   drawCards();
   renderBenchmarks();
-  wireClips();
+  wirePlayers();
 
   const hash = decodeURIComponent(location.hash.slice(1));
   const fromHash = rows.find((r) => r.id === hash);
