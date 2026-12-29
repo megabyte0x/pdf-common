@@ -215,6 +215,23 @@ fn nup(h: &mut Harness, pdf: &[u8]) {
         });
 }
 
+/// One page rotated and saved as a revision after the original bytes,
+/// as a signed file has to be saved. No reference library: qpdf rewrites.
+fn append_revision(h: &mut Harness, pdf: &[u8]) {
+    let mut group = h.group("append-revision/text-400p");
+    group.sample_size(20).ours("pdfc-core", || {
+        let mut document = pdfc_core::Document::load(black_box(pdf)).expect("load");
+        let page = document.page_ids()[0];
+        document
+            .get_dictionary_mut(page)
+            .expect("page")
+            .set("Rotate", 90);
+        let revised = document.save_incremental(pdf).expect("append");
+        assert!(revised.len() > pdf.len());
+        revised.len()
+    });
+}
+
 fn main() {
     pdfc_bench::check_industry_refs();
     let pdf = text_pdf(PAGES, false);
@@ -226,5 +243,6 @@ fn main() {
     encrypt(&mut h, &pdf);
     stamp(&mut h, &pdf);
     nup(&mut h, &pdf);
+    append_revision(&mut h, &pdf);
     h.finish();
 }

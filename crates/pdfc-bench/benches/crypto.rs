@@ -476,6 +476,34 @@ fn signed_pdfs(h: &mut Harness) {
         with_revocation(black_box(&stored))
     });
 
+    // Signing, without the signer's own work: the revision with room for
+    // the signature, the hash, the container, and putting it in.
+    let unsigned = std::fs::read(folder.join("unsigned.pdf")).expect("unsigned file");
+    let certificate = std::fs::read(folder.join("signer.der")).expect("signer certificate");
+    let identity = pdfc_sign::encode::SignerIdentity {
+        certificate: &certificate,
+        chain: &[],
+        scheme: pdfc_sign::algorithm::SignatureScheme::RsaPkcs1(
+            pdfc_crypto::hash::HashAlgorithm::Sha256,
+        ),
+    };
+    let sign = |file: &[u8]| -> usize {
+        let options = pdfc_sign::signing::SigningOptions::default();
+        let signed = pdfc_sign::signing::sign(
+            file,
+            &options,
+            &identity,
+            &mut |_| Ok(vec![0x5a; 256]),
+            None,
+        )
+        .expect("sign");
+        signed.len()
+    };
+    assert!(sign(&unsigned) > unsigned.len() + 32_768);
+    group.ours("prepare-and-wrap-signature/pdfc-sign", || {
+        sign(black_box(&unsigned))
+    });
+
     // What a second signature changed after the first.
     let two = std::fs::read(folder.join("two-signatures.pdf")).expect("signed file");
     let changes = |file: &[u8]| -> Option<LaterChanges> {
