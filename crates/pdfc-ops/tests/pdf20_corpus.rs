@@ -93,5 +93,6 @@ fn pdf20_corpus() {
             }
         }
     }
-    println!("pdf20_corpus: {opened} of {} files opened", files.len());
+    // Every file of the corpus is a PDF; an empty folder opens none.
+    assert!(opened > 0 || files.is_empty(), "no corpus file opened");
 }
