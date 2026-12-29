@@ -84,6 +84,7 @@
     archives: ["DEFLATE, zlib and ZIP", "flate zip"],
     web: ["Small HTTP server and HTML, SVG and MathML sanitizer", "http sanitize"],
   };
+  if ($("#install-groups")) {
   const chosen = new Set(["pdf"]);
   function syncInstall() {
     const picked = Object.keys(installGroups).filter((g) => chosen.has(g));
@@ -107,6 +108,7 @@
     syncInstall();
   });
   syncInstall();
+  }
 
   // ---------- tooltip ----------
   const tip = $("#tooltip");
@@ -129,7 +131,7 @@
   const worked = rows.filter((r) => r.before != null && r.before < GOAL && r.ratio >= GOAL).length;
   const medAll = median(rows.map((r) => r.ratio));
 
-  $("#tiles").innerHTML = `
+  if ($("#tiles")) $("#tiles").innerHTML = `
     <div class="kpi">
       <div class="val">${met}<span class="sub-val">/${rows.length}</span></div>
       <div class="lbl">&ge;1.5&times; GOAL (${pct}%)</div>
@@ -153,7 +155,7 @@
     </div>
   `;
 
-  $("#platform").textContent = D.meta.short;
+  if ($("#platform")) $("#platform").textContent = D.meta.short;
 
   // ---------- hero beeswarm ----------
   function drawHeroSwarm() {
@@ -295,6 +297,7 @@
   const groupCounts = Object.fromEntries(
     groups.map((g) => [g, g === "All" ? rows.length : rows.filter((r) => crateGroup(r.crate) === g).length])
   );
+  if ($("#group-chips")) {
   $("#group-chips").innerHTML = groups
     .map(
       (g) =>
@@ -324,6 +327,8 @@
       $("#race-table").hidden = viewMode !== "table";
     });
   });
+
+  }
 
   function visibleRows() {
     const filtered = rows.filter((r) => {
@@ -609,10 +614,11 @@
   }
 
   // Init
-  drawHeroSwarm();
-  drawReel();
-  drawCards();
-  renderBenchmarks();
+  // The home page and races.html share this file, so draw only what the page holds.
+  if ($("#hero-swarm")) drawHeroSwarm();
+  if ($("#race-merge")) drawReel();
+  if ($("#cards")) drawCards();
+  if ($("#race-chart")) renderBenchmarks();
   wirePlayers();
 
   const hash = decodeURIComponent(location.hash.slice(1));

@@ -96,7 +96,7 @@
       <div class="sec-title">
         <h2 id="races-title">Three jobs, side by side</h2>
       </div>
-      <a class="sec-link" href="#benchmarks">All 149 races</a>
+      <a class="sec-link" href="races.html">All 149 races</a>
     </div>
     <div class="stage" data-player>
       <div class="stage-video">
@@ -141,48 +141,6 @@
       <span class="mono muted sec-note">CLICK ANY CELL TO INSPECT</span>
     </div>
     <div class="cards" id="cards"></div>
-  </section>
-
-  <section id="benchmarks" aria-labelledby="race-title">
-    <div class="sec-head">
-      <div class="sec-title">
-        <h2 id="race-title">Every race</h2>
-      </div>
-      <div class="view-switch" role="group" aria-label="View">
-        <button type="button" class="bracket-btn" data-view="chart" aria-pressed="true">[PLOT]</button>
-        <button type="button" class="bracket-btn" data-view="table" aria-pressed="false">[TABLE]</button>
-      </div>
-    </div>
-
-    <div class="controls-bar">
-      <div class="chips" id="group-chips" role="group" aria-label="Category"></div>
-      <div class="controls-right">
-        <input type="search" id="search-input" class="ctrl-in" placeholder="Filter…" autocomplete="off" spellcheck="false" aria-label="Filter benchmarks">
-        <select id="status-filter" class="ctrl-in" aria-label="Status">
-          <option value="all">STATUS: ALL</option>
-          <option value="pass">STATUS: &ge;1.5&times;</option>
-          <option value="mid">STATUS: 1&ndash;1.5&times;</option>
-          <option value="slower">STATUS: &lt;1&times;</option>
-          <option value="below">STATUS: &lt;1.5&times;</option>
-          <option value="moved">STATUS: CROSSED 1.5&times;</option>
-        </select>
-        <select id="sort-select" class="ctrl-in" aria-label="Sort">
-          <option value="crate">SORT: CRATE</option>
-          <option value="fastest">SORT: FASTEST</option>
-          <option value="slowest">SORT: SLOWEST</option>
-          <option value="gain">SORT: GAIN</option>
-        </select>
-      </div>
-    </div>
-
-    <figure class="instrument">
-      <div class="inst-head">
-        <div class="inst-legend" id="race-legend"></div>
-        <div class="mono muted" id="result-count"></div>
-      </div>
-      <div id="race-chart" class="chart"></div>
-      <div id="race-table" class="table-view" hidden></div>
-    </figure>
   </section>
 
   <section id="docs" aria-labelledby="docs-title">
