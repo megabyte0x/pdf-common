@@ -1664,6 +1664,7 @@ dependencies = [
  "pdfc-render",
  "pdfc-sanitize",
  "pdfc-shape",
+ "pdfc-sign",
  "pdfc-text",
  "pdfc-ua",
  "pdfc-webp",
@@ -1738,6 +1739,7 @@ dependencies = [
  "pdfc-render",
  "pdfc-sanitize",
  "pdfc-shape",
+ "pdfc-sign",
  "pdfc-text",
  "pdfc-ua",
  "pdfc-webp",
@@ -1943,6 +1945,15 @@ name = "pdfc-shape"
 version = "0.1.0"
 dependencies = [
  "pdfc-font",
+]
+
+[[package]]
+name = "pdfc-sign"
+version = "0.1.0"
+dependencies = [
+ "pdfc-core",
+ "pdfc-crypto",
+ "pdfc-encoding",
 ]
 
 [[package]]

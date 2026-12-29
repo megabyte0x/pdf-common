@@ -394,6 +394,13 @@ impl Cff {
         }
     }
 
+    /// The SID of a string. Strings that are no UTF-8 are passed over.
+    pub(crate) fn sid(&self, data: &[u8], name: &str) -> Option<u16> {
+        let own = u16::try_from(self.strings.count).unwrap_or(u16::MAX);
+        (0..strings::STANDARD_STRING_COUNT.saturating_add(own))
+            .find(|&sid| self.string(data, sid) == Some(name))
+    }
+
     /// The string of SID `sid`.
     pub(crate) fn string<'d>(&self, data: &'d [u8], sid: u16) -> Option<&'d str> {
         if sid < strings::STANDARD_STRING_COUNT {

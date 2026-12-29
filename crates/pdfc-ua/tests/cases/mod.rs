@@ -573,6 +573,29 @@ impl Case {
         });
     }
 
+    /// Changes what the program of the font of `compact_font` is said to be.
+    fn compact_kind(&mut self, kind: Option<&str>) {
+        let (&id, _) = self
+            .document
+            .objects
+            .iter()
+            .find(|(_, object)| {
+                object
+                    .as_stream()
+                    .is_ok_and(|stream| stream.dict.get(b"Subtype").ok() == Some(&name("Type1C")))
+            })
+            .unwrap();
+        let Ok(Object::Stream(stream)) = self.document.get_object_mut(id) else {
+            unreachable!("a font program");
+        };
+        match kind {
+            Some(kind) => stream.dict.set("Subtype", name(kind)),
+            None => {
+                stream.dict.remove(b"Subtype");
+            }
+        }
+    }
+
     /// Adds a form `XObject` named `Extra` and draws it `times` times.
     fn form(&mut self, mut entries: Dictionary<'static>, content: &str, times: usize) -> ObjectId {
         entries.set("Type", name("XObject"));
@@ -1646,6 +1669,109 @@ pub(crate) const CHANGES: &[(&str, Change)] = &[
     ("compact-missing-glyph", |c| {
         compact_font(c, None, Some("WinAnsiEncoding"), 500);
         c.content(0, |content| content.replace("(ab)", "(ac)"));
+    }),
+    // What real files showed.
+    ("title-plain", |c| {
+        c.metadata(|packet| retitle(&packet, "T"));
+    }),
+    ("title-without-language", |c| {
+        c.metadata(|packet| retitle(&packet, "<rdf:Alt><rdf:li>T</rdf:li></rdf:Alt>"));
+    }),
+    ("title-in-bag", |c| {
+        c.metadata(|packet| retitle(&packet, "<rdf:Bag><rdf:li>T</rdf:li></rdf:Bag>"));
+    }),
+    ("widget-place-description", |c| {
+        let described = dict([("Contents", text("Name")), ("TU", text("Name"))]);
+        let id = widget(c, Some("Form"), described);
+        c.remove(id, "FT");
+        c.remove(id, "T");
+        let field = c.document.add_object(dict([
+            ("FT", name("Tx")),
+            ("T", text("name")),
+            ("Kids", Object::Array(vec![Object::Reference(id)])),
+        ]));
+        c.set(id, "Parent", Object::Reference(field));
+    }),
+    ("popup-beside-page", |c| {
+        let rect = Object::Array([300, 10, 330, 30].map(Object::Integer).to_vec());
+        c.annotation("Popup", None, dict([("Rect", rect)]));
+    }),
+    ("span-covers-row", |c| {
+        // The last row has no cell of its own.
+        let cells = c.all("TD");
+        let heads = c.all("TH");
+        for id in [cells[2], cells[3], heads[4]] {
+            c.detach(id);
+        }
+        for id in [cells[0], cells[1], heads[3]] {
+            c.attributes(id, "Table", [("RowSpan", Object::Integer(2))]);
+        }
+        c.attributes(
+            heads[3],
+            "Table",
+            [("Scope", name("Row")), ("RowSpan", Object::Integer(2))],
+        );
+    }),
+    ("standard-font-own-encoding", |c| {
+        unembedded(c, "Helvetica", None, "ab");
+    }),
+    ("standard-font-differences", |c| {
+        unembedded(c, "Courier", Some(differences(98, "minus")), "ab");
+    }),
+    ("standard-font-control-code", |c| {
+        unembedded(c, "Times-Roman", None, "a\\011");
+    }),
+    ("other-font-own-encoding", |c| {
+        unembedded(c, "Arial", None, "ab");
+    }),
+    ("standard-font-symbols", |c| {
+        unembedded(c, "ZapfDingbats", None, "ab");
+    }),
+    ("name-by-rule", |c| {
+        unembedded(c, "Helvetica", Some(differences(98, "uni0062")), "ab");
+    }),
+    ("name-with-ending", |c| {
+        unembedded(c, "Helvetica", Some(differences(98, "b.alt")), "ab");
+    }),
+    ("name-of-ligature", |c| {
+        unembedded(c, "Helvetica", Some(differences(98, "f_i")), "ab");
+    }),
+    ("name-of-dingbat", |c| {
+        unembedded(c, "Helvetica", Some(differences(98, "a10")), "ab");
+    }),
+    ("compact-control-code", |c| {
+        compact_font(c, None, Some("WinAnsiEncoding"), 500);
+        c.content(0, |content| content.replace("(ab)", "(a\\011)"));
+    }),
+    ("compact-without-kind", |c| {
+        compact_font(c, None, Some("WinAnsiEncoding"), 500);
+        c.compact_kind(None);
+    }),
+    ("compact-of-other-kind", |c| {
+        compact_font(c, None, Some("WinAnsiEncoding"), 500);
+        c.compact_kind(Some("CIDFontType0C"));
+    }),
+    ("type-3-other-code", |c| {
+        let font = type_3(c, b"9 0 d0 0 0 9 9 re f").as_reference().unwrap();
+        c.set(font, "LastChar", 98);
+        let widths = Object::Array([9, 9].map(Object::Integer).to_vec());
+        c.set(font, "Widths", widths);
+        c.content(0, |content| content.replace("(a)", "(b)"));
+    }),
+    ("private-use-artifact", |c| {
+        let id = c.fonts().0;
+        let map = c.stream(
+            Dictionary::new(),
+            b"1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0001> <0014> <0061> endbfrange 1 beginbfchar <000B> <F0B7> endbfchar",
+        );
+        c.set(id, "ToUnicode", map);
+        c.content(0, |content| {
+            content.replacen(
+                "/Artifact",
+                "/Artifact BMC BT /F1 8 Tf 9 9 Td <000B> Tj ET EMC /Artifact",
+                1,
+            )
+        });
     }),
     // Annotations.
     ("no-tab-order", |c| {
@@ -2878,6 +3004,36 @@ fn symbol_face() -> Vec<u8> {
         })
         .collect();
     font::sfnt(0x0001_0000, &tables)
+}
+
+/// The metadata with other content in its title.
+fn retitle(packet: &str, title: &str) -> String {
+    let (before, rest) = packet.split_once("<dc:title>").unwrap();
+    let (_, after) = rest.split_once("</dc:title>").unwrap();
+    format!("{before}<dc:title>{title}</dc:title>{after}")
+}
+
+fn differences(code: i64, glyph: &str) -> Object<'static> {
+    let list = Object::Array(vec![Object::Integer(code), name(glyph)]);
+    dict([("Differences", list)]).into()
+}
+
+/// Shows `codes` with a Type 1 font that is not embedded.
+fn unembedded(c: &mut Case, font: &str, encoding: Option<Object<'static>>, codes: &str) {
+    let mut entries = dict([
+        ("Type", name("Font")),
+        ("Subtype", name("Type1")),
+        ("BaseFont", name(font)),
+    ]);
+    if let Some(encoding) = encoding {
+        entries.set("Encoding", encoding);
+    }
+    let font = c.document.add_object(entries);
+    c.resource(0, "Font", "Plain", Object::Reference(font));
+    c.content(0, |content| {
+        let show = format!("BT /Plain 8 Tf 200 200 Td ({codes}) Tj ET EMC");
+        content.replacen("EMC", &show, 1)
+    });
 }
 
 /// Shows `ab` with a font of three glyphs in a bare CFF program, each 500

@@ -16,9 +16,9 @@ cargo add pdfc --features pdf,images
 | --- | --- | --- |
 | `pdf` | `pdfc-core`, `pdfc-crypto`, `pdfc-ops` | Open, repair, decrypt, merge, split, edit and save PDFs |
 | `read` | `pdfc-core`, `pdfc-content`, `pdfc-text`, `pdfc-render`, `pdfc-raster` | Extract text and outlines, and turn pages into images |
-| `create` | `pdfc-view` | MuPDF, PDFium | Draw any page the way a viewer does: tolerant reading, all font and image kinds, blending, patterns and very heavy pages, on all cores |
-| `pdfc-build` | Build new PDFs with text, drawings, images and fonts, tagged for screen readers if you like |
-| `accessibility` | `pdfc-core`, `pdfc-ua` | Read a PDF's tags and check it against PDF/UA (not in 0.1.0 yet) |
+| `create` | `pdfc-build` | Build new PDFs with text, drawings, images and fonts, tagged for screen readers if you like |
+| `accessibility` | `pdfc-core`, `pdfc-ua` | Read a PDF's tags, check it against PDF/UA, and tag a file that has none (not in 0.1.0 yet) |
+| `signatures` | `pdfc-core`, `pdfc-sign` | Verify the digital signatures and timestamps of a PDF (not in 0.1.0 yet) |
 | `compress` | `pdfc-compress` | Shrink PDFs and convert them to PDF/A |
 | `images` | `pdfc-jpeg`, `pdfc-png`, `pdfc-webp`, `pdfc-jpx`, `pdfc-jbig2`, `pdfc-ccitt`, `pdfc-color` | JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles |
 | `fonts` | `pdfc-font`, `pdfc-shape`, `pdfc-encoding` | Fonts, text shaping and character encodings |
@@ -52,8 +52,10 @@ A group also brings in the crates it's built on. For example, `read` needs the i
 | `pdfc-content` | PDF content interpreter | Page traversal, graphics state, images and nested form events |
 | `pdfc-text` | pdf.js, PyMuPDF | Text, glyph positions, outlines and destinations |
 | `pdfc-render` | PDFium, pdf.js | Rasterize page content with embedded or caller-supplied fonts |
+| `pdfc-view` | MuPDF, PDFium | Draw any page the way a viewer does: tolerant reading, all font and image kinds, blending, patterns and very heavy pages, on all cores (not in 0.1.0) |
 | `pdfc-build` | pdf-lib, jsPDF, krilla | Drawing, fonts, images, embedded pages and basic HTML text, and [tagged PDF/UA documents](docs/ACCESSIBILITY.md) |
-| `pdfc-ua` | veraPDF | Structure tree reader and [PDF/UA-1 and PDF/UA-2 checks](docs/ACCESSIBILITY.md) of what software can test |
+| `pdfc-ua` | veraPDF | Structure tree reader and [PDF/UA-1 and PDF/UA-2 checks](docs/ACCESSIBILITY.md) of what software can test, and [tags for files without them](docs/ACCESSIBILITY.md#tag-a-file-that-has-no-tags) |
+| `pdfc-sign` | pyHanko, OpenSSL | [Verifies PDF signatures](docs/PDF20.md#verifying-signatures): certificates, CMS and CAdES containers, timestamps, and what each signature covers |
 | `pdfc-compress` | Ghostscript | Stream recompression, optional JPEG downsampling and font subsetting, and a [closed PDF/A subset](docs/MEG-117.md) |
 | `pdfc-office` | LibreOffice | [DOCX, XLSX and PPTX conversion and limits](docs/MEG-117.md) |
 | `pdfc-ccitt` | T.4 / T.6 | Group 3 and Group 4 monochrome fax decoding |

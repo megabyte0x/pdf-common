@@ -243,14 +243,15 @@ impl Type1 {
             .filter(|name| *name != b".notdef")
     }
 
-    /// The name the program gives to a code: `None` when it uses the
-    /// standard encoding.
-    pub(crate) fn encoded(&self, code: u8) -> Option<&str> {
-        let name = match &self.encoding {
-            Some(names) => std::str::from_utf8(names.get(&code)?).ok(),
+    /// The name the program gives to a code: `.notdef` when it gives none.
+    pub(crate) fn encoded(&self, code: u8) -> &str {
+        match &self.encoding {
+            Some(names) => names
+                .get(&code)
+                .and_then(|name| std::str::from_utf8(name).ok()),
             None => pdfc_encoding::pdf::BuiltinEncoding::Standard.glyph_name(code),
-        };
-        Some(name.unwrap_or(".notdef"))
+        }
+        .unwrap_or(".notdef")
     }
 }
 
@@ -301,7 +302,7 @@ mod tests {
         assert_eq!(font.width("A"), Some(473.0));
         assert!(!font.has("B"));
         assert_eq!(font.names().collect::<Vec<_>>(), [b"A"]);
-        assert_eq!(font.encoded(b'A'), Some("A"));
+        assert_eq!(font.encoded(b'A'), "A");
 
         let digits: Vec<u8> = secret
             .iter()
@@ -327,9 +328,9 @@ mod tests {
             "256 array 0 1 255 {1 index exch /.notdef put} for\ndup 66 /A put dup 8#103/A put readonly def",
         );
         let font = Type1::read(&[clear, secret].concat()).unwrap();
-        assert_eq!(font.encoded(b'B'), Some("A"));
-        assert_eq!(font.encoded(b'C'), Some("A"));
-        assert_eq!(font.encoded(b'A'), None);
+        assert_eq!(font.encoded(b'B'), "A");
+        assert_eq!(font.encoded(b'C'), "A");
+        assert_eq!(font.encoded(b'A'), ".notdef");
     }
 
     #[test]

@@ -145,10 +145,13 @@ impl<'a> Checker<'a> {
                 self.report.add(rule, whole);
             }
         }
-        if !properties
-            .iter()
-            .any(|property| property.namespace == DC_NAMESPACE && property.name == "title")
-        {
+        // The title is a text in one or more languages; without one, readers
+        // of the metadata do not find it.
+        if !properties.iter().any(|property| {
+            property.namespace == DC_NAMESPACE
+                && property.name == "title"
+                && property.language.is_some()
+        }) {
             self.report.add(Rule::TitleMissing, whole);
         }
         if !self.has_catalog_language

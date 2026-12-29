@@ -419,11 +419,83 @@ fn aes_cbc(h: &mut Harness) {
     });
 }
 
+/// Whole signed PDFs from pdfc-sign's test files: load the document, find
+/// the signature, check the byte range, the container, the timestamp and
+/// the path to the trusted root. No other crate in this bench verifies PDF
+/// signatures, so these races stand alone.
+fn signed_pdfs(h: &mut Harness) {
+    use pdfc_sign::changes::LaterChanges;
+    use pdfc_sign::pdf::{VerifyOptions, signatures};
+    use pdfc_sign::revocation::RevocationStatus;
+    use pdfc_sign::x509::Certificate;
+
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../pdfc-sign/tests/data");
+    let root = std::fs::read(folder.join("root.der")).expect("root certificate");
+    let anchors = [Certificate::parse(&root).expect("root certificate")];
+    let options = VerifyOptions {
+        anchors: &anchors,
+        // 2026-12-29 12:00 UTC, when the files were signed.
+        now: Some(1_798_545_600),
+        ..VerifyOptions::default()
+    };
+    let verify = |file: &[u8]| -> usize {
+        let document = pdfc_core::Document::load(file).expect("load");
+        signatures(&document)
+            .iter()
+            .filter(|signature| {
+                let report = signature.verify(file, &options);
+                report.is_intact() && report.trust.is_some_and(|trust| trust.is_ok())
+            })
+            .count()
+    };
+    let mut group = h.group("signature-verify-pdf");
+    for (id, name, expected) in [
+        ("rsa2048", "rsa-pkcs1-sha256.pdf", 1),
+        ("ecdsa-p256", "ecdsa-p256.pdf", 1),
+        ("rsa2048-timestamped", "timestamped.pdf", 1),
+        ("two-signers", "two-signatures.pdf", 2),
+    ] {
+        let file = std::fs::read(folder.join(name)).expect("signed file");
+        assert_eq!(verify(&file), expected, "{name}");
+        group.ours(format!("{id}/pdfc-sign"), || verify(black_box(&file)));
+    }
+
+    // Revocation from the document security store, on top of the above.
+    let stored = std::fs::read(folder.join("security-store.pdf")).expect("signed file");
+    let with_revocation = |file: &[u8]| -> usize {
+        let document = pdfc_core::Document::load(file).expect("load");
+        signatures(&document)
+            .iter()
+            .filter(|signature| {
+                signature.verify(file, &options).revocation == Some(RevocationStatus::Good)
+            })
+            .count()
+    };
+    assert_eq!(with_revocation(&stored), 1);
+    group.ours("rsa2048-revocation-store/pdfc-sign", || {
+        with_revocation(black_box(&stored))
+    });
+
+    // What a second signature changed after the first.
+    let two = std::fs::read(folder.join("two-signatures.pdf")).expect("signed file");
+    let changes = |file: &[u8]| -> Option<LaterChanges> {
+        let document = pdfc_core::Document::load(file).expect("load");
+        signatures(&document)
+            .first()?
+            .later_changes(file, &document)
+    };
+    assert_eq!(changes(&two), Some(LaterChanges::FormFillingAndSigning));
+    group.ours("later-changes-two-signers/pdfc-sign", || {
+        changes(black_box(&two))
+    });
+}
+
 fn main() {
     pdfc_bench::check_industry_refs();
     let mut h = Harness::from_args();
     hashes(&mut h);
     aes_cbc(&mut h);
     signatures(&mut h);
+    signed_pdfs(&mut h);
     h.finish();
 }
