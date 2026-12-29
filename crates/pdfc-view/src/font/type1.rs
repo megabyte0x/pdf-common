@@ -258,9 +258,6 @@ impl Type1 {
             .get(r.start as usize..r.end as usize)
             .unwrap_or(&[])
     }
-    pub(super) const fn glyph_count(&self) -> usize {
-        self.glyphs.len()
-    }
 
     pub(super) fn by_name(&self, name: &[u8]) -> Option<u32> {
         let i = self.sorted.partition_point(|&g| self.name(g) < name);

@@ -71,14 +71,6 @@ impl Program {
         }
     }
 
-    pub(super) const fn glyph_count(&self) -> usize {
-        match self {
-            Self::TrueType(t) => t.glyphs,
-            Self::Cff(c) | Self::OpenType(_, c) => c.glyph_count(),
-            Self::Type1(t) => t.glyph_count(),
-        }
-    }
-
     pub(super) fn by_name(&self, name: &[u8]) -> Option<u32> {
         match self {
             Self::TrueType(t) => t.by_name(name),

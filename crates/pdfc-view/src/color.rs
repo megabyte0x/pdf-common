@@ -28,7 +28,6 @@ pub(crate) enum Space {
         matrix: [f64; 9],
     },
     Lab {
-        white: [f64; 3],
         range: [f64; 4],
     },
     Icc {
@@ -36,14 +35,13 @@ pub(crate) enum Space {
         n: usize,
     },
     Indexed {
-        base: Arc<Self>,
         table: Vec<Rgb>,
     },
     Tint(Tint),
     Pattern(Option<Arc<Self>>),
 }
 
-/// Separation and DeviceN.
+/// Separation and `DeviceN`.
 #[derive(Debug)]
 pub(crate) struct Tint {
     n: usize,
@@ -217,10 +215,8 @@ impl Space {
             }
             b"Lab" => {
                 let d = second.dict()?;
-                let white = nums(d, b"WhitePoint", 3).unwrap_or(vec![0.9505, 1.0, 1.089]);
                 let range = nums(d, b"Range", 4).unwrap_or(vec![-100.0, 100.0, -100.0, 100.0]);
                 Self::Lab {
-                    white: *white.first_chunk()?,
                     range: *range.first_chunk()?,
                 }
             }
@@ -245,7 +241,7 @@ impl Space {
                     }
                     table.push(base.rgb(&c[..n]));
                 }
-                Self::Indexed { base, table }
+                Self::Indexed { table }
             }
             b"Separation" | b"DeviceN" => {
                 let (n, none) = match &second {

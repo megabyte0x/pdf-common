@@ -299,6 +299,5 @@ impl Batch {
 /// A whole display list, for what is painted more than once.
 #[derive(Default)]
 pub(crate) struct List {
-    pub(crate) id: u64,
     pub(crate) batches: Vec<Batch>,
 }

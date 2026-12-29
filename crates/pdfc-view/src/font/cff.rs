@@ -278,10 +278,6 @@ impl Cff {
         })
     }
 
-    pub(super) const fn glyph_count(&self) -> usize {
-        self.glyphs.count
-    }
-
     /// The string number (or CID) of every glyph.
     fn sids(&self) -> &[u16] {
         self.sids.get_or_init(|| {

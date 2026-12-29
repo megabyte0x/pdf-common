@@ -118,7 +118,7 @@ impl Tile {
             step(b"XStep", bbox[2] - bbox[0]),
             step(b"YStep", bbox[3] - bbox[1]),
         ];
-        if !(step[0] > 0.0 && step[1] > 0.0) || !(bbox[2] > bbox[0] && bbox[3] > bbox[1]) {
+        if !(step[0] > 0.0 && step[1] > 0.0 && bbox[2] > bbox[0] && bbox[3] > bbox[1]) {
             return None;
         }
         matrix.invert()?;

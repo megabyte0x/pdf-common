@@ -5,17 +5,17 @@ use std::sync::{Arc, OnceLock};
 
 /// A PDF name without its slash, with escapes already decoded.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Name(Arc<[u8]>);
+pub(crate) struct Name(Arc<[u8]>);
 
 impl Name {
     /// Wraps the decoded bytes of a name.
     #[must_use]
-    pub fn new(bytes: &[u8]) -> Self {
+    pub(crate) fn new(bytes: &[u8]) -> Self {
         Self(Arc::from(bytes))
     }
     /// The decoded bytes.
     #[must_use]
-    pub fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         &self.0
     }
 }
@@ -28,7 +28,7 @@ impl fmt::Debug for Name {
 
 /// Any PDF object.
 #[derive(Clone, Debug, Default)]
-pub enum Obj {
+pub(crate) enum Obj {
     /// `null`, and whatever could not be read.
     #[default]
     Null,
@@ -55,7 +55,7 @@ pub enum Obj {
 impl Obj {
     /// The number, whether integer or real.
     #[must_use]
-    pub fn num(&self) -> Option<f64> {
+    pub(crate) fn num(&self) -> Option<f64> {
         match self {
             Self::Int(v) => Some(*v as f64),
             Self::Real(v) => Some(*v),
@@ -64,7 +64,7 @@ impl Obj {
     }
     /// The number as an integer.
     #[must_use]
-    pub fn int(&self) -> Option<i64> {
+    pub(crate) fn int(&self) -> Option<i64> {
         match self {
             Self::Int(v) => Some(*v),
             Self::Real(v) => Some(*v as i64),
@@ -73,7 +73,7 @@ impl Obj {
     }
     /// The bytes of a name.
     #[must_use]
-    pub fn name(&self) -> Option<&[u8]> {
+    pub(crate) fn name(&self) -> Option<&[u8]> {
         match self {
             Self::Name(n) => Some(n.bytes()),
             _ => None,
@@ -81,7 +81,7 @@ impl Obj {
     }
     /// The dictionary, also of a stream.
     #[must_use]
-    pub fn dict(&self) -> Option<&Arc<Dict>> {
+    pub(crate) fn dict(&self) -> Option<&Arc<Dict>> {
         match self {
             Self::Dict(d) => Some(d),
             Self::Stream(s) => Some(&s.dict),
@@ -90,7 +90,7 @@ impl Obj {
     }
     /// The array.
     #[must_use]
-    pub fn arr(&self) -> Option<&Arc<Vec<Self>>> {
+    pub(crate) fn arr(&self) -> Option<&Arc<Vec<Self>>> {
         match self {
             Self::Arr(a) => Some(a),
             _ => None,
@@ -98,7 +98,7 @@ impl Obj {
     }
     /// The stream.
     #[must_use]
-    pub fn stream(&self) -> Option<&Arc<Stream>> {
+    pub(crate) fn stream(&self) -> Option<&Arc<Stream>> {
         match self {
             Self::Stream(s) => Some(s),
             _ => None,
@@ -106,7 +106,7 @@ impl Obj {
     }
     /// Whether this is `null`.
     #[must_use]
-    pub const fn is_null(&self) -> bool {
+    pub(crate) const fn is_null(&self) -> bool {
         matches!(self, Self::Null)
     }
 }
@@ -116,7 +116,7 @@ const LINEAR_SEARCH_KEYS_MAX: usize = 24;
 
 /// A dictionary. The last of several equal keys counts.
 #[derive(Debug, Default)]
-pub struct Dict {
+pub(crate) struct Dict {
     entries: Vec<(Name, Obj)>,
     index: OnceLock<HashMap<Name, u32>>,
 }
@@ -124,7 +124,7 @@ pub struct Dict {
 impl Dict {
     /// Builds a dictionary from its entries in file order.
     #[must_use]
-    pub const fn new(entries: Vec<(Name, Obj)>) -> Self {
+    pub(crate) const fn new(entries: Vec<(Name, Obj)>) -> Self {
         Self {
             entries,
             index: OnceLock::new(),
@@ -132,12 +132,12 @@ impl Dict {
     }
     /// The entries in file order.
     #[must_use]
-    pub fn entries(&self) -> &[(Name, Obj)] {
+    pub(crate) fn entries(&self) -> &[(Name, Obj)] {
         &self.entries
     }
     /// The raw value of a key: possibly a reference.
     #[must_use]
-    pub fn raw(&self, key: &[u8]) -> Option<&Obj> {
+    pub(crate) fn raw(&self, key: &[u8]) -> Option<&Obj> {
         if self.entries.len() <= LINEAR_SEARCH_KEYS_MAX {
             return self
                 .entries
@@ -161,7 +161,7 @@ impl Dict {
 
 /// Where the encoded bytes of a stream are.
 #[derive(Clone, Debug)]
-pub enum Data {
+pub(crate) enum Data {
     /// A range of the file.
     File(usize, usize),
     /// Bytes of their own (inline images, streams made by the reader).
@@ -180,7 +180,7 @@ impl Data {
 
 /// A stream object.
 #[derive(Debug)]
-pub struct Stream {
+pub(crate) struct Stream {
     /// Its dictionary.
     pub dict: Arc<Dict>,
     /// Its encoded data.

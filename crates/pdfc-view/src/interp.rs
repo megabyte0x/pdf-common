@@ -134,6 +134,7 @@ pub(crate) enum Output<'a, 'b> {
     List(List),
 }
 
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Interp<'a, 'b> {
     pub(crate) doc: Arc<Document>,
     pub(crate) shared: &'a mut Shared,
@@ -214,6 +215,7 @@ struct Named {
 }
 
 impl<'a, 'b> Interp<'a, 'b> {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         doc: Arc<Document>,
         shared: &'a mut Shared,
@@ -289,7 +291,6 @@ impl<'a, 'b> Interp<'a, 'b> {
             self.shared,
             self.layers.clone(),
             Output::List(List {
-                id: fresh_id(),
                 batches: Vec::new(),
             }),
             ctm,
@@ -354,7 +355,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let doc = self.doc.clone();
         let keep = self.state.clone();
         match doc.resolve(contents) {
-            Obj::Stream(s) if self.large(&[s.clone()]) => self.run_large(vec![s], res),
+            Obj::Stream(s) if self.large(std::slice::from_ref(&s)) => self.run_large(vec![s], res),
             Obj::Stream(s) => {
                 let d = filter::decode_plain(&doc, &s, CONTENT_BYTES_MAX);
                 self.run(&d, res);
@@ -826,11 +827,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                 self.marks.push(hide);
                 self.hidden += u32::from(hide);
             }
-            b"EMC" => {
-                if self.marks.pop() == Some(true) {
-                    self.hidden -= 1;
-                }
-            }
+            b"EMC" => self.hidden -= u32::from(self.marks.pop() == Some(true)),
             _ => {}
         }
         self.full();
@@ -1122,7 +1119,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             // Patterns inside a form start from the form, not from the page.
             let back = self.back.filter(|_| self.base_user == Matrix::IDENTITY);
             let back = back.map(|b| Back { then: own, ..b });
-            let p = Paint::Shader(Arc::new(s.placed(m, self.view, true).from_page(back)));
+            let p = Paint::Shader(Arc::new(s.placed(m, self.view, true).found_by(back)));
             self.shared.shadings.insert(key, p.clone());
             return Some(p);
         }
@@ -1581,7 +1578,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             then: self.state.user,
             ..b
         });
-        let paint = Paint::Shader(Arc::new(s.placed(m, bounds, false).from_page(back)));
+        let paint = Paint::Shader(Arc::new(s.placed(m, bounds, false).found_by(back)));
         let look = self.add_look(paint, self.state.fill_alpha);
         self.item(bounds, look, Shape::All);
     }

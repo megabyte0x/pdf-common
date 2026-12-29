@@ -215,7 +215,7 @@ impl Path {
         let b = self.bounds();
         Dot {
             area: twice.abs() / 2.0,
-            at: [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0],
+            at: [f64::midpoint(b[0], b[2]), f64::midpoint(b[1], b[3])],
         }
     }
     pub(crate) fn is_empty(&self) -> bool {
@@ -255,10 +255,6 @@ impl Path {
         for p in &mut self.pts {
             *p = m.apply(*p);
         }
-    }
-    pub(crate) fn append(&mut self, o: &Self, m: &Matrix) {
-        self.verbs.extend_from_slice(&o.verbs);
-        self.pts.extend(o.pts.iter().map(|p| m.apply(*p)));
     }
     /// The box around all points, controls included.
     pub(crate) fn bounds(&self) -> [f64; 4] {

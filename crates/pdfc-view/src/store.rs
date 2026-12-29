@@ -16,9 +16,11 @@ type Kept = (Arc<Dict>, Arc<dyn Any + Send + Sync>);
 
 /// Loaded objects by the address of their dictionary, which is kept alive so
 /// that the address stays its own.
+type Functions = HashMap<usize, (Arc<Dict>, Arc<Function>)>;
+
 #[derive(Default)]
 pub(crate) struct Stores {
-    functions: Mutex<HashMap<usize, (Arc<Dict>, Arc<Function>)>>,
+    functions: Mutex<Functions>,
     others: Mutex<HashMap<(usize, u64), Kept>>,
 }
 

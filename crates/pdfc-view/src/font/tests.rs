@@ -321,7 +321,7 @@ fn type_3_fonts_have_procedures() {
     );
     let t = font.type3.as_ref().expect("type 3");
     assert_eq!(t.procs.iter().filter(|p| p.is_some()).count(), 1);
-    assert!(t.procs[97].is_some() && t.bbox == Some([0.0, 0.0, 10.0, 10.0]));
+    assert!(t.procs[97].is_some());
     assert_eq!(widths(&font, b"ab"), [500.0, 0.0]);
     assert!(font.outline(97).is_none());
 }

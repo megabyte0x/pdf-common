@@ -298,10 +298,10 @@ impl<'b> Stage<'b> {
         let Band { layers, out, .. } = band;
         let b = self.box_of(k);
         painter.enter(b);
-        if layers.is_empty() {
-            if let Some(out) = out.take() {
-                layers.push(Layer::paper(b, out));
-            }
+        if layers.is_empty()
+            && let Some(out) = out.take()
+        {
+            layers.push(Layer::paper(b, out));
         }
         painter.batch(&job.batch, items, layers);
         if job.last {
@@ -515,7 +515,7 @@ impl Document {
         let mut fine = if begun.elapsed() < FINE_AFTER { 8 } else { 4 }.min(most);
         let row = pixels[0] as usize;
         let mut sums = Vec::new();
-        let mut add = |fine: u32, shift: [f64; 2], sums: &mut Vec<u32>, until: Instant| {
+        let add = |fine: u32, shift: [f64; 2], sums: &mut Vec<u32>, until: Instant| {
             let start = Instant::now();
             let size = Size {
                 pixels,
@@ -535,11 +535,8 @@ impl Document {
                 return false;
             }
             // What is left after this is for a cheaper try.
-            let until = if fine > 4 {
-                end - Duration::from_secs_f64(left() / 3.0)
-            } else {
-                end
-            };
+            let share = if fine > 4 { 2.0 / 3.0 } else { 1.0 };
+            let until = Instant::now() + Duration::from_secs_f64(left() * share);
             if let Some(t) = add(fine, [0.0; 2], &mut sums, until) {
                 break t;
             }
@@ -561,7 +558,7 @@ impl Document {
             // Several drawings, each moved a little. Together the samples
             // are at as many places from left to right as there are drawings,
             // times `fine`, and from top to bottom too.
-            let n = (passes - 1 | 1) as i32;
+            let n = ((passes - 1) | 1) as i32;
             more.clone_from(&sums);
             let part = |k: i32| f64::from((k + n / 2).rem_euclid(n) - n / 2) / f64::from(n);
             let all = (1..=n / 2)

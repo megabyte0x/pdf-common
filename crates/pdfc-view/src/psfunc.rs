@@ -298,7 +298,6 @@ enum M {
     IdivI,
     ShiftI,
     LtI,
-    LeI,
     EqI,
     LtIK,
     GtIK,
@@ -627,10 +626,10 @@ impl Compiler {
             return Err(Bail);
         }
         // Reals where integers belong: truncated, as other readers do.
-        self.to_int(a)
+        self.truncated(a)
     }
 
-    fn to_int(&mut self, a: u32) -> Step<u32> {
+    fn truncated(&mut self, a: u32) -> Step<u32> {
         let n = self.nodes[a as usize];
         if n.int {
             return Ok(a);
@@ -1060,7 +1059,11 @@ impl Compiler {
             Op::Cvi => {
                 let a = s.pop().ok_or(Bail)?;
                 let n = self.nodes[a as usize];
-                if n.ty == Ty::Int { a } else { self.to_int(a)? }
+                if n.ty == Ty::Int {
+                    a
+                } else {
+                    self.truncated(a)?
+                }
             }
             Op::Cvr => {
                 let a = s.pop().ok_or(Bail)?;
@@ -1195,7 +1198,6 @@ struct Compiled {
     // Register of each output, and whether it is an integer one.
     outs: Vec<(u16, bool)>,
     // Constants and inputs, loaded once per batch: they keep their register.
-    ops_per_point: usize,
 }
 
 /// A compiled function.
@@ -1226,13 +1228,6 @@ impl Program {
         let code = parse(src)?;
         let fast = compile(&code, domain, outs);
         Some(Self { code, fast, outs })
-    }
-
-    /// About how many operations one point takes.
-    pub(crate) fn cost(&self) -> usize {
-        self.fast
-            .as_ref()
-            .map_or(self.code.len() * 8, |c| c.ops_per_point)
     }
 
     /// Runs the function on up to [`LANES`] points. `inputs[i]` holds input
@@ -1392,10 +1387,8 @@ fn compile(code: &[Code], domain: &[[f64; 2]], outs: usize) -> Option<Compiled> 
     if regs > 4096 {
         return None;
     }
-    let ops_per_point = ins.len();
-    let (ins, rounds) = fuse(ins);
+    let (ins, rounds) = fuse(&ins);
     Some(Compiled {
-        ops_per_point,
         ins,
         rounds,
         regs,
@@ -1412,7 +1405,7 @@ const FAST_MODULUS_MIN: i32 = 1024;
 
 /// Joins multiply, add, add and modulo in a row into one operation: hash-like
 /// functions are made of thousands of them.
-fn fuse(ins: Vec<Ins>) -> (Vec<Ins>, Vec<[i32; 3]>) {
+fn fuse(ins: &[Ins]) -> (Vec<Ins>, Vec<[i32; 3]>) {
     let skip = |i: &Ins| matches!(i.m, M::SkipNone | M::SkipAll);
     let mut target = vec![false; ins.len() + 1];
     for (at, i) in ins.iter().enumerate().filter(|(_, i)| skip(i)) {
@@ -1510,7 +1503,6 @@ const fn args(n: &Node) -> (usize, [u32; 3]) {
         | M::IdivI
         | M::ShiftI
         | M::LtI
-        | M::LeI
         | M::EqI => 2,
         _ => 1,
     };
@@ -1531,7 +1523,7 @@ pub(crate) fn sin_deg(x: f64) -> f64 {
     let p = p * z + 1.605_904_383_682_161_3e-10;
     let p = p * z - 2.505_210_838_544_172e-8;
     let p = p * z + 2.755_731_922_398_589_3e-6;
-    let p = p * z - 1.984_126_984_126_984_1e-4;
+    let p = p * z - 1.984_126_984_126_984e-4;
     let p = p * z + 8.333_333_333_333_333e-3;
     let p = p * z - 1.666_666_666_666_666_6e-1;
     sign * (r + r * z * (p + z * z * z * z * z * z * z * 2.811_457_254_345_520_6e-15))
@@ -1677,7 +1669,6 @@ impl Compiled {
                 M::IdivI => ii!(i, |a, b| if b == 0 { 0 } else { a.wrapping_div(b) }),
                 M::ShiftI => ii!(i, |a, b| shift(a, b)),
                 M::LtI => ii!(i, |a, b| i32::from(a < b)),
-                M::LeI => ii!(i, |a, b| i32::from(a <= b)),
                 M::EqI => ii!(i, |a, b| i32::from(a == b)),
                 M::LtIK => {
                     let k = k as i32;
@@ -2042,6 +2033,7 @@ fn exec_op(op: Op, s: &mut Vec<Val>) -> Option<()> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

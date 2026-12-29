@@ -323,7 +323,7 @@ pub(crate) fn unfilter_png(kind: u8, cur: &mut [u8], prev: &[u8], bpp: usize) {
             }
             for i in bpp..n {
                 let a = u16::from(cur[i - bpp]);
-                cur[i] = cur[i].wrapping_add(((a + u16::from(prev[i])) / 2) as u8);
+                cur[i] = cur[i].wrapping_add(a.midpoint(u16::from(prev[i])) as u8);
             }
         }
         4 => {

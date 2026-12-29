@@ -38,7 +38,7 @@ fn text(o: &Obj) -> Vec<u8> {
 }
 
 impl Crypt {
-    pub(crate) fn new(doc: &Document, d: &Dict, id: &[u8], skip: u32) -> Option<Self> {
+    pub(crate) fn new(doc: &Document, d: &Dict, id: &[u8], skip: u32) -> Self {
         let v = doc.int(d, b"V").unwrap_or(0);
         let r = doc.int(d, b"R").unwrap_or(2);
         let o = text(&doc.get(d, b"O"));
@@ -87,7 +87,7 @@ impl Crypt {
         } else {
             key_r4(&o, &u, p, id, r, len, encrypt_metadata)
         };
-        Some(Self {
+        Self {
             key,
             strings,
             streams,
@@ -95,7 +95,7 @@ impl Crypt {
             // Only attachments may be encrypted.
             locked: !ok && (strings != Method::Identity || streams != Method::Identity),
             skip,
-        })
+        }
     }
 
     pub(crate) const fn locked(&self) -> bool {

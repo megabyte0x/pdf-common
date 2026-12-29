@@ -1578,6 +1578,7 @@ const fn is_white(c: Rgb) -> bool {
     c[0] >= 1.0 && c[1] >= 1.0 && c[2] >= 1.0
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &mut ShadeScratch) {
     if look.blend != Blend::Normal && l.is_paper() {
         let at = l.at(r.x0, r.y);

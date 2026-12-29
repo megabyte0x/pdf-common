@@ -937,7 +937,7 @@ impl Converter {
 /// Which source pixels each target pixel averages, along one axis: the
 /// first, how many, and where their weights start.
 struct Spans {
-    spans: Vec<(u32, u32, u32)>,
+    sources: Vec<(u32, u32, u32)>,
     weights: Vec<f32>,
     // Every target pixel takes just one from the source.
     single: bool,
@@ -979,14 +979,14 @@ impl Spans {
         }
         let single = spans.iter().all(|s: &(u32, u32, u32)| s.1 == 1);
         Self {
-            spans,
+            sources: spans,
             weights,
             single,
         }
     }
 
     fn of(&self, i: usize) -> (usize, &[f32]) {
-        let (first, len, at) = self.spans[i];
+        let (first, len, at) = self.sources[i];
         (
             first as usize,
             &self.weights[at as usize..(at + len) as usize],
@@ -1003,7 +1003,6 @@ struct Scaler {
     // For each target column, where its source columns start and weights.
     spans: Vec<(u32, u32, u32)>,
     weights: Vec<f32>,
-    rows: usize,
     y: usize,
     // Target rows as a linear map of source rows.
     y0: f64,
@@ -1015,13 +1014,16 @@ struct Scaler {
 
 impl Scaler {
     fn new(channels: usize, src: [usize; 2], out: [usize; 2], x: [f64; 2], y: [f64; 2]) -> Self {
-        let Spans { spans, weights, .. } = Spans::new(src[0], out[0], x);
+        let Spans {
+            sources: spans,
+            weights,
+            ..
+        } = Spans::new(src[0], out[0], x);
         Self {
             channels,
             out,
             spans,
             weights,
-            rows: src[1],
             y: 0,
             y0: y[0],
             dy: (y[1] - y[0]) / src[1] as f64,
@@ -1310,7 +1312,7 @@ impl Sampled {
         }
         c.row = Some(j);
         c.from = one;
-        c.out.resize(self.x.spans.len() * channels, 0);
+        c.out.resize(self.x.sources.len() * channels, 0);
         if one.is_some() {
             self.source(first, c);
             match channels {
@@ -1338,7 +1340,7 @@ impl Sampled {
 /// Averages along a row.
 fn across<const C: usize, T: Copy + Into<f32>>(x: &Spans, src: &[T], out: &mut [u8]) {
     if x.single {
-        for (o, &(first, _, _)) in out.chunks_exact_mut(C).zip(&x.spans) {
+        for (o, &(first, _, _)) in out.chunks_exact_mut(C).zip(&x.sources) {
             let first = first as usize * C;
             for (o, v) in o.iter_mut().zip(&src[first..first + C]) {
                 let v: f32 = (*v).into();
@@ -1347,7 +1349,7 @@ fn across<const C: usize, T: Copy + Into<f32>>(x: &Spans, src: &[T], out: &mut [
         }
         return;
     }
-    for (o, &(first, len, at)) in out.chunks_exact_mut(C).zip(&x.spans) {
+    for (o, &(first, len, at)) in out.chunks_exact_mut(C).zip(&x.sources) {
         let p = &src[first as usize * C..(first + len) as usize * C];
         let mut sum = [0.5f32; C];
         if len == 1 {

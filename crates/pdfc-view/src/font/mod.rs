@@ -73,7 +73,6 @@ pub(crate) struct Char {
 pub(crate) struct Type3 {
     pub(crate) matrix: Matrix,
     pub(crate) resources: Obj,
-    pub(crate) bbox: Option<[f64; 4]>,
     /// The procedure of each character code.
     pub(crate) procs: Vec<Option<Arc<Stream>>>,
     widths: Vec<f64>,
@@ -292,9 +291,6 @@ fn read_type3(doc: &Document, dict: &Dict) -> Type3 {
     Type3 {
         matrix,
         resources: doc.get(dict, b"Resources"),
-        bbox: doc
-            .nums(&doc.get(dict, b"FontBBox"), 4)
-            .and_then(|v| v.first_chunk().copied()),
         procs,
         widths,
     }

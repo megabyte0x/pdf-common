@@ -230,7 +230,7 @@ struct Mesh {
 
 impl Placed {
     /// Knows the way back from the pixels of a page.
-    pub(crate) fn from_page(mut self, back: Option<Back>) -> Self {
+    pub(crate) fn found_by(mut self, back: Option<Back>) -> Self {
         self.exact = back;
         self
     }
@@ -534,16 +534,13 @@ impl Placed {
             4 => {
                 let mut tri: [Vertex; 3] = [Vertex::default(); 3];
                 let mut have = 0;
-                loop {
-                    let Some(flag) = bits.read(m.flag_bits) else {
-                        break;
-                    };
+                while let Some(flag) = bits.read(m.flag_bits) {
                     let (Some(p), Some(c)) = (point(&mut bits), color(&mut bits)) else {
                         break;
                     };
                     bits.align();
                     let v = Vertex { p, c };
-                    if have < 3 || flag & 3 == 0 {
+                    if have < 3 || flag.trailing_zeros() >= 2 {
                         if have >= 3 {
                             have = 0;
                         }
@@ -583,7 +580,7 @@ impl Placed {
                     prev = row;
                 }
             }
-            _ => self.patches(m, &mut bits, &mut canvas, point, color),
+            _ => Self::patches(m, &mut bits, &mut canvas, point, color),
         }
         Mesh {
             bounds: self.view,
@@ -592,7 +589,6 @@ impl Placed {
     }
 
     fn patches(
-        &self,
         m: &MeshData,
         bits: &mut MeshBits<'_>,
         canvas: &mut Canvas<'_>,

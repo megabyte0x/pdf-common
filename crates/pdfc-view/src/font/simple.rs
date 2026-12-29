@@ -93,7 +93,7 @@ enum Route {
     /// Names to Mac OS Roman to the (1, 0) subtable.
     Roman(CharMap),
     /// Codes to a (3, 0) subtable, then names in `post`.
-    Symbol(CharMap),
+    Symbol,
     /// Names in `post` only.
     Post,
     /// Codes to the subtables, whatever they are.
@@ -329,7 +329,7 @@ impl Simple {
                 // Some subtables called Roman hold the codes themselves.
                 .or_else(|| t.lookup(&m, c)),
             (Route::Unicode(m) | Route::Roman(m), None) => t.lookup(&m, c),
-            (Route::Symbol(_), Some(n)) => by_code().or_else(|| by_name(n)),
+            (Route::Symbol, Some(n)) => by_code().or_else(|| by_name(n)),
             (Route::Post, Some(n)) => by_name(n).or_else(|| numbered(n)).or_else(by_code),
             (Route::Codes, _) if t.maps.is_empty() => Some(c),
             (Route::Codes, Some(n)) if self.encoding.difference(code).is_some() => by_code()
@@ -406,7 +406,7 @@ fn choose_route(t: &TrueType, encoding: &Encoding, flags: u32) -> Route {
     }
     let (roman, symbol) = (
         t.map(1, 0).map(|m| Route::Roman(*m)),
-        t.map(3, 0).map(|m| Route::Symbol(*m)),
+        t.map(3, 0).map(|_| Route::Symbol),
     );
     let chosen = if flags & NONSYMBOLIC != 0 {
         roman.or(symbol)

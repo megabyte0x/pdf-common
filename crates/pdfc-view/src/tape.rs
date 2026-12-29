@@ -89,7 +89,6 @@ impl Tracer {
 
     /// Follows one operator, unless it is not one that builds paths.
     #[inline]
-    #[inline]
     pub(crate) fn follow(&mut self, word: &[u8], n: &[f64]) -> bool {
         let k = n.len();
         // The last operands count when there are too many.
@@ -404,7 +403,7 @@ impl Tape {
                 b'/' | b'(' | b'<' | b'[' => {
                     let first = matches!(held, Held::Nothing) && self.objs.len() == self.rest[1];
                     let dict = b == b'<' && data.get(lex.pos + 1) == Some(&b'<');
-                    let mut kept = held;
+                    let kept;
                     if first && (b == b'(' || b == b'<' && !dict) {
                         kept = Held::Text(self.text(&mut lex));
                     } else if first

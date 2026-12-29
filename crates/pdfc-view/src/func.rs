@@ -352,13 +352,6 @@ impl Functions {
             _ => Some(Self(vec![Function::load(doc, &o)?])),
         }
     }
-    pub(crate) fn outs(&self) -> usize {
-        if self.0.len() == 1 {
-            self.0[0].outs
-        } else {
-            self.0.len()
-        }
-    }
     pub(crate) fn eval(&self, input: &[f64], out: &mut [f64]) {
         if self.0.len() == 1 {
             let mut t = [0.0; ARITY_MAX];

@@ -135,11 +135,15 @@ struct ObjStm {
     index: Vec<(u32, u32)>,
 }
 
+// A table put together from the objects themselves, and what it found for
+// the trailer.
+type Repaired = (Xref, Vec<(Name, Obj)>);
+
 /// An open document.
 pub struct Document {
     pub(crate) data: Vec<u8>,
     xref: Xref,
-    repaired: OnceLock<Option<(Xref, Vec<(Name, Obj)>)>>,
+    repaired: OnceLock<Option<Repaired>>,
     use_repaired: AtomicBool,
     pub(crate) trailer: Arc<Dict>,
     pub(crate) crypt: Option<Crypt>,
@@ -335,7 +339,7 @@ impl Document {
                 Some(Obj::Ref(n)) => *n,
                 _ => 0,
             };
-            let crypt = Crypt::new(self, d, &id, skip);
+            let crypt = Some(Crypt::new(self, d, &id, skip));
             // Strings read so far were not decrypted.
             for c in &self.cache {
                 lock(c).clear();
@@ -377,9 +381,7 @@ impl Document {
             }
             let Some(dict) = self.read_section(at.checked_add(shift)?, &mut xref, &mut seen, shift)
             else {
-                if trailer.is_none() {
-                    return None;
-                }
+                trailer.as_ref()?;
                 break;
             };
             next = dict

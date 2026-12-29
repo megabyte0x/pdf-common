@@ -1,6 +1,6 @@
 //! From paths to device-space line segments: flattening, strokes, dashes.
 use crate::list::{BAND_ROWS, Geom};
-use crate::path::{Matrix, Path, Verb};
+use crate::path::{Matrix, Verb};
 use crate::raster::border;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicUsize;
@@ -891,7 +891,7 @@ impl Sink {
         let mut p = pts.iter();
         let mut next = || p.next().map_or([f64::NAN; 2], |q| m.apply(*q));
         let (mut start, mut cur) = ([0.0; 2], [0.0; 2]);
-        let mut line = |s: &mut Self, a: [f64; 2], b: [f64; 2]| {
+        let line = |s: &mut Self, a: [f64; 2], b: [f64; 2]| {
             let u = back.apply([b[0] - a[0], b[1] - a[1]]);
             let ink = (u[0] * u[0] + u[1] * u[1]).sqrt() * width * det;
             if ink > 0.0 && ink.is_finite() && s.specks.len() < SEGMENTS_MAX {
@@ -1226,11 +1226,4 @@ fn dashed(
         line.push(pts[n - 1]);
         flush(s, &mut line, &mut sm, last_u);
     }
-}
-
-/// Edges of a whole path, for callers that keep one.
-pub(crate) fn fill_edges(p: &Path, m: &Matrix, clip: [f64; 4]) -> Vec<Edge> {
-    let mut s = Sink::new(clip);
-    s.fill(&p.verbs, &p.pts, m, false);
-    s.edges
 }
