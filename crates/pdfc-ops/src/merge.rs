@@ -12,10 +12,27 @@
 //! with [`MergeError::Unsupported`] so the caller can fall back to another
 //! engine: encryption, incremental updates and multi-section (linearized)
 //! cross-references, repaired cross-reference data, incomplete object
-//! accounting, optional content, tagged PDF, catalog `/URI`, document-level
+//! accounting, optional content, catalog `/URI`, document-level
 //! outlines/forms/name trees/destinations/attachments/output intents, named
 //! destinations on annotations or `GoTo` actions, and page trees whose
 //! `/Count` disagrees with their pages.
+//!
+//! ## Tagged PDF
+//! When every input is tagged, the tags are merged too. The structure trees
+//! become kids of one new `/Document` element, parent-tree keys are
+//! renumbered, and element IDs, role names and class names that clash
+//! between inputs are renamed. Bookmarks are chained in input order, and the
+//! name trees of destinations are combined, with clashing names renamed.
+//! The catalog gets `/MarkInfo`, a `/Lang` when every input declares one
+//! (inputs in another language carry theirs on their top element),
+//! `/DisplayDocTitle` when every input sets it, and an XMP packet with the
+//! first title. A PDF/UA identifier is kept only when all inputs carry the
+//! same one: it repeats their claim, and nothing here checks it. Other
+//! metadata, such as a PDF/A identifier, is not carried over.
+//!
+//! Tagged and untagged inputs together are refused: the result would claim
+//! tags for pages that have none. So are documents marked as tagged without
+//! a structure tree, and trees or bookmarks that are not indirect objects.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -24,6 +41,7 @@ use std::fmt;
 use pdfc_core::{Dictionary, Document, Object, ObjectId};
 
 use crate::copy::{OutputBuilder, push_reversed};
+use crate::structure::{Selection, SourceStructure, is_tagged};
 use crate::support::{PageTreeError, StructuralProblem, collect_ordered_pages, resolve};
 
 const INHERITABLE_PAGE_KEYS: [&[u8]; 4] = [b"MediaBox", b"CropBox", b"Rotate", b"Resources"];
@@ -96,14 +114,25 @@ pub fn merge_pdfs(inputs: &[&[u8]]) -> Result<Vec<u8>, MergeError> {
     }
     let mut documents = Vec::with_capacity(inputs.len());
     let mut max_version = "1.5".to_string();
+    let mut tagged = 0_usize;
     for bytes in inputs {
         let document = load_supported_document(bytes)?;
-        if compare_versions(&document.version, &max_version) == Ordering::Greater {
-            max_version.clone_from(&document.version);
+        let version = effective_version(&document);
+        if compare_versions(version, &max_version) == Ordering::Greater {
+            max_version = version.to_string();
         }
+        tagged += usize::from(is_tagged(&document));
         documents.push(document);
     }
     debug_assert_eq!(documents.len(), inputs.len());
+    if tagged > 0 {
+        if tagged < documents.len() {
+            return Err(MergeError::Unsupported(
+                "tagged and untagged PDFs cannot be merged by the Rust PDF merger without losing accessibility tags",
+            ));
+        }
+        return merge_tagged(documents, max_version);
+    }
 
     let mut output = OutputBuilder::new();
     for mut document in documents {
@@ -114,6 +143,39 @@ pub fn merge_pdfs(inputs: &[&[u8]]) -> Result<Vec<u8>, MergeError> {
         output.append_pages_owned(document, &pages, &pages)?;
     }
     Ok(output.finish(max_version))
+}
+
+/// Merges documents that are all tagged.
+fn merge_tagged(documents: Vec<Document<'_>>, version: String) -> Result<Vec<u8>, MergeError> {
+    let structures = documents
+        .iter()
+        .map(|document| SourceStructure::read(document, &Selection::All))
+        .collect::<Result<Vec<_>, _>>()?;
+    let languages: Vec<_> = structures.iter().map(SourceStructure::language).collect();
+    let mut output = OutputBuilder::tagged(&languages)?;
+    for (mut document, structure) in documents.into_iter().zip(structures) {
+        let pages = collect_ordered_pages(&document)?;
+        for &page_id in &pages {
+            materialize_inherited_attributes(&mut document, page_id)?;
+        }
+        output.append_tagged_owned(document, &pages, structure)?;
+    }
+    Ok(output.finish(version))
+}
+
+/// The document's PDF version: the header's, or a later one in the catalog
+/// (ISO 32000-2 §7.2.2).
+pub(crate) fn effective_version<'d>(document: &'d Document<'_>) -> &'d str {
+    let catalog = document
+        .catalog()
+        .and_then(|catalog| catalog.get_deref(b"Version", document)?.as_name())
+        .ok()
+        .and_then(|name| std::str::from_utf8(name).ok())
+        .filter(|name| matches!(name.as_bytes(), [b'1'..=b'2', b'.', b'0'..=b'9']));
+    match catalog {
+        Some(version) if compare_versions(version, &document.version).is_gt() => version,
+        _ => &document.version,
+    }
 }
 
 /// Loads `bytes` and applies every rejection rule of the merger.
@@ -147,9 +209,11 @@ pub(crate) fn load_supported_document(bytes: &[u8]) -> Result<Document<'_>, Merg
             .get_deref(b"MarkInfo", &document)
             .and_then(Object::as_dict)
             .and_then(|info| info.get_deref(b"Marked", &document));
-        if catalog.has(b"StructTreeRoot") || matches!(marked, Ok(Object::Boolean(true))) {
+        let tree = catalog.get(b"StructTreeRoot").ok();
+        let indirect = matches!(tree, Some(Object::Reference(_)));
+        if !indirect && (tree.is_some() || matches!(marked, Ok(Object::Boolean(true)))) {
             return Err(MergeError::Unsupported(
-                "tagged PDFs are not supported by the Rust PDF merger",
+                "PDFs marked as tagged without an indirect structure tree are not supported by the Rust PDF merger",
             ));
         }
         if catalog.has(b"URI") {
@@ -157,21 +221,35 @@ pub(crate) fn load_supported_document(bytes: &[u8]) -> Result<Document<'_>, Merg
                 "catalog URI settings are not supported by the Rust PDF merger",
             ));
         }
-        let document_level = [
-            b"Outlines".as_slice(),
-            b"AcroForm",
-            b"Names",
-            b"Dests",
-            b"AF",
-            b"OutputIntents",
-        ];
-        if document_level.iter().any(|key| catalog.has(key)) {
+        // Tagged documents are merged with their bookmarks and with a name
+        // tree that holds destinations only.
+        let outlines = !indirect && catalog.has(b"Outlines");
+        let names = catalog.has(b"Names") && !(indirect && names_only_destinations(&document));
+        let document_level = [b"AcroForm".as_slice(), b"Dests", b"AF", b"OutputIntents"];
+        if outlines || names || document_level.iter().any(|key| catalog.has(key)) {
             return Err(MergeError::Unsupported(
                 "document-level bookmarks, forms, named resources, attachments, and output intents are not supported by the Rust PDF merger",
             ));
         }
     }
     Ok(document)
+}
+
+/// `true` when `/Names` holds a `/Dests` tree and nothing else.
+fn names_only_destinations(document: &Document<'_>) -> bool {
+    document
+        .catalog()
+        .and_then(|catalog| catalog.get_deref(b"Names", document)?.as_dict())
+        .is_ok_and(|names| names.iter().all(|(key, _)| key == b"Dests"))
+}
+
+/// Whether destinations given as strings are allowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NamedDestinations {
+    /// The output has no name tree to look them up in.
+    Refused,
+    /// The name tree is copied along (tagged documents).
+    Carried,
 }
 
 /// Refuses named destinations (`/Dest` names or strings, and `/GoTo`
@@ -181,6 +259,7 @@ pub(crate) fn load_supported_document(bytes: &[u8]) -> Result<Document<'_>, Merg
 pub(crate) fn validate_supported_object<'o, 'a: 'o>(
     document: &Document<'_>,
     object: &'o Object<'a>,
+    named: NamedDestinations,
     pending: &mut Vec<&'o Object<'a>>,
 ) -> Result<(), MergeError> {
     assert_eq!(pending.len(), 0);
@@ -197,7 +276,7 @@ pub(crate) fn validate_supported_object<'o, 'a: 'o>(
         match node {
             Object::Array(items) => push_reversed(pending, items.iter().filter(is_container)),
             Object::Dictionary(dict) => {
-                if let Err(error) = validate_destination(document, dict) {
+                if let Err(error) = validate_destination(document, dict, named) {
                     pending.clear();
                     return Err(error);
                 }
@@ -217,12 +296,18 @@ pub(crate) fn validate_supported_object<'o, 'a: 'o>(
 }
 
 /// Refuses one dictionary that is a named destination or a named `/GoTo`.
-fn validate_destination(document: &Document<'_>, dict: &Dictionary<'_>) -> Result<(), MergeError> {
+fn validate_destination(
+    document: &Document<'_>,
+    dict: &Dictionary<'_>,
+    named: NamedDestinations,
+) -> Result<(), MergeError> {
+    let refused = |dest: &Object<'_>| match resolve(document, dest) {
+        Object::Name(_) => true,
+        Object::String(..) => named == NamedDestinations::Refused,
+        _ => false,
+    };
     if let Ok(dest) = dict.get(b"Dest")
-        && matches!(
-            resolve(document, dest),
-            Object::Name(_) | Object::String(..)
-        )
+        && refused(dest)
     {
         return Err(MergeError::Unsupported(
             "named annotation destinations are not supported by the Rust PDF merger",
@@ -235,10 +320,7 @@ fn validate_destination(document: &Document<'_>, dict: &Dictionary<'_>) -> Resul
         == Some(b"GoTo".as_slice());
     if is_goto
         && let Ok(dest) = dict.get(b"D")
-        && matches!(
-            resolve(document, dest),
-            Object::Name(_) | Object::String(..)
-        )
+        && refused(dest)
     {
         return Err(MergeError::Unsupported(
             "named GoTo destinations are not supported by the Rust PDF merger",
