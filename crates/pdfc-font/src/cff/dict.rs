@@ -17,6 +17,8 @@ pub(crate) mod op {
     pub(crate) const CHAR_STRINGS: u16 = 17;
     pub(crate) const PRIVATE: u16 = 18;
     pub(crate) const SUBRS: u16 = 19;
+    pub(crate) const DEFAULT_WIDTH: u16 = 20;
+    pub(crate) const NOMINAL_WIDTH: u16 = 21;
     pub(crate) const VSINDEX: u16 = 22;
     pub(crate) const VSTORE: u16 = 24;
     pub(crate) const IS_FIXED_PITCH: u16 = 1201;

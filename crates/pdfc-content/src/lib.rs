@@ -2,7 +2,7 @@
 mod flat;
 mod ops;
 use pdfc_core::{
-    DecodeOptions, Dictionary, Document, Error, Object, Result, Stream,
+    DecodeOptions, Dictionary, Document, Error, Object, ObjectId, Result, Stream,
     content::{ContentLimits, Operation, parse_program},
 };
 use pdfc_raster::Transform;
@@ -267,7 +267,20 @@ impl<'a> Page<'a> {
             return Err(Error::Limit("document objects"));
         }
         let index = number.checked_sub(1).ok_or(invalid("page number"))? as usize;
-        let dict = doc.get_dictionary(*doc.page_ids().get(index).ok_or(invalid("page number"))?)?;
+        Self::from_id(
+            doc,
+            *doc.page_ids().get(index).ok_or(invalid("page number"))?,
+        )
+    }
+    /// Reads a page by its object, as listed by [`Document::page_ids`]. For
+    /// visiting every page, this avoids walking the page tree each time.
+    /// # Errors
+    /// Rejects objects that are not pages and excessive parent chains.
+    pub fn from_id(doc: &'a Document<'a>, id: ObjectId) -> Result<Self> {
+        if doc.objects.len() > 500_000 {
+            return Err(Error::Limit("document objects"));
+        }
+        let dict = doc.get_dictionary(id)?;
         let user_unit = if dict.has(b"UserUnit") {
             let value = dict.get_deref(b"UserUnit", doc)?.as_f64()? as f32;
             if !value.is_finite() || value <= 0.0 {

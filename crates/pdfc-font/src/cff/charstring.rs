@@ -61,6 +61,10 @@ pub(crate) trait Visitor {
     /// Called when `endchar` composes an accented glyph (`seac`) from
     /// glyphs `base` and `accent`.
     fn seac(&mut self, _base: u16, _accent: u16) {}
+
+    /// Called with the width argument of a charstring that has one, before
+    /// the nominal width is added.
+    fn width(&mut self, _value: f32) {}
 }
 
 /// A visitor that ignores everything.
@@ -294,6 +298,7 @@ impl<const N: usize, S: OutlineSink + ?Sized, V: Visitor> Machine<'_, '_, N, S, 
         if !self.width_known {
             self.width_known = true;
             if has_extra {
+                self.visitor.width(self.stack[0]);
                 return 1;
             }
         }
@@ -743,6 +748,9 @@ impl<const N: usize, S: OutlineSink + ?Sized, V: Visitor> Machine<'_, '_, N, S, 
     fn endchar(&mut self, depth: usize) -> Result<()> {
         if self.cff.version == 2 {
             return Err(FontError::Invalid("endchar in CFF2 charstring"));
+        }
+        if !self.width_known && matches!(self.len, 1 | 5) {
+            self.visitor.width(self.stack[0]);
         }
         if self.len == 4 || (!self.width_known && self.len == 5) {
             self.width_known = true;

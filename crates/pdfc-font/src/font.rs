@@ -666,4 +666,83 @@ impl CffProgram {
             &self.limits,
         )
     }
+    /// Number of glyphs, including `.notdef`.
+    #[must_use]
+    pub fn num_glyphs(&self) -> u32 {
+        self.font.num_glyphs()
+    }
+    /// Whether glyphs are found by CID rather than by name.
+    #[must_use]
+    pub fn is_cid_keyed(&self) -> bool {
+        self.font.is_cid()
+    }
+    /// The CID of `glyph`, or its string identifier in a font that is not
+    /// CID-keyed.
+    /// # Errors
+    /// Rejects malformed charsets.
+    pub fn cid(&self, glyph: GlyphId) -> Result<Option<u16>> {
+        self.font.glyph_sid(&self.data, glyph.0)
+    }
+    /// The name of `glyph`; `None` in a CID-keyed font.
+    #[must_use]
+    pub fn glyph_name(&self, glyph: GlyphId) -> Option<&str> {
+        if self.font.is_cid() || u32::from(glyph.0) >= self.font.num_glyphs() {
+            return None;
+        }
+        self.font
+            .string(&self.data, self.cid(glyph).ok().flatten()?)
+    }
+    /// The glyph that the font's own encoding gives `code`. `None` for
+    /// CID-keyed fonts, for codes without a glyph and for the predefined
+    /// Expert encoding.
+    /// # Errors
+    /// Rejects malformed encodings.
+    pub fn encoded_glyph(&self, code: u8) -> Result<Option<GlyphId>> {
+        self.font
+            .encoded_glyph(&self.data, code)
+            .map(|glyph| glyph.map(GlyphId))
+    }
+    /// The advance width of `glyph` in PDF glyph space (1/1000 em).
+    ///
+    /// The width is an argument of the glyph program, so this interprets it.
+    /// # Errors
+    /// As [`CffProgram::outline`].
+    pub fn pdf_width(&self, glyph: GlyphId) -> Result<f32> {
+        struct Width(Option<f32>);
+        impl cff::charstring::Visitor for Width {
+            fn subr(&mut self, _global: bool, _index: u32) {}
+            fn width(&mut self, value: f32) {
+                // An accented character composed with `endchar` runs two
+                // more charstrings; its own width comes first.
+                self.0.get_or_insert(value);
+            }
+        }
+        struct Ignore;
+        impl OutlineSink for Ignore {
+            fn move_to(&mut self, _x: f32, _y: f32) {}
+            fn line_to(&mut self, _x: f32, _y: f32) {}
+            fn quad_to(&mut self, _cx: f32, _cy: f32, _x: f32, _y: f32) {}
+            fn curve_to(&mut self, _x1: f32, _y1: f32, _x2: f32, _y2: f32, _x: f32, _y: f32) {}
+            fn close(&mut self) {}
+        }
+        if u32::from(glyph.0) >= self.font.num_glyphs() {
+            return Err(FontError::GlyphOutOfRange(glyph.0));
+        }
+        let mut width = Width(None);
+        cff::charstring::outline(
+            &self.font,
+            &self.data,
+            glyph.0,
+            &mut Ignore,
+            &mut width,
+            &self.limits,
+        )?;
+        let private = self.font.private_for(&self.data, glyph.0)?;
+        let units = match width.0 {
+            Some(value) => f64::from(value) + private.nominal_width,
+            None => private.default_width,
+        };
+        let scale = self.font.top.font_matrix.map_or(0.001, |matrix| matrix[0]);
+        Ok((units * scale * 1000.0) as f32)
+    }
 }

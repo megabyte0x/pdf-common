@@ -1,0 +1,495 @@
+# What veraPDF 1.30.4 finds in each document of `cases`: the clause and the
+# number of each failed test. All failures of the PDF/UA-2 containment table
+# (ISO/TS 32005) are written as `Table 5`.
+ua1-sound:
+ua1-version-14:
+ua1-version-20: 6.1-1
+ua1-version-in-catalog:
+ua1-not-marked: 6.2-1
+ua1-marked-false: 6.2-1
+ua1-suspects: 7.1-4
+ua1-no-metadata: 7.1-8
+ua1-no-identifier: 5-1
+ua1-other-part: 5-2
+ua1-identifier-prefix: 5-3
+ua1-other-revision:
+ua1-no-title: 7.1-9
+ua1-title-not-shown: 7.1-10
+ua1-title-shown-false: 7.1-10
+ua1-no-language: 7.2-2, 7.2-22, 7.2-24, 7.2-33, 7.2-34
+ua1-no-language-but-tagged: 7.2-2, 7.2-24, 7.2-33
+ua1-bad-language: 7.2-29
+ua1-bad-element-language: 7.2-29
+ua1-empty-element-language: 7.2-29
+ua1-no-structure: 7.1-11, 7.1-3, 7.18.5-1
+ua1-layers: 7.10-1
+ua1-layers-automatic: 7.10-1, 7.10-2
+ua1-file-without-names: 7.11-1
+ua1-file-with-names:
+ua1-xfa-static:
+ua1-xfa-dynamic: 7.15-1
+ua1-open-at-page:
+ua1-open-at-element:
+ua1-open-with-action:
+ua1-bookmark-by-name:
+ua1-no-parent-entry: 7.1-12, 7.1-3
+ua1-unknown-type: 7.1-5
+ua1-unknown-type-twice: 7.1-5
+ua1-mapped-type:
+ua1-mapped-twice:
+ua1-mapped-to-nothing: 7.1-5
+ua1-mapped-in-a-circle: 7.1-6
+ua1-mapped-to-itself: 7.1-6
+ua1-standard-remapped: 7.1-7
+ua1-standard-remapped-unused:
+ua1-own-namespace: 7.1-5
+ua1-mapped-within-namespace: 7.1-5
+ua1-math-outside-formula: 7.1-5
+ua1-math-in-formula: 7.1-5
+ua1-two-documents:
+ua1-top-is-a-section:
+ua1-figure-without-alt: 7.3-1
+ua1-figure-empty-alt: 7.3-1
+ua1-figure-actual-text:
+ua1-formula-without-alt: 7.7-1
+ua1-texts-without-language: 7.2-2, 7.2-21, 7.2-22, 7.2-23, 7.2-24, 7.2-33, 7.2-34
+ua1-private-use-alt:
+ua1-private-use-actual-text:
+ua1-heading-skipped: 7.4.2-1
+ua1-heading-starts-low: 7.4.2-1
+ua1-heading-returns: 7.4.2-1
+ua1-heading-seven: 7.1-5
+ua1-heading-mixed: 7.4.4-2, 7.4.4-3
+ua1-heading-unnumbered-twice: 7.4.4-1
+ua1-note: 7.9-1
+ua1-note-with-id:
+ua1-note-empty-id: 7.9-1
+ua1-notes-same-id: 7.9-2
+ua1-note-not-referred-to:
+ua1-note-not-referring:
+ua1-note-type:
+ua1-note-type-endnote:
+ua1-list-holds-paragraph: 7.2-19
+ua1-list-late-caption: 7.2-40
+ua1-list-first-caption:
+ua1-list-inner-caption: 7.2-40
+ua1-list-in-list:
+ua1-item-outside-list: 7.2-17
+ua1-item-holds-paragraph: 7.2-20
+ua1-item-body-first:
+ua1-item-holds-div:
+ua1-body-outside-item: 7.2-18, 7.2-19
+ua1-body-in-div:
+ua1-list-holds-artifact: 7.1-5
+ua1-list-through-nonstruct:
+ua1-list-without-numbering:
+ua1-list-numbering-none:
+ua1-list-numbering-in-class:
+ua1-item-holds-content:
+ua1-contents:
+ua1-contents-late-caption: 7.2-28
+ua1-contents-holds-paragraph: 7.2-27
+ua1-contents-item-outside: 7.2-26
+ua1-contents-item-own-reference:
+ua1-contents-deep-reference:
+ua1-table-holds-paragraph: 7.2-3
+ua1-table-caption-last:
+ua1-table-caption-inside: 7.2-16
+ua1-table-two-captions: 7.2-39
+ua1-table-two-heads: 7.2-11
+ua1-table-two-feet: 7.2-12
+ua1-table-head-without-body: 7.2-14
+ua1-table-foot-without-body: 7.2-13
+ua1-row-outside-table: 7.2-4
+ua1-row-holds-paragraph: 7.2-10
+ua1-groups-outside-table: 7.2-5, 7.2-6, 7.2-7
+ua1-groups-hold-paragraphs: 7.2-36, 7.2-37, 7.2-38
+ua1-cells-outside-row: 7.2-8, 7.2-9
+ua1-row-short: 7.2-43
+ua1-row-long: 7.2-43
+ua1-row-empty: 7.2-43
+ua1-span-fits:
+ua1-span-too-wide: 7.2-42
+ua1-span-down-fits:
+ua1-span-below-table: 7.2-41
+ua1-span-whole-row-below-table: 7.5-1
+ua1-span-pushes-row: 7.2-42
+ua1-span-overlap: 7.2-15
+ua1-span-overlap-reversed: 7.2-15
+ua1-span-leaves-head:
+ua1-span-zero: 7.2-43
+ua1-no-scope: 7.5-1
+ua1-no-scope-in-columns: 7.5-1
+ua1-no-scope-in-rows: 7.5-1
+ua1-no-scope-in-one-column: 7.5-1
+ua1-no-header-cells:
+ua1-headers-named:
+ua1-headers-unknown:
+ua1-headers-empty: 7.5-1
+ua1-rows-without-groups:
+ua1-table-empty:
+ua1-untagged-text: 7.1-3
+ua1-untagged-path: 7.1-3
+ua1-untagged-clip:
+ua1-untagged-in-plain-mark: 7.1-3
+ua1-unknown-mcid: 7.1-3
+ua1-artifact-in-content: 7.1-1, 7.1-2
+ua1-content-in-artifact: 7.1-2
+ua1-span-language: 7.2-2, 7.2-22, 7.2-24, 7.2-30, 7.2-31, 7.2-32, 7.2-33, 7.2-34
+ua1-span-bad-language: 7.2-29
+ua1-form-in-artifact:
+ua1-form-untagged: 7.1-3
+ua1-form-tagged:
+ua1-form-tagged-twice: 7.20-2
+ua1-form-reference: 7.20-1
+ua1-font-not-embedded: 7.21.4.1-1
+ua1-font-not-embedded-invisible:
+ua1-font-standard: 7.21.4.1-1
+ua1-glyph-map-missing: 7.21.3.2-1
+ua1-glyph-map-stream:
+ua1-no-unicode: 7.21.7-1
+ua1-unicode-partial: 7.21.7-1, 7.21.7-2
+ua1-width-differs: 7.21.5-1
+ua1-width-differs-little:
+ua1-glyph-beyond-font: 7.21.4.1-2, 7.21.5-1, 7.21.7-1, 7.21.8-1
+ua1-notdef-shown: 7.21.5-1, 7.21.7-1, 7.21.8-1
+ua1-notdef-shown-invisible: 7.21.7-1, 7.21.8-1
+ua1-encoding-unknown: 7.21.3.1-1, 7.21.3.3-1
+ua1-encoding-collection: 7.21.3.1-1
+ua1-encoding-embedded:
+ua1-encoding-embedded-vertical: 7.21.3.1-1, 7.21.3.3-2
+ua1-cid-set-incomplete: 7.21.4.2-2
+ua1-cid-set-complete: 7.21.4.2-2
+ua1-truetype:
+ua1-truetype-width: 7.21.5-1
+ua1-truetype-no-encoding: 7.21.4.1-2, 7.21.6-2, 7.21.7-1
+ua1-truetype-differences:
+ua1-truetype-odd-differences: 7.21.4.1-2, 7.21.6-2, 7.21.7-1
+ua1-truetype-differences-only: 7.21.6-2
+ua1-truetype-symbolic:
+ua1-truetype-symbolic-encoding: 7.21.6-3
+ua1-truetype-symbolic-unicode-map: 7.21.4.1-2
+ua1-truetype-plain-symbol-map: 7.21.4.1-2, 7.21.6-1
+ua1-truetype-missing-glyph: 7.21.4.1-2, 7.21.5-1
+ua1-compact:
+ua1-compact-own-encoding:
+ua1-compact-width: 7.21.5-1
+ua1-compact-names:
+ua1-compact-names-missing: 7.21.4.2-1
+ua1-compact-names-extra: 7.21.4.2-1
+ua1-compact-names-notdef:
+ua1-compact-missing-glyph: 7.21.4.1-2, 7.21.5-1
+ua1-no-tab-order: 7.18.3-1
+ua1-tab-order-rows: 7.18.3-1
+ua1-tab-order-widgets: 7.18.3-1
+ua1-link-without-contents: 7.18.1-2, 7.18.5-2
+ua1-link-not-in-structure: 7.18.5-1
+ua1-link-hidden:
+ua1-link-off-page:
+ua1-link-in-paragraph: 7.18.5-1
+ua1-link-to-page:
+ua1-text-annotation:
+ua1-text-annotation-bare: 7.18.1-1, 7.18.1-2
+ua1-text-annotation-in-span: 7.18.1-1
+ua1-text-annotation-alt:
+ua1-annotation-described-twice:
+ua1-annotation-without-language: 7.2-2, 7.2-22, 7.2-24, 7.2-33, 7.2-34
+ua1-popup: 7.18.1-1, 7.18.1-2
+ua1-popup-tagged:
+ua1-printer-mark:
+ua1-printer-mark-tagged: 7.18.8-1
+ua1-trap-net: 7.18.2-1
+ua1-sound-and-movie:
+ua1-widget:
+ua1-widget-bare: 7.18.1-3, 7.18.4-1
+ua1-widget-without-description: 7.18.1-3
+ua1-widget-alt:
+ua1-widget-in-span: 7.18.4-1
+ua1-widget-parent-description:
+ua1-widget-without-language: 7.2-2, 7.2-22, 7.2-24, 7.2-25, 7.2-33, 7.2-34
+ua1-form-element-empty: 7.18.4-2
+ua1-form-element-with-role:
+ua1-form-element-with-label: 7.18.4-2
+ua1-form-element-two-widgets: 7.18.4-2
+ua1-media-clip: 7.18.6.2-1, 7.18.6.2-2
+ua1-list-through-part:
+ua1-list-through-private: 7.2-17, 7.2-19
+ua1-list-through-section: 7.2-17, 7.2-19
+ua1-list-through-two:
+ua1-list-through-to-paragraph: 7.2-19
+ua1-table-through-nonstruct:
+ua1-table-wrong-through-nonstruct: 7.2-43
+ua1-headings-through-div: 7.4.4-1, 7.4.4-2, 7.4.4-3
+ua1-widget-through-nonstruct: 7.18.4-1, 7.18.4-2
+ua1-scope-misses-cells:
+ua1-scope-misses-one-column:
+ua1-scope-below:
+ua1-scope-both:
+ua1-scope-unknown-value:
+ua1-header-in-the-middle: 7.5-1
+ua1-header-added-in-the-middle: 7.5-1
+ua1-header-at-the-end: 7.5-1
+ua1-header-row-below: 7.5-1
+ua1-header-in-corner: 7.5-1
+ua1-headers-unknown-without-scope: 7.5-2
+ua1-headers-unknown-alone: 7.5-2
+ua1-headers-name-data-cell: 7.5-2
+ua1-rows-uneven-at-end: 7.2-41
+ua1-link-own-language: 7.2-2, 7.2-22, 7.2-24, 7.2-33, 7.2-34
+ua1-link-annotation-language: 7.2-2, 7.2-22, 7.2-24, 7.2-33, 7.2-34
+ua1-link-paragraph-language: 7.2-2, 7.2-22, 7.2-24, 7.2-33, 7.2-34
+ua1-cid-set-exact:
+ua1-label-with-content: 7.18.4-2
+ua1-paragraph-in-paragraph:
+ua1-title-and-aside: 7.1-5
+ua1-strong-in-document: 7.1-5
+ua1-ruby:
+ua1-ruby-incomplete:
+ua1-warichu:
+ua1-warichu-incomplete:
+ua2-sound:
+ua2-version-14: 6.1-1
+ua2-version-20:
+ua2-version-in-catalog:
+ua2-not-marked: 6.2-1
+ua2-marked-false: 6.2-1
+ua2-suspects:
+ua2-no-metadata: 8.11.1-2
+ua2-no-identifier: 5-1
+ua2-other-part: 5-2
+ua2-identifier-prefix: 5-3, 5-4
+ua2-other-revision: 5-5
+ua2-no-title: 8.11.1-1
+ua2-title-not-shown: 8.11.2-1
+ua2-title-shown-false: 8.11.2-1
+ua2-no-language: 8.4.4-1
+ua2-no-language-but-tagged: 8.4.4-1
+ua2-bad-language: 8.4.4-2
+ua2-bad-element-language: 8.4.4-2
+ua2-empty-element-language: 8.4.4-2
+ua2-no-structure: 8.2.1-1, 8.2.2-1
+ua2-layers:
+ua2-layers-automatic: 8.7-1, 8.7-2
+ua2-file-without-names: 8.14.1-1
+ua2-file-with-names:
+ua2-xfa-static: 8.10.1-3
+ua2-xfa-dynamic: 8.10.1-3
+ua2-open-at-page: 8.8-1
+ua2-open-at-element:
+ua2-open-with-action: 8.8-2
+ua2-bookmark-by-name: 8.8-1
+ua2-no-parent-entry: 8.2.1-2, 8.2.2-1
+ua2-unknown-type: 8.2.4-1
+ua2-unknown-type-twice: 8.2.4-1
+ua2-mapped-type:
+ua2-mapped-twice:
+ua2-mapped-to-nothing: 8.2.4-1
+ua2-mapped-in-a-circle: 8.2.4-2
+ua2-mapped-to-itself: 8.2.4-2
+ua2-standard-remapped: Table 5
+ua2-standard-remapped-unused:
+ua2-own-namespace:
+ua2-mapped-within-namespace: 8.2.4-3
+ua2-math-outside-formula: 8.2.5.29-1
+ua2-math-in-formula:
+ua2-two-documents: 8.2.5.2-1, Table 5
+ua2-top-is-a-section: 8.2.5.2-1, Table 5
+ua2-figure-without-alt: 8.2.5.28.2-1
+ua2-figure-empty-alt:
+ua2-figure-actual-text:
+ua2-formula-without-alt:
+ua2-texts-without-language: 8.4.4-1
+ua2-private-use-alt: 8.4.3-3
+ua2-private-use-actual-text: 8.4.3-2
+ua2-heading-skipped:
+ua2-heading-starts-low:
+ua2-heading-returns:
+ua2-heading-seven:
+ua2-heading-mixed: 8.2.5.12-1
+ua2-heading-unnumbered-twice: 8.2.5.12-1, Table 5
+ua2-note: 8.2.5.14-1
+ua2-note-with-id: 8.2.5.14-1
+ua2-note-empty-id: 8.2.5.14-1
+ua2-notes-same-id: 8.2.5.14-1
+ua2-note-not-referred-to: 8.2.5.14-3
+ua2-note-not-referring: 8.2.5.14-2
+ua2-note-type: 8.2.5.14-4
+ua2-note-type-endnote:
+ua2-list-holds-paragraph: Table 5
+ua2-list-late-caption:
+ua2-list-first-caption:
+ua2-list-inner-caption: 8.2.5.27-1
+ua2-list-in-list:
+ua2-item-outside-list: Table 5
+ua2-item-holds-paragraph: Table 5
+ua2-item-body-first:
+ua2-item-holds-div:
+ua2-body-outside-item: Table 5
+ua2-body-in-div:
+ua2-list-holds-artifact:
+ua2-list-through-nonstruct:
+ua2-list-without-numbering: 8.2.5.25-1
+ua2-list-numbering-none: 8.2.5.25-1
+ua2-list-numbering-in-class:
+ua2-item-holds-content: 8.2.5.25-2
+ua2-contents:
+ua2-contents-late-caption: 8.2.5.8-1
+ua2-contents-holds-paragraph: Table 5
+ua2-contents-item-outside: 8.2.5.8-1, Table 5
+ua2-contents-item-own-reference:
+ua2-contents-deep-reference:
+ua2-table-holds-paragraph: Table 5
+ua2-table-caption-last:
+ua2-table-caption-inside: 8.2.5.27-1
+ua2-table-two-captions: Table 5
+ua2-table-two-heads: Table 5
+ua2-table-two-feet: Table 5
+ua2-table-head-without-body:
+ua2-table-foot-without-body:
+ua2-row-outside-table: Table 5
+ua2-row-holds-paragraph: Table 5
+ua2-groups-outside-table: Table 5
+ua2-groups-hold-paragraphs: Table 5
+ua2-cells-outside-row: Table 5
+ua2-row-short: 8.2.5.26-4
+ua2-row-long: 8.2.5.26-4
+ua2-row-empty: 8.2.5.26-4
+ua2-span-fits:
+ua2-span-too-wide: 8.2.5.26-3
+ua2-span-down-fits:
+ua2-span-below-table: 8.2.5.26-2
+ua2-span-whole-row-below-table: 8.2.5.26-2
+ua2-span-pushes-row: 8.2.5.26-3
+ua2-span-overlap: 8.2.5.26-1
+ua2-span-overlap-reversed: 8.2.5.26-1
+ua2-span-leaves-head: 8.2.5.26-2
+ua2-span-zero: 8.2.5.26-4
+ua2-no-scope:
+ua2-no-scope-in-columns:
+ua2-no-scope-in-rows:
+ua2-no-scope-in-one-column:
+ua2-no-header-cells:
+ua2-headers-named:
+ua2-headers-unknown:
+ua2-headers-empty:
+ua2-rows-without-groups:
+ua2-table-empty:
+ua2-untagged-text: 8.2.2-1
+ua2-untagged-path: 8.2.2-1
+ua2-untagged-clip:
+ua2-untagged-in-plain-mark: 8.2.2-1
+ua2-unknown-mcid: 8.2.2-1
+ua2-artifact-in-content:
+ua2-content-in-artifact:
+ua2-span-language: 8.4.4-1
+ua2-span-bad-language: 8.4.4-2
+ua2-form-in-artifact:
+ua2-form-untagged: 8.2.2-1
+ua2-form-tagged:
+ua2-form-tagged-twice:
+ua2-form-reference:
+ua2-font-not-embedded: 8.4.5.5.1-1
+ua2-font-not-embedded-invisible:
+ua2-font-standard: 8.4.5.5.1-1
+ua2-glyph-map-missing: 8.4.5.3.2-1
+ua2-glyph-map-stream:
+ua2-no-unicode: 8.4.5.8-1
+ua2-unicode-partial: 8.4.3-1, 8.4.5.8-1, 8.4.5.8-2
+ua2-width-differs: 8.4.5.6-1
+ua2-width-differs-little:
+ua2-glyph-beyond-font: 8.4.5.5.1-2, 8.4.5.6-1, 8.4.5.8-1, 8.4.5.9-1
+ua2-notdef-shown: 8.4.5.6-1, 8.4.5.8-1, 8.4.5.9-1
+ua2-notdef-shown-invisible: 8.4.5.8-1, 8.4.5.9-1
+ua2-encoding-unknown: 8.4.5.3.1-1, 8.4.5.4-1
+ua2-encoding-collection: 8.4.5.3.1-1
+ua2-encoding-embedded:
+ua2-encoding-embedded-vertical: 8.4.5.3.1-1, 8.4.5.4-2
+ua2-cid-set-incomplete:
+ua2-cid-set-complete:
+ua2-truetype:
+ua2-truetype-width: 8.4.5.6-1
+ua2-truetype-no-encoding: 8.4.5.5.1-2, 8.4.5.7-2, 8.4.5.8-1
+ua2-truetype-differences:
+ua2-truetype-odd-differences: 8.4.5.5.1-2, 8.4.5.7-2, 8.4.5.8-1
+ua2-truetype-differences-only: 8.4.5.7-2
+ua2-truetype-symbolic:
+ua2-truetype-symbolic-encoding: 8.4.5.7-3
+ua2-truetype-symbolic-unicode-map: 8.4.5.5.1-2, 8.4.5.7-4
+ua2-truetype-plain-symbol-map: 8.4.5.5.1-2, 8.4.5.7-1
+ua2-truetype-missing-glyph: 8.4.5.5.1-2, 8.4.5.6-1
+ua2-compact:
+ua2-compact-own-encoding:
+ua2-compact-width: 8.4.5.6-1
+ua2-compact-names:
+ua2-compact-names-missing:
+ua2-compact-names-extra:
+ua2-compact-names-notdef:
+ua2-compact-missing-glyph: 8.4.5.5.1-2, 8.4.5.6-1
+ua2-no-tab-order: 8.9.3.3-1
+ua2-tab-order-rows: 8.9.3.3-1
+ua2-tab-order-widgets:
+ua2-link-without-contents:
+ua2-link-not-in-structure:
+ua2-link-hidden:
+ua2-link-off-page:
+ua2-link-in-paragraph: 8.2.5.20-1
+ua2-link-to-page: 8.8-1
+ua2-text-annotation:
+ua2-text-annotation-bare:
+ua2-text-annotation-in-span: 8.9.2.3-1
+ua2-text-annotation-alt:
+ua2-annotation-described-twice: 8.9.4.2-1
+ua2-annotation-without-language: 8.4.4-1
+ua2-popup:
+ua2-popup-tagged: 8.9.2.4.9-1
+ua2-printer-mark:
+ua2-printer-mark-tagged: 8.9.2.4.14-1
+ua2-trap-net: 8.9.2.4.15-1
+ua2-sound-and-movie: 8.9.2.4.11-1, 8.9.2.4.11-2
+ua2-widget:
+ua2-widget-bare:
+ua2-widget-without-description: 8.10.2.3-1
+ua2-widget-alt: 8.10.2.3-1
+ua2-widget-in-span: 8.10.1-1
+ua2-widget-parent-description:
+ua2-widget-without-language: 8.4.4-1
+ua2-form-element-empty:
+ua2-form-element-with-role:
+ua2-form-element-with-label: 8.10.2.3-1
+ua2-form-element-two-widgets: 8.10.1-2
+ua2-media-clip:
+ua2-list-through-part: Table 5
+ua2-list-through-private:
+ua2-list-through-section: Table 5
+ua2-list-through-two: Table 5
+ua2-list-through-to-paragraph: Table 5
+ua2-table-through-nonstruct:
+ua2-table-wrong-through-nonstruct: 8.2.5.26-4
+ua2-headings-through-div: 8.2.5.12-1, Table 5
+ua2-widget-through-nonstruct: 8.10.1-1, Table 5
+ua2-scope-misses-cells:
+ua2-scope-misses-one-column:
+ua2-scope-below:
+ua2-scope-both:
+ua2-scope-unknown-value:
+ua2-header-in-the-middle: 8.2.5.26-5
+ua2-header-added-in-the-middle:
+ua2-header-at-the-end: 8.2.5.26-5
+ua2-header-row-below: 8.2.5.26-5
+ua2-header-in-corner: 8.2.5.26-5
+ua2-headers-unknown-without-scope:
+ua2-headers-unknown-alone:
+ua2-headers-name-data-cell:
+ua2-rows-uneven-at-end: 8.2.5.26-2
+ua2-link-own-language: 8.4.4-1
+ua2-link-annotation-language: 8.4.4-1
+ua2-link-paragraph-language: 8.4.4-1
+ua2-cid-set-exact:
+ua2-label-with-content:
+ua2-paragraph-in-paragraph: Table 5
+ua2-title-and-aside: Table 5
+ua2-strong-in-document: Table 5
+ua2-ruby:
+ua2-ruby-incomplete: 8.2.5.23-1
+ua2-warichu:
+ua2-warichu-incomplete: 8.2.5.24-1

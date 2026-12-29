@@ -32,6 +32,10 @@ pub(crate) struct Private {
     pub(crate) std_vw: Option<f64>,
     /// Default `vsindex` (CFF2).
     pub(crate) vsindex: u16,
+    /// Advance width of glyphs whose charstring gives none (CFF only).
+    pub(crate) default_width: f64,
+    /// Added to the widths that charstrings give (CFF only).
+    pub(crate) nominal_width: f64,
 }
 
 /// How glyphs map to Font DICTs in a CID-keyed font or CFF2.
@@ -313,6 +317,67 @@ impl Cff {
         }
     }
 
+    /// The glyph the Encoding of a name-keyed font gives `code`
+    /// (TN5176 section 12).
+    pub(crate) fn encoded_glyph(&self, data: &[u8], code: u8) -> Result<Option<u16>> {
+        if self.version != 1 || self.is_cid() {
+            return Ok(None);
+        }
+        let mut offset = 0;
+        dict::parse(&data[self.top_dict.clone()], |op, args| {
+            if op == op::ENCODING {
+                offset = args.first().copied().map_or(Ok(0), to_offset)?;
+            }
+            Ok(())
+        })?;
+        match offset {
+            0 => match strings::STANDARD_ENCODING[usize::from(code)] {
+                0 => return Ok(None),
+                sid => return self.sid_glyph(data, u16::from(sid)),
+            },
+            1 => return Ok(None),
+            _ => {}
+        }
+        let format = u8_at(data, offset)?;
+        let count = usize::from(u8_at(data, offset + 1)?);
+        let mut at = offset + 2;
+        let mut found = None;
+        match format & 0x7F {
+            0 => {
+                let codes = slice_at(data, at, count)?;
+                at += count;
+                found = codes.iter().position(|&c| c == code).map(|i| i + 1);
+            }
+            1 => {
+                let mut glyph = 1;
+                for _ in 0..count {
+                    let first = u8_at(data, at)?;
+                    let left = u8_at(data, at + 1)?;
+                    at += 2;
+                    if let Some(index) = code.checked_sub(first)
+                        && index <= left
+                        && found.is_none()
+                    {
+                        found = Some(glyph + usize::from(index));
+                    }
+                    glyph += usize::from(left) + 1;
+                }
+            }
+            _ => return Err(FontError::Invalid("CFF encoding format")),
+        }
+        if format & 0x80 != 0 {
+            let supplements = usize::from(u8_at(data, at)?);
+            for i in 0..supplements {
+                if u8_at(data, at + 1 + 3 * i)? == code {
+                    return self.sid_glyph(data, u16_at(data, at + 2 + 3 * i)?);
+                }
+            }
+        }
+        Ok(found
+            .and_then(|glyph| u16::try_from(glyph).ok())
+            .filter(|&glyph| u32::from(glyph) < self.num_glyphs()))
+    }
+
     /// The glyph whose SID is `sid`.
     pub(crate) fn sid_glyph(&self, data: &[u8], sid: u16) -> Result<Option<u16>> {
         if sid == 0 {
@@ -386,11 +451,14 @@ fn parse_private(data: &[u8], at: usize, size: usize, cff2: bool) -> Result<Priv
     let mut subrs_offset = None;
     let mut std_vw = None;
     let mut vsindex = 0u16;
+    let (mut default_width, mut nominal_width) = (0.0, 0.0);
     dict::parse(bytes, |op, args| {
         match op {
             op::SUBRS => subrs_offset = args.first().copied().map(to_offset).transpose()?,
             op::STD_VW => std_vw = args.first().copied(),
             op::VSINDEX => vsindex = args.first().map_or(0, |&v| v as u16),
+            op::DEFAULT_WIDTH => default_width = args.first().copied().unwrap_or(0.0),
+            op::NOMINAL_WIDTH => nominal_width = args.first().copied().unwrap_or(0.0),
             _ => {}
         }
         Ok(())
@@ -407,6 +475,8 @@ fn parse_private(data: &[u8], at: usize, size: usize, cff2: bool) -> Result<Priv
         subrs,
         std_vw,
         vsindex,
+        default_width,
+        nominal_width,
     })
 }
 

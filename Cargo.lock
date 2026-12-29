@@ -1398,6 +1398,7 @@ dependencies = [
  "pdfc-sanitize",
  "pdfc-shape",
  "pdfc-text",
+ "pdfc-ua",
  "pdfc-webp",
  "pdfc-zip",
 ]
@@ -1669,6 +1670,20 @@ dependencies = [
  "pdfc-core",
  "pdfc-encoding",
  "pdfc-flate",
+ "pdfc-ops",
+ "pdfc-raster",
+]
+
+[[package]]
+name = "pdfc-ua"
+version = "0.1.0"
+dependencies = [
+ "pdfc-build",
+ "pdfc-content",
+ "pdfc-core",
+ "pdfc-encoding",
+ "pdfc-flate",
+ "pdfc-font",
  "pdfc-ops",
  "pdfc-raster",
 ]

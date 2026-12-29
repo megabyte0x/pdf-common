@@ -16,6 +16,8 @@ pdf = ["dep:pdfc-core", "dep:pdfc-crypto", "dep:pdfc-ops"]
 read = ["dep:pdfc-core", "dep:pdfc-content", "dep:pdfc-text", "dep:pdfc-render", "dep:pdfc-raster"]
 # Build new PDFs with text, drawings, images and fonts.
 create = ["dep:pdfc-build"]
+# Check PDFs against PDF/UA, the standard for accessible PDF, and read their tags.
+accessibility = ["dep:pdfc-core", "dep:pdfc-ua"]
 # Shrink PDFs and convert them to PDF/A.
 compress = ["dep:pdfc-compress"]
 # JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles.
@@ -56,6 +58,7 @@ pdfc-render = { workspace = true, optional = true }
 pdfc-sanitize = { workspace = true, optional = true }
 pdfc-shape = { workspace = true, optional = true }
 pdfc-text = { workspace = true, optional = true }
+pdfc-ua = { workspace = true, optional = true }
 pdfc-webp = { workspace = true, optional = true }
 pdfc-zip = { workspace = true, optional = true }
 
