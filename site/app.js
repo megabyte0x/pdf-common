@@ -529,12 +529,54 @@
   dlg.addEventListener("close", () => history.replaceState(null, "", location.pathname + location.search));
   dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
 
+  // ---------- film clips ----------
+  // Workers static assets answer Range requests with the whole file, which Safari
+  // refuses to play as video, so each clip is fetched once and played from a blob.
+  function wireClips() {
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches ||
+      !!(navigator.connection && navigator.connection.saveData);
+    document.querySelectorAll(".clip").forEach((fig) => {
+      const video = fig.querySelector("video");
+      const btn = fig.querySelector("[data-clip-toggle]");
+      const url = video.getAttribute("src");
+      let wanted = !still;
+      let visible = false;
+      let loading = null;
+
+      video.removeAttribute("src");
+      video.controls = false;
+      btn.hidden = false;
+
+      const load = () => (loading = loading || fetch(url)
+        .then((r) => { if (!r.ok) throw new Error(r.status); return r.blob(); })
+        .then((b) => { video.src = URL.createObjectURL(b); })
+        .catch(() => { video.src = url; }));
+      const label = () => {
+        btn.textContent = wanted ? "[PAUSE]" : "[PLAY]";
+        btn.setAttribute("aria-label", btn.getAttribute("aria-label").replace(/^\w+/, wanted ? "Pause" : "Play"));
+      };
+      const sync = () => {
+        if (!wanted || !visible) { video.pause(); return; }
+        load().then(() => {
+          if (!wanted || !visible) return;
+          const p = video.play();
+          if (p) p.catch((e) => { if (e.name === "NotAllowedError") { wanted = false; label(); } });
+        });
+      };
+
+      btn.addEventListener("click", () => { wanted = !wanted; label(); sync(); });
+      new IntersectionObserver(([e]) => { visible = e.isIntersecting; sync(); }, { threshold: 0.25 }).observe(video);
+      label();
+    });
+  }
+
   // Init
   drawHeroSwarm();
   drawSprint();
   runSprint();
   drawCards();
   renderBenchmarks();
+  wireClips();
 
   const hash = decodeURIComponent(location.hash.slice(1));
   const fromHash = rows.find((r) => r.id === hash);

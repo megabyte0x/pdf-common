@@ -74,6 +74,29 @@
       <button type="button" class="bracket-btn" id="replay-btn">[&#8635; REPLAY]</button>
     </div>
     <div class="sprint-grid" id="sprint-grid"></div>
+    <div class="clip-grid">
+      <figure class="instrument clip">
+        <div class="inst-head">
+          <span>MERGE / PDFC-OPS VS QPDF</span>
+          <button type="button" class="bracket-btn" data-clip-toggle hidden aria-label="Pause clip: merge race">[PAUSE]</button>
+        </div>
+        <video src="media/merge.mp4" poster="media/merge.webp" width="960" height="540" muted loop playsinline controls preload="none" aria-label="Animated race: pdfc-ops merges two 400-page PDFs in 3.4 ms, qpdf takes 11.9 ms. 3.5 times the speed."></video>
+      </figure>
+      <figure class="instrument clip">
+        <div class="inst-head">
+          <span>ENCRYPT / PDFC-OPS VS QPDF</span>
+          <button type="button" class="bracket-btn" data-clip-toggle hidden aria-label="Pause clip: encrypt race">[PAUSE]</button>
+        </div>
+        <video src="media/encrypt.mp4" poster="media/encrypt.webp" width="960" height="540" muted loop playsinline controls preload="none" aria-label="Animated race: pdfc-ops encrypts 400 pages with AES-256 in 3.0 ms, qpdf takes 26.2 ms. 8.8 times the speed."></video>
+      </figure>
+      <figure class="instrument clip">
+        <div class="inst-head">
+          <span>READ TEXT / PDFC-TEXT VS PDFIUM</span>
+          <button type="button" class="bracket-btn" data-clip-toggle hidden aria-label="Pause clip: text race">[PAUSE]</button>
+        </div>
+        <video src="media/text.mp4" poster="media/text.webp" width="960" height="540" muted loop playsinline controls preload="none" aria-label="Animated race: pdfc-text pulls the text out of one page in 19.7 microseconds, PDFium takes 707.8. 36 times the speed."></video>
+      </figure>
+    </div>
   </section>
 
   <section id="crates" aria-labelledby="crates-title">
@@ -84,6 +107,13 @@
       </div>
       <span class="mono muted" style="font-size:11.5px">CLICK ANY CELL TO INSPECT</span>
     </div>
+    <figure class="instrument clip clip-wide">
+      <div class="inst-head">
+        <span>ONE PDF PAGE, TAKEN APART</span>
+        <button type="button" class="bracket-btn" data-clip-toggle hidden aria-label="Pause clip: page layers">[PAUSE]</button>
+      </div>
+      <video src="media/page-layers.mp4" poster="media/page-layers.webp" width="1280" height="720" muted loop playsinline controls preload="none" aria-label="Animation: one PDF page comes apart into four layers, unpack, images, shapes and text, then goes back together."></video>
+    </figure>
     <div class="cards" id="cards"></div>
   </section>
 
