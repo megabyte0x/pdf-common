@@ -49,7 +49,7 @@ pub(crate) struct Row<'a> {
 // Adds to `acc` a border that goes from `a` to `b` over a height `h`:
 // pixels to its right gain `h`, those it crosses their share.
 #[inline]
-fn border(acc: &mut [f32], a: f32, b: f32, h: f32) {
+pub(crate) fn border(acc: &mut [f32], a: f32, b: f32, h: f32) {
     let max = (acc.len() - 2) as f32;
     let l = a.min(b).clamp(0.0, max);
     let r = a.max(b).clamp(0.0, max);

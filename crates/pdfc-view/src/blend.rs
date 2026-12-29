@@ -133,6 +133,123 @@ pub(crate) fn over(dst: &mut [Px], cov: &[f32], src: &[Px], alpha: f32) {
     }
 }
 
+/// Pixels looked at together for being all covered or all bare.
+const RUN: usize = 16;
+
+/// One color over a row of bytes, by coverage.
+pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32) {
+    let c = c.map(|v| v.clamp(0.0, 1.0) * 255.0);
+    let bytes = c.map(|v| (v + 0.5) as u8);
+    let mut full = [0u8; RUN * 3];
+    for p in full.chunks_exact_mut(3) {
+        p.copy_from_slice(&bytes);
+    }
+    let mut each = [0f32; RUN * 3];
+    for p in each.chunks_exact_mut(3) {
+        p.copy_from_slice(&c);
+    }
+    for (d, a) in dst.chunks_mut(RUN * 3).zip(cov.chunks(RUN)) {
+        let (lo, hi) = a
+            .iter()
+            .fold((1.0f32, 0.0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        if hi <= 0.0 {
+            continue;
+        }
+        if lo * alpha >= 1.0 {
+            d.copy_from_slice(&full[..d.len()]);
+            continue;
+        }
+        let mut k = [0f32; RUN * 3];
+        for (k, a) in k.chunks_exact_mut(3).zip(a) {
+            k.fill(a * alpha);
+        }
+        if let Ok(d) = <&mut [u8; RUN * 3]>::try_from(&mut *d) {
+            for i in 0..RUN * 3 {
+                let v = f32::from(d[i]);
+                d[i] = (v + (each[i] - v) * k[i] + 0.5) as i32 as u8;
+            }
+        } else {
+            for i in 0..d.len() {
+                let v = f32::from(d[i]);
+                d[i] = (v + (each[i] - v) * k[i] + 0.5) as u8;
+            }
+        }
+    }
+}
+
+/// A color to paint bytes with.
+pub(crate) struct Ink {
+    bytes: [u8; RUN * 3],
+}
+
+impl Ink {
+    pub(crate) fn new(c: Rgb) -> Self {
+        let c = c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        let mut bytes = [0; RUN * 3];
+        for p in bytes.chunks_exact_mut(3) {
+            p.copy_from_slice(&c);
+        }
+        Self { bytes }
+    }
+
+    /// Paints a row by coverage from 0 to 255.
+    #[inline]
+    pub(crate) fn bytes(&self, dst: &mut [u8], cov: &[u8]) {
+        let mut d = dst.chunks_exact_mut(RUN * 3);
+        let mut c = cov.chunks_exact(RUN);
+        for (d, c) in (&mut d).zip(&mut c) {
+            let (Ok(d), Ok(c)) = (<&mut [u8; RUN * 3]>::try_from(d), <&[u8; RUN]>::try_from(c)) else {
+                continue;
+            };
+            match u128::from_ne_bytes(*c) {
+                0 => {}
+                u128::MAX => *d = self.bytes,
+                _ => self.mix(d, c),
+            }
+        }
+        let (d, c) = (d.into_remainder(), c.remainder());
+        for ((d, s), c) in d
+            .chunks_exact_mut(3)
+            .zip(self.bytes.chunks_exact(3))
+            .zip(c)
+        {
+            for (d, s) in d.iter_mut().zip(s) {
+                *d = part(*d, *s, *c);
+            }
+        }
+    }
+
+    #[inline]
+    fn mix(&self, d: &mut [u8; RUN * 3], c: &[u8; RUN]) {
+        let mut k = [0u8; RUN * 3];
+        for (i, k) in k.iter_mut().enumerate() {
+            *k = c[i / 3];
+        }
+        for i in 0..RUN * 3 {
+            d[i] = part(d[i], self.bytes[i], k[i]);
+        }
+    }
+}
+
+// From one byte towards another by a part of 255.
+#[inline(always)]
+const fn part(d: u8, s: u8, k: u8) -> u8 {
+    let t = d as u16 * (255 - k as u16) + s as u16 * k as u16 + 128;
+    ((t + (t >> 8)) >> 8) as u8
+}
+
+/// Premultiplied colors over a row of bytes, by coverage.
+pub(crate) fn over_rgb(dst: &mut [u8], cov: &[f32], src: &[Px], alpha: f32) {
+    for ((d, &a), s) in dst.chunks_exact_mut(3).zip(cov).zip(src) {
+        let a = a * alpha;
+        let keep = 1.0 - s[3] * a;
+        let k = a * 255.0;
+        for i in 0..3 {
+            d[i] = (f32::from(d[i]) * keep + s[i] * k + 0.5) as i32 as u8;
+        }
+    }
+}
+
 /// The source of the general case below, for one pixel.
 #[derive(Clone, Copy)]
 pub(crate) struct Source {

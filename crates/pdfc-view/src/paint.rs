@@ -1,6 +1,7 @@
 //! Paints the display list into one band of the page.
 use crate::blend::{self, Source, blended, knocked};
 use crate::edges::{Edge, Sink, stroke};
+use crate::glyphs;
 use crate::list::{
     Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look, Paint, Px,
     ShadeScratch, Shape, SoftMask, hollow, meet, outward,
@@ -13,16 +14,17 @@ use std::sync::Arc;
 
 /// Clip and mask planes kept for the band being painted.
 const PLANES_MAX: usize = 32;
-/// Glyphs up to this many pixels per em are drawn from cached coverage.
-const GLYPH_SIZE_MAX: f64 = 96.0;
-/// Cached glyphs are placed to this part of a pixel.
-const GLYPH_STEPS: f64 = 4.0;
-/// Pixels of cached glyphs per thread.
-const GLYPH_PIXELS_MAX: usize = 1 << 24;
+/// Glyph masks a thread remembers.
+const MASKS_MAX: usize = 1 << 14;
 
 /// One transparency layer of a band.
-pub(crate) struct Layer {
+///
+/// The page itself, as long as nothing on it needs its alpha, is painted
+/// straight into the bytes of the result: `direct` holds them, and `buf`
+/// nothing.
+pub(crate) struct Layer<'o> {
     bounds: Box4,
+    direct: Option<&'o mut [u8]>,
     buf: Vec<Px>,
     // What was under a group that is not isolated, and the group's own
     // alpha, which `buf` then does not hold.
@@ -36,7 +38,48 @@ pub(crate) struct Layer {
     look: Option<Look>,
 }
 
-impl Layer {
+impl<'o> Layer<'o> {
+    /// White paper to paint on.
+    pub(crate) fn paper(bounds: Box4, out: &'o mut [u8]) -> Self {
+        out.fill(255);
+        Self {
+            direct: Some(out),
+            ..Self::over(bounds, Vec::new())
+        }
+    }
+
+    const fn over(bounds: Box4, buf: Vec<Px>) -> Self {
+        Self {
+            bounds,
+            direct: None,
+            buf,
+            back: None,
+            alpha: Vec::new(),
+            shape: Vec::new(),
+            knockout: false,
+            look: None,
+        }
+    }
+
+    /// Turns paper into a layer with an alpha. What is still white counts
+    /// as not painted.
+    pub(crate) fn lift(&mut self) -> Option<&'o mut [u8]> {
+        let out = self.direct.take()?;
+        self.buf.extend(out.chunks_exact(3).map(|p| {
+            if p == [255; 3] {
+                [0.0; 4]
+            } else {
+                let v = |i: usize| f32::from(p[i]) * (1.0 / 255.0);
+                [v(0), v(1), v(2), 1.0]
+            }
+        }));
+        Some(out)
+    }
+
+    pub(crate) const fn is_paper(&self) -> bool {
+        self.direct.is_some()
+    }
+
     fn width(&self) -> usize {
         (self.bounds[2] - self.bounds[0]) as usize
     }
@@ -89,17 +132,6 @@ fn scale(v: &mut [f32], k: f32) {
     }
 }
 
-struct GlyphMask {
-    x0: i32,
-    y0: i32,
-    w: usize,
-    cov: Vec<f32>,
-    // Keeps the address in the key its own.
-    _outline: Arc<Path>,
-}
-
-type GlyphKey = (usize, [u32; 4], u8, u8);
-
 /// What limits the coverage of an item, for one band.
 struct Limits {
     rect: [f64; 4],
@@ -107,6 +139,16 @@ struct Limits {
 }
 
 impl Limits {
+    /// Whether nothing in a box is cut.
+    fn none(&self, b: Box4) -> bool {
+        let r = &self.rect;
+        self.planes.iter().all(Option::is_none)
+            && r[0] <= f64::from(b[0])
+            && r[1] <= f64::from(b[1])
+            && r[2] >= f64::from(b[2])
+            && r[3] >= f64::from(b[3])
+    }
+
     #[inline]
     fn apply(&self, y: i32, x0: i32, cov: &mut [f32]) {
         let r = &self.rect;
@@ -141,12 +183,15 @@ pub(crate) struct Painter {
     raster: Raster,
     edges: Vec<Edge>,
     cov: Vec<f32>,
+    bytes: Vec<f32>,
     row: Vec<Px>,
     pool: Vec<Vec<Px>>,
     planes: HashMap<(u64, [u64; 2]), Arc<Plane>>,
     plane_order: VecDeque<(u64, [u64; 2])>,
-    glyphs: HashMap<GlyphKey, Arc<GlyphMask>>,
-    glyph_pixels: usize,
+    // The document's masks, and those this thread has used.
+    book: Arc<glyphs::Book>,
+    masks: HashMap<glyphs::Key, Arc<glyphs::Mask>>,
+    pen: glyphs::Pen,
     scratch: ShadeScratch,
     shift: [f64; 2],
     region: Box4,
@@ -165,9 +210,23 @@ fn moved(b: Box4, shift: [f64; 2]) -> Box4 {
     ]
 }
 
+/// Coverage of a row of a glyph.
+enum Inked<'a> {
+    Bytes { y: i32, x0: i32, cov: &'a [u8] },
+    Row(Row<'a>),
+}
+
 impl Painter {
+    /// A painter that shares a document's glyphs.
+    pub(crate) fn with(book: Arc<glyphs::Book>) -> Self {
+        Self {
+            book,
+            ..Self::default()
+        }
+    }
+
     /// A transparent layer.
-    pub(crate) fn layer(&mut self, bounds: Box4) -> Layer {
+    pub(crate) fn layer<'o>(&mut self, bounds: Box4) -> Layer<'o> {
         let n = if hollow(bounds) {
             0
         } else {
@@ -176,18 +235,10 @@ impl Painter {
         let mut buf = self.pool.pop().unwrap_or_default();
         buf.clear();
         buf.resize(n, [0.0; 4]);
-        Layer {
-            bounds,
-            buf,
-            back: None,
-            alpha: Vec::new(),
-            shape: Vec::new(),
-            knockout: false,
-            look: None,
-        }
+        Layer::over(bounds, buf)
     }
 
-    pub(crate) fn recycle(&mut self, l: Layer) {
+    pub(crate) fn recycle(&mut self, l: Layer<'_>) {
         if self.pool.len() < 16 {
             self.pool.push(l.buf);
         }
@@ -201,7 +252,7 @@ impl Painter {
     }
 
     /// Paints the items of a batch, given by index, onto the layers.
-    pub(crate) fn batch(&mut self, batch: &Batch, which: &[u32], layers: &mut Vec<Layer>) {
+    pub(crate) fn batch(&mut self, batch: &Batch, which: &[u32], layers: &mut Vec<Layer<'_>>) {
         for &i in which {
             self.item(batch, &batch.items[i as usize], layers);
         }
@@ -223,7 +274,7 @@ impl Painter {
         layers.pop().map_or_else(Vec::new, |l| l.buf)
     }
 
-    fn list(&mut self, list: &List, layers: &mut Vec<Layer>) {
+    fn list(&mut self, list: &List, layers: &mut Vec<Layer<'_>>) {
         for b in &list.batches {
             for item in &b.items {
                 self.item(b, item, layers);
@@ -231,7 +282,7 @@ impl Painter {
         }
     }
 
-    fn item(&mut self, batch: &Batch, item: &Item, layers: &mut Vec<Layer>) {
+    fn item(&mut self, batch: &Batch, item: &Item, layers: &mut Vec<Layer<'_>>) {
         match &item.shape {
             Shape::Push(g) => {
                 self.push(g, &batch.looks[item.look as usize], item.bounds, layers);
@@ -280,6 +331,38 @@ impl Painter {
             Shape::Stroke { style, .. } => batch.pens[*style as usize].ink,
             _ => 1.0,
         };
+        // Most of what most pages hold: plain text on paper.
+        if let (Shape::Glyphs { range, matrix }, Paint::Solid(c)) = (&item.shape, &look.paint)
+            && look.alpha >= 1.0
+            && layer.is_paper()
+            && limits.none(b)
+        {
+            let m = batch.matrices[*matrix as usize];
+            let glyphs = &batch.glyphs[range[0] as usize..range[1] as usize];
+            let ink = blend::Ink::new(*c);
+            let bounds = layer.bounds;
+            let w = layer.width();
+            if let Some(out) = layer.direct.as_deref_mut() {
+                self.text(glyphs, &m, b, &mut |r| {
+                    let (y, x0) = match &r {
+                        Inked::Bytes { y, x0, .. } => (*y, *x0),
+                        Inked::Row(r) => (r.y, r.x0),
+                    };
+                    let at = (y - bounds[1]) as usize * w + (x0 - bounds[0]) as usize;
+                    match r {
+                        Inked::Bytes { cov, .. } => {
+                            ink.bytes(&mut out[at * 3..(at + cov.len()) * 3], cov);
+                        }
+                        Inked::Row(r) => {
+                            blend::solid_rgb(&mut out[at * 3..(at + r.cov.len()) * 3], r.cov, *c, 1.0);
+                        }
+                    }
+                });
+            }
+            self.row = row;
+            self.scratch = scratch;
+            return;
+        }
         let mut emit = |r: Row<'_>| {
             limits.apply(r.y, r.x0, r.cov);
             scale(r.cov, ink);
@@ -312,7 +395,20 @@ impl Painter {
             Shape::Glyphs { range, matrix } => {
                 let m = batch.matrices[*matrix as usize];
                 let glyphs = &batch.glyphs[range[0] as usize..range[1] as usize];
-                self.text(glyphs, &m, b, &mut emit);
+                let mut cov = std::mem::take(&mut self.bytes);
+                self.text(glyphs, &m, b, &mut |r| match r {
+                    Inked::Bytes { y, x0, cov: bytes } => {
+                        cov.clear();
+                        cov.extend(bytes.iter().map(|b| f32::from(*b) * (1.0 / 255.0)));
+                        emit(Row {
+                            y,
+                            x0,
+                            cov: &mut cov,
+                        });
+                    }
+                    Inked::Row(r) => emit(r),
+                });
+                self.bytes = cov;
             }
             Shape::Push(_) | Shape::Pop | Shape::Copies(_) => {}
         }
@@ -378,15 +474,16 @@ impl Painter {
         self.edges = s.edges;
     }
 
-    fn text(&mut self, glyphs: &[Glyph], m: &Matrix, b: Box4, emit: &mut impl FnMut(Row<'_>)) {
+    fn text(&mut self, glyphs: &[Glyph], m: &Matrix, b: Box4, emit: &mut impl FnMut(Inked<'_>)) {
         let (size, _) = m.scales();
         let key = [0, 1, 2, 3].map(|i| (m.0[i] as f32).to_bits());
+        let steps = glyphs::steps(size);
         for g in glyphs {
             let (x, y) = (g.x + self.shift[0], g.y + self.shift[1]);
             if !(x + y).is_finite() || x.abs() > 1e8 || y.abs() > 1e8 {
                 continue;
             }
-            if size > GLYPH_SIZE_MAX {
+            if size > glyphs::SIZE_MAX {
                 let m = Matrix([m.0[0], m.0[1], m.0[2], m.0[3], x, y]);
                 let g_box = meet(outward(m.bounds(g.outline.bounds()), b), b);
                 if hollow(g_box) {
@@ -396,29 +493,35 @@ impl Painter {
                 s.edges = std::mem::take(&mut self.edges);
                 s.edges.clear();
                 s.fill(&g.outline.verbs, &g.outline.pts, &m);
-                self.raster.fill(&s.edges, false, g_box, &mut *emit);
+                self.raster
+                    .fill(&s.edges, false, g_box, |r| emit(Inked::Row(r)));
                 self.edges = s.edges;
                 continue;
             }
             // Snap to the nearest step.
             let snap = |v: f64| {
-                let v = (v * GLYPH_STEPS).round();
-                let whole = (v / GLYPH_STEPS).floor();
-                (whole as i32, (v - whole * GLYPH_STEPS) as u8)
+                let v = (v * steps).round();
+                let whole = (v / steps).floor();
+                (whole as i32, (v - whole * steps) as u8)
             };
             let ((ix, sx), (iy, sy)) = (snap(x), snap(y));
             let k = (Arc::as_ptr(&g.outline) as usize, key, sx, sy);
-            let mask = match self.glyphs.get(&k) {
-                Some(g) => g.clone(),
+            let mask = match self.masks.get(&k) {
+                Some(g) => g,
                 None => {
-                    let g = self.glyph(&g.outline, m, sx, sy);
-                    if self.glyph_pixels > GLYPH_PIXELS_MAX {
-                        self.glyphs.clear();
-                        self.glyph_pixels = 0;
+                    let m = Matrix([
+                        m.0[0],
+                        m.0[1],
+                        m.0[2],
+                        m.0[3],
+                        f64::from(sx) / steps,
+                        f64::from(sy) / steps,
+                    ]);
+                    let g = self.book.mask(k, &g.outline, &m, &mut self.pen);
+                    if self.masks.len() >= MASKS_MAX {
+                        self.masks.clear();
                     }
-                    self.glyph_pixels += g.cov.len() + 64;
-                    self.glyphs.insert(k, g.clone());
-                    g
+                    self.masks.entry(k).or_insert(g)
                 }
             };
             if mask.w == 0 {
@@ -430,51 +533,15 @@ impl Painter {
             if hollow(g_box) {
                 continue;
             }
+            let (from, to) = ((g_box[0] - x0) as usize, (g_box[2] - x0) as usize);
             for y in g_box[1]..g_box[3] {
-                let row = &mask.cov[(y - y0) as usize * mask.w..][..mask.w];
-                self.cov.clear();
-                self.cov
-                    .extend_from_slice(&row[(g_box[0] - x0) as usize..(g_box[2] - x0) as usize]);
-                emit(Row {
+                emit(Inked::Bytes {
                     y,
                     x0: g_box[0],
-                    cov: &mut self.cov,
+                    cov: &mask.cov[(y - y0) as usize * mask.w..][from..to],
                 });
             }
         }
-    }
-
-    fn glyph(&mut self, outline: &Arc<Path>, m: &Matrix, sx: u8, sy: u8) -> Arc<GlyphMask> {
-        let m = Matrix([
-            m.0[0],
-            m.0[1],
-            m.0[2],
-            m.0[3],
-            f64::from(sx) / GLYPH_STEPS,
-            f64::from(sy) / GLYPH_STEPS,
-        ]);
-        let b = outward(m.bounds(outline.bounds()), [-4096, -4096, 4096, 4096]);
-        let mut g = GlyphMask {
-            x0: b[0],
-            y0: b[1],
-            w: 0,
-            cov: Vec::new(),
-            _outline: outline.clone(),
-        };
-        if !hollow(b) {
-            let w = (b[2] - b[0]) as usize;
-            g.w = w;
-            g.cov.resize(w * (b[3] - b[1]) as usize, 0.0);
-            let mut s = Sink::new(margin(b));
-            s.edges = std::mem::take(&mut self.edges);
-            s.edges.clear();
-            s.fill(&outline.verbs, &outline.pts, &m);
-            self.raster.fill(&s.edges, false, b, |r| {
-                g.cov[(r.y - b[1]) as usize * w..][..w].copy_from_slice(r.cov);
-            });
-            self.edges = s.edges;
-        }
-        Arc::new(g)
     }
 
     // ------------------------------------------------- clips and masks
@@ -644,7 +711,7 @@ impl Painter {
 
     // ---------------------------------------------------------- groups
 
-    fn push(&mut self, g: &Group, look: &Look, bounds: Box4, layers: &mut Vec<Layer>) {
+    fn push(&mut self, g: &Group, look: &Look, bounds: Box4, layers: &mut Vec<Layer<'_>>) {
         let Some(top) = layers.last() else {
             return;
         };
@@ -679,7 +746,7 @@ impl Painter {
     }
 
     /// Ends the topmost group.
-    pub(crate) fn pop(&mut self, layers: &mut Vec<Layer>) {
+    pub(crate) fn pop(&mut self, layers: &mut Vec<Layer<'_>>) {
         if layers.len() < 2 {
             return;
         }
@@ -717,6 +784,10 @@ impl Painter {
                 }
             }
             let to = parent.at(b[0], y);
+            if let Some(out) = parent.direct.as_deref_mut() {
+                blend::over_rgb(&mut out[to * 3..(to + w) * 3], &self.cov, &src, look.alpha);
+                continue;
+            }
             if parent.simple() && look.blend == Blend::Normal {
                 blend::over(&mut parent.buf[to..to + w], &self.cov, &src, look.alpha);
                 continue;
@@ -763,7 +834,7 @@ fn pen_edges(
 }
 
 /// The general way to put one pixel on a layer.
-fn put(l: &mut Layer, i: usize, s: Source, mode: Blend) {
+fn put(l: &mut Layer<'_>, i: usize, s: Source, mode: Blend) {
     if s.shape <= 0.0 && s.px[3] <= 0.0 {
         return;
     }
@@ -785,7 +856,7 @@ fn put(l: &mut Layer, i: usize, s: Source, mode: Blend) {
 }
 
 /// Paints a row of coverage onto a layer.
-fn lay(l: &mut Layer, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &mut ShadeScratch) {
+fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &mut ShadeScratch) {
     // Trim what is not covered.
     let Some(first) = r.cov.iter().position(|c| *c > 0.0) else {
         return;
@@ -795,10 +866,43 @@ fn lay(l: &mut Layer, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &mut 
     let x0 = r.x0 + first as i32;
     let at = l.at(x0, r.y);
     let n = cov.len();
+    if let (Paint::Shader(s), Some(out)) = (&look.paint, l.direct.as_deref_mut())
+        && look.alpha >= 1.0
+    {
+        let dst = &mut out[at * 3..(at + n) * 3];
+        let whole = cov.iter().fold(1.0f32, |a, b| a.min(*b)) >= 1.0;
+        if whole && s.bytes(x0, r.y, dst, scratch) {
+            return;
+        }
+        let mut mask = std::mem::take(&mut scratch.mask);
+        mask.clear();
+        mask.resize(n, 0);
+        let color = s.mask(x0, r.y, &mut mask, scratch);
+        if let Some(c) = color {
+            if !whole {
+                for (m, c) in mask.iter_mut().zip(cov) {
+                    *m = (f32::from(*m) * c + 0.5) as u8;
+                }
+            }
+            blend::Ink::new(c).bytes(dst, &mask);
+        }
+        scratch.mask = mask;
+        if color.is_some() {
+            return;
+        }
+    }
     if let Paint::Shader(s) = &look.paint {
         row.clear();
         row.resize(n, [0.0; 4]);
         s.row(x0, r.y, cov, row, scratch);
+    }
+    if let Some(out) = l.direct.as_deref_mut() {
+        let dst = &mut out[at * 3..(at + n) * 3];
+        match &look.paint {
+            Paint::Solid(c) => blend::solid_rgb(dst, cov, *c, look.alpha),
+            Paint::Shader(_) => blend::over_rgb(dst, cov, row, look.alpha),
+        }
+        return;
     }
     if l.simple() && look.blend == Blend::Normal {
         let dst = &mut l.buf[at..at + n];
@@ -819,7 +923,7 @@ fn lay(l: &mut Layer, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &mut 
 }
 
 /// Writes a finished layer as opaque pixels on white paper.
-pub(crate) fn finish(l: &Layer, out: &mut [u8]) {
+pub(crate) fn finish(l: &Layer<'_>, out: &mut [u8]) {
     for (p, o) in l.buf.iter().zip(out.chunks_exact_mut(3)) {
         let k = 1.0 - p[3];
         for i in 0..3 {

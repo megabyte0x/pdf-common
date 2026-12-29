@@ -12,6 +12,7 @@ mod edges;
 mod filter;
 mod font;
 mod func;
+mod glyphs;
 mod image;
 mod inflate;
 mod interp;

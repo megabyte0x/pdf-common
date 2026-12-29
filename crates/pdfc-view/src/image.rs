@@ -15,6 +15,9 @@ const ENCODED_BYTES_MAX: usize = 1 << 30;
 const DECODED_BYTES_MAX: usize = 3 << 30;
 /// Pixels of an image kept whole for use at several places.
 const KEPT_PIXELS_MAX: u64 = 1 << 24;
+/// Bytes of samples kept while an image is painted; larger ones are scaled
+/// as they are read.
+const RAW_BYTES_MAX: usize = 1 << 28;
 
 /// The parts of an image dictionary that say how to read its samples.
 #[derive(Clone, Debug)]
@@ -45,6 +48,7 @@ pub(crate) struct Image {
     header: Header,
     mask: MaskKind,
     whole: OnceLock<Option<Arc<Plate>>>,
+    raw: OnceLock<Option<Arc<Raw>>>,
     /// Drawn more than once: worth decoding only once.
     pub(crate) shared: std::sync::atomic::AtomicBool,
 }
@@ -154,6 +158,7 @@ impl Image {
             header,
             mask,
             whole: OnceLock::new(),
+            raw: OnceLock::new(),
             shared: std::sync::atomic::AtomicBool::new(false),
         }))
     }
@@ -586,6 +591,7 @@ fn jpeg(
 
 /// Turns rows of samples into eight-bit gray or RGB, and opacity where a
 /// color key or a stencil gives it.
+#[derive(Clone)]
 struct Converter {
     bits: u32,
     comps: usize,
@@ -597,6 +603,7 @@ struct Converter {
     decode: Vec<[f64; 2]>,
     memo: Vec<(u64, [u8; 3])>,
 }
+#[derive(Clone)]
 enum Convert {
     /// One component through a table of gray or of colors.
     Gray(Box<[u8; 256]>),
@@ -817,6 +824,56 @@ impl Converter {
 
 // --------------------------------------------------------------- scaling
 
+/// Which source pixels each target pixel averages, along one axis: the
+/// first, how many, and where their weights start.
+struct Spans {
+    spans: Vec<(u32, u32, u32)>,
+    weights: Vec<f32>,
+}
+
+impl Spans {
+    /// `src` pixels cover `[t0, t1]` of the target, from high to low when
+    /// `t0 > t1`.
+    fn new(src: usize, out: usize, [t0, t1]: [f64; 2]) -> Self {
+        let mut spans = Vec::with_capacity(out);
+        let mut weights: Vec<f32> = Vec::new();
+        let k = src as f64 / (t1 - t0);
+        let last = src - 1;
+        for i in 0..out {
+            let a = (i as f64 - t0) * k;
+            let b = (i as f64 + 1.0 - t0) * k;
+            let (a, b) = (a.min(b).max(0.0), a.max(b).min(src as f64));
+            if !(b > a) {
+                // Beyond the image: its nearest pixel.
+                let at = if a >= src as f64 { last } else { 0 };
+                spans.push((at as u32, 1, weights.len() as u32));
+                weights.push(1.0);
+                continue;
+            }
+            let first = (a as usize).min(last);
+            let end = (b.ceil() as usize).clamp(first + 1, src);
+            let start = weights.len();
+            let mut total = 0.0;
+            for j in first..end {
+                let w = (b.min(j as f64 + 1.0) - a.max(j as f64)).max(0.0);
+                total += w;
+                weights.push(w as f32);
+            }
+            let k = if total > 0.0 { 1.0 / total as f32 } else { 0.0 };
+            for w in &mut weights[start..] {
+                *w *= k;
+            }
+            spans.push((first as u32, (end - first) as u32, start as u32));
+        }
+        Self { spans, weights }
+    }
+
+    fn of(&self, i: usize) -> (usize, &[f32]) {
+        let (first, len, at) = self.spans[i];
+        (first as usize, &self.weights[at as usize..(at + len) as usize])
+    }
+}
+
 /// Averages the source pixels under each target pixel, row by row as they
 /// come. The source covers `[t0, t1]` of the target on each axis, from high
 /// to low when `t0 > t1`.
@@ -838,36 +895,7 @@ struct Scaler {
 
 impl Scaler {
     fn new(channels: usize, src: [usize; 2], out: [usize; 2], x: [f64; 2], y: [f64; 2]) -> Self {
-        let mut spans = Vec::with_capacity(out[0]);
-        let mut weights: Vec<f32> = Vec::new();
-        let k = src[0] as f64 / (x[1] - x[0]);
-        let last = src[0] - 1;
-        for i in 0..out[0] {
-            let a = (i as f64 - x[0]) * k;
-            let b = (i as f64 + 1.0 - x[0]) * k;
-            let (a, b) = (a.min(b).max(0.0), a.max(b).min(src[0] as f64));
-            if !(b > a) {
-                // Beyond the image: its nearest column.
-                let at = if a >= src[0] as f64 { last } else { 0 };
-                spans.push((at as u32, 1, weights.len() as u32));
-                weights.push(1.0);
-                continue;
-            }
-            let first = (a as usize).min(last);
-            let end = (b.ceil() as usize).clamp(first + 1, src[0]);
-            let start = weights.len();
-            let mut total = 0.0;
-            for j in first..end {
-                let w = (b.min(j as f64 + 1.0) - a.max(j as f64)).max(0.0);
-                total += w;
-                weights.push(w as f32);
-            }
-            let k = if total > 0.0 { 1.0 / total as f32 } else { 0.0 };
-            for w in &mut weights[start..] {
-                *w *= k;
-            }
-            spans.push((first as u32, (end - first) as u32, start as u32));
-        }
+        let Spans { spans, weights } = Spans::new(src[0], out[0], x);
         Self {
             channels,
             out,
@@ -992,7 +1020,223 @@ impl Scaler {
     }
 }
 
+// ------------------------------------------------- scaling when asked for
+
+/// Decoded samples kept as they are: they are converted and scaled by the
+/// threads that paint, each for its own rows.
+struct Raw {
+    w: usize,
+    // Rows there are samples for, and rows the image should have.
+    have: usize,
+    h: usize,
+    stride: usize,
+    data: Vec<u8>,
+    convert: Converter,
+}
+
+/// A decoded image and how it falls on the page.
+struct Sampled {
+    id: u64,
+    bounds: Box4,
+    raw: Arc<Raw>,
+    x: Spans,
+    y: Spans,
+    opacity: Option<Box<Self>>,
+    // The gray is how much does not show.
+    opposite: bool,
+}
+
+/// What a thread remembers of the image it is painting.
+pub(crate) struct Cursor {
+    id: u64,
+    convert: Converter,
+    line: Vec<u8>,
+    none: Vec<u8>,
+    sum: Vec<f32>,
+    // The last target row, when it came from this one source row.
+    out: Vec<u8>,
+    from: Option<usize>,
+    row: Option<usize>,
+}
+
+/// Images a thread remembers.
+const CURSORS_MAX: usize = 4;
+
+impl Sampled {
+    /// The pixels of target row `j`, gray or RGB.
+    fn row<'c>(&self, j: usize, cursors: &'c mut Vec<Cursor>) -> (&'c [u8], usize) {
+        let raw = &*self.raw;
+        let at = match cursors.iter().position(|c| c.id == self.id) {
+            Some(at) => at,
+            None => {
+                if cursors.len() >= CURSORS_MAX {
+                    cursors.remove(0);
+                }
+                cursors.push(Cursor {
+                    id: self.id,
+                    convert: raw.convert.clone(),
+                    line: Vec::new(),
+                    none: Vec::new(),
+                    sum: Vec::new(),
+                    out: Vec::new(),
+                    from: None,
+                    row: None,
+                });
+                cursors.len() - 1
+            }
+        };
+        let c = &mut cursors[at];
+        let channels = raw.convert.channels;
+        let (first, weights) = self.y.of(j);
+        let one = (weights.len() == 1).then_some(first.min(raw.have - 1));
+        if c.row == Some(j) || (one.is_some() && c.from == one) {
+            return (&c.out, channels);
+        }
+        c.row = Some(j);
+        c.from = one;
+        let source = |i: usize| &raw.data[i.min(raw.have - 1) * raw.stride..][..raw.stride];
+        c.out.resize(self.x.spans.len() * channels, 0);
+        if one.is_some() {
+            c.convert.row(source(first), raw.w, None, &mut c.line, &mut c.none);
+            match channels {
+                1 => across::<1, _>(&self.x, &c.line, &mut c.out),
+                _ => across::<3, _>(&self.x, &c.line, &mut c.out),
+            }
+        } else {
+            c.sum.clear();
+            c.sum.resize(raw.w * channels, 0.0);
+            for (i, k) in weights.iter().enumerate() {
+                c.convert
+                    .row(source(first + i), raw.w, None, &mut c.line, &mut c.none);
+                for (s, v) in c.sum.iter_mut().zip(&c.line) {
+                    *s += f32::from(*v) * k;
+                }
+            }
+            match channels {
+                1 => across::<1, _>(&self.x, &c.sum, &mut c.out),
+                _ => across::<3, _>(&self.x, &c.sum, &mut c.out),
+            }
+        }
+        (&c.out, channels)
+    }
+}
+
+/// Averages along a row.
+fn across<const C: usize, T: Copy + Into<f32>>(x: &Spans, src: &[T], out: &mut [u8]) {
+    for (o, &(first, len, at)) in out.chunks_exact_mut(C).zip(&x.spans) {
+        let p = &src[first as usize * C..(first + len) as usize * C];
+        let mut sum = [0.5f32; C];
+        if len == 1 {
+            for (s, v) in sum.iter_mut().zip(p) {
+                *s += (*v).into();
+            }
+        } else {
+            let w = &x.weights[at as usize..(at + len) as usize];
+            for (p, w) in p.chunks_exact(C).zip(w) {
+                for c in 0..C {
+                    sum[c] += p[c].into() * w;
+                }
+            }
+        }
+        for (o, s) in o.iter_mut().zip(sum) {
+            *o = s as i32 as u8;
+        }
+    }
+}
+
+impl Image {
+    fn raw(&self, want: [usize; 2]) -> Option<Arc<Raw>> {
+        self.raw
+            .get_or_init(|| {
+                let mut o = self.open(want)?;
+                if o.alpha.is_some() {
+                    return None;
+                }
+                let convert = Converter::new(&self.header, &o.rows, &o.space, &[]);
+                let (w, h, stride) = (o.rows.w, o.rows.h, o.rows.stride);
+                let size = stride.checked_mul(h)?;
+                if size == 0 {
+                    return None;
+                }
+                let mut data = match &mut o.rows.from {
+                    From::Whole(data, _) => std::mem::take(data),
+                    From::Pipe(pipe, buf, _) => {
+                        let mut data = std::mem::take(buf);
+                        data.reserve(size.min(RAW_BYTES_MAX));
+                        while data.len() < size && pipe.pull(&mut data) > 0 {}
+                        data
+                    }
+                };
+                data.truncate(size);
+                // A last row cut short is filled up.
+                let have = data.len().div_ceil(stride);
+                data.resize(have * stride, 0);
+                (have > 0).then(|| {
+                    Arc::new(Raw {
+                        w,
+                        have,
+                        h,
+                        stride,
+                        data,
+                        convert,
+                    })
+                })
+            })
+            .clone()
+    }
+
+    /// The image as threads can scale it for themselves, unless it is one
+    /// that has to be read from end to end.
+    fn sampled(
+        &self,
+        want: [usize; 2],
+        bounds: Box4,
+        u: [f64; 2],
+        v: [f64; 2],
+    ) -> Option<Sampled> {
+        let h = &self.header;
+        if (h.w * h.comps() * h.bits as usize).div_ceil(8).checked_mul(h.h)? > RAW_BYTES_MAX {
+            return None;
+        }
+        let opacity = match &self.mask {
+            MaskKind::None => None,
+            MaskKind::Soft(m, None) => Some((m, false)),
+            MaskKind::Stencil(m) => Some((m, true)),
+            MaskKind::Soft(_, Some(_)) | MaskKind::Key(_) => return None,
+        };
+        let opacity = match opacity {
+            None => None,
+            Some((m, opposite)) => Some(Box::new(Sampled {
+                opposite,
+                ..m.sampled(want, bounds, u, v)?
+            })),
+        };
+        let shared = self.shared.load(std::sync::atomic::Ordering::Relaxed);
+        let raw = self.raw(if shared { [usize::MAX; 2] } else { want })?;
+        Some(Sampled {
+            id: crate::list::fresh_id(),
+            bounds,
+            x: Spans::new(raw.w, (bounds[2] - bounds[0]) as usize, u),
+            y: Spans::new(raw.h, (bounds[3] - bounds[1]) as usize, v),
+            raw,
+            opacity,
+            opposite: false,
+        })
+    }
+}
+
+impl Header {
+    fn comps(&self) -> usize {
+        self.space.as_ref().map_or(1, |s| s.comps()).max(1)
+    }
+}
+
 // ------------------------------------------------------------- the shader
+
+enum Made {
+    Canvas(Canvas),
+    Sampled(Sampled),
+}
 
 /// Color and opacity ready to be copied: from 0 to 255.
 struct Canvas {
@@ -1012,7 +1256,7 @@ pub(crate) struct Placed {
     view: Box4,
     // For stencils: what is painted through them.
     paint: Option<Paint>,
-    canvas: OnceLock<Option<Canvas>>,
+    canvas: OnceLock<Option<Made>>,
 }
 
 impl Placed {
@@ -1046,14 +1290,14 @@ impl Placed {
         Some([x0, y0, x1, y1])
     }
 
-    fn make(&self) -> Option<Canvas> {
+    fn make(&self) -> Option<Made> {
         if let Some(r) = Self::snapped(&self.matrix, self.image.is_stencil()) {
             return self.upright(r);
         }
-        self.turned()
+        self.turned().map(Made::Canvas)
     }
 
-    fn upright(&self, r: [f64; 4]) -> Option<Canvas> {
+    fn upright(&self, r: [f64; 4]) -> Option<Made> {
         let m = &self.matrix.0;
         let bounds = outward(r, self.view);
         if hollow(bounds) {
@@ -1081,13 +1325,16 @@ impl Placed {
         let span = |k: usize| (r[k + 2] - r[k]).max(1.0) as usize;
         let want = if swap { [span(1), span(0)] } else { [span(0), span(1)] };
         let size = if swap { [out[1], out[0]] } else { out };
+        if !swap && let Some(s) = self.image.sampled(want, bounds, u, v) {
+            return Some(Made::Sampled(s));
+        }
         let mut c = self.image.fitted(want, size, u, v)?;
         if swap {
             c.color = transpose(&c.color, size, c.channels);
             c.alpha = c.alpha.map(|a| transpose(&a, size, 1));
         }
         c.bounds = bounds;
-        Some(c)
+        Some(Made::Canvas(c))
     }
 
     fn turned(&self) -> Option<Canvas> {
@@ -1360,9 +1607,63 @@ impl Shade for Placed {
         }
     }
 
+    fn bytes(&self, x: i32, y: i32, out: &mut [u8], scratch: &mut ShadeScratch) -> bool {
+        let Some(Made::Sampled(s)) = self.canvas.get_or_init(|| self.make()) else {
+            return false;
+        };
+        if self.paint.is_some() || s.opacity.is_some() {
+            return false;
+        }
+        let b = s.bounds;
+        let x = x - scratch.shift[0].round() as i32 - b[0];
+        let y = y - scratch.shift[1].round() as i32;
+        let n = out.len() / 3;
+        if x < 0 || x + n as i32 > b[2] - b[0] || y < b[1] || y >= b[3] {
+            return false;
+        }
+        let (row, channels) = s.row((y - b[1]) as usize, &mut scratch.images);
+        let row = &row[x as usize * channels..][..n * channels];
+        if channels == 3 {
+            out.copy_from_slice(row);
+        } else {
+            for (o, v) in out.chunks_exact_mut(3).zip(row) {
+                o.fill(*v);
+            }
+        }
+        true
+    }
+
+    fn mask(&self, x: i32, y: i32, out: &mut [u8], scratch: &mut ShadeScratch) -> Option<Rgb> {
+        let Some(Paint::Solid(color)) = self.paint else {
+            return None;
+        };
+        let Some(Made::Sampled(s)) = self.canvas.get_or_init(|| self.make()) else {
+            return None;
+        };
+        let b = s.bounds;
+        let x = x - scratch.shift[0].round() as i32 - b[0];
+        let y = y - scratch.shift[1].round() as i32;
+        if x < 0 || x + out.len() as i32 > b[2] - b[0] || y < b[1] || y >= b[3] {
+            return None;
+        }
+        let (row, channels) = s.row((y - b[1]) as usize, &mut scratch.images);
+        if channels != 1 {
+            return None;
+        }
+        for (o, v) in out.iter_mut().zip(&row[x as usize..]) {
+            *o = 255 - *v;
+        }
+        Some(color)
+    }
+
     fn row(&self, x: i32, y: i32, cov: &[f32], out: &mut [Px], scratch: &mut ShadeScratch) {
-        let Some(c) = self.canvas.get_or_init(|| self.make()) else {
-            return;
+        let c = match self.canvas.get_or_init(|| self.make()) {
+            Some(Made::Canvas(c)) => c,
+            Some(Made::Sampled(s)) => {
+                self.sampled_row(s, x, y, cov, out, scratch);
+                return;
+            }
+            None => return,
         };
         let shift = [scratch.shift[0].round() as i32, scratch.shift[1].round() as i32];
         let b = c.bounds;
@@ -1403,6 +1704,57 @@ impl Shade for Placed {
                     }
                 }
             };
+        }
+    }
+}
+
+impl Placed {
+    fn sampled_row(
+        &self,
+        s: &Sampled,
+        x: i32,
+        y: i32,
+        cov: &[f32],
+        out: &mut [Px],
+        scratch: &mut ShadeScratch,
+    ) {
+        const K: f32 = 1.0 / 255.0;
+        let b = s.bounds;
+        let shift = [scratch.shift[0].round() as i32, scratch.shift[1].round() as i32];
+        // Pixels at the rim take their color from the nearest inside.
+        let j = ((y - shift[1]).clamp(b[1], b[3] - 1) - b[1]) as usize;
+        let at = |i: usize| ((x + i as i32 - shift[0]).clamp(b[0], b[2] - 1) - b[0]) as usize;
+        if let Some(paint) = &self.paint {
+            match paint {
+                Paint::Solid(p) => out.fill([p[0], p[1], p[2], 1.0]),
+                Paint::Shader(s) => s.row(x, y, cov, out, scratch),
+            }
+            let (row, channels) = s.row(j, &mut scratch.images);
+            for (i, o) in out.iter_mut().enumerate() {
+                let a = 1.0 - f32::from(row[at(i) * channels]) * K;
+                *o = o.map(|v| v * a);
+            }
+            return;
+        }
+        let (row, channels) = s.row(j, &mut scratch.images);
+        for (i, o) in out.iter_mut().enumerate() {
+            let p = &row[at(i) * channels..][..channels];
+            let v = |k: usize| f32::from(p[k.min(channels - 1)]) * K;
+            *o = [v(0), v(1), v(2), 1.0];
+        }
+        if let Some(m) = &s.opacity {
+            let (row, channels) = m.row(j, &mut scratch.images);
+            for (i, o) in out.iter_mut().enumerate() {
+                let p = &row[at(i) * channels..][..channels];
+                let v = |k: usize| f32::from(p[k]) * K;
+                let a = if channels == 1 {
+                    v(0)
+                } else {
+                    0.3 * v(0) + 0.59 * v(1) + 0.11 * v(2)
+                };
+                let a = if m.opposite { 1.0 - a } else { a };
+                *o = o.map(|v| v * a);
+            }
         }
     }
 }

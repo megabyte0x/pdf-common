@@ -1,8 +1,9 @@
 //! From a page to pixels.
 use crate::doc::{Document, Error, Page};
+use crate::glyphs::Book;
 use crate::interp::{Interp, Output, Shared};
 use crate::layers::Layers;
-use crate::list::{Batch, Box4, Shape};
+use crate::list::{Batch, Blend, Box4, Shape};
 use crate::obj::Obj;
 use crate::paint::{Layer, Painter, finish};
 use crate::path::Matrix;
@@ -43,8 +44,9 @@ pub struct Bitmap {
 }
 
 struct Band<'b> {
-    layers: Vec<Layer>,
-    out: &'b mut [u8],
+    layers: Vec<Layer<'b>>,
+    // The bytes of the result, unless the first layer holds them.
+    out: Option<&'b mut [u8]>,
 }
 
 /// The page being painted, cut into bands.
@@ -57,7 +59,7 @@ pub(crate) struct Stage<'b> {
 }
 
 impl<'b> Stage<'b> {
-    fn new(width: u32, height: u32, out: &'b mut [u8], threads: usize) -> Self {
+    fn new(width: u32, height: u32, out: &'b mut [u8], threads: usize, book: &Arc<Book>) -> Self {
         let row = width as usize * 3;
         Self {
             view: [0, 0, width as i32, height as i32],
@@ -66,11 +68,13 @@ impl<'b> Stage<'b> {
                 .map(|out| {
                     Mutex::new(Band {
                         layers: Vec::new(),
-                        out,
+                        out: Some(out),
                     })
                 })
                 .collect(),
-            painters: (0..threads).map(|_| Mutex::default()).collect(),
+            painters: (0..threads)
+                .map(|_| Mutex::new(Painter::with(book.clone())))
+                .collect(),
             open: Vec::new(),
         }
     }
@@ -80,10 +84,11 @@ impl<'b> Stage<'b> {
         [0, y0, self.view[2], (y0 + BAND_ROWS).min(self.view[3])]
     }
 
-    // Which items each band has to paint.
-    fn sort(&mut self, batch: &Batch) -> Vec<Vec<u32>> {
+    // Which items each band has to paint, and whether any of them needs to
+    // know what of the page is painted already.
+    fn sort(&mut self, batch: &Batch) -> Vec<(Vec<u32>, bool)> {
         let n = self.bands.len();
-        let mut bins: Vec<Vec<u32>> = vec![Vec::new(); n];
+        let mut bins: Vec<(Vec<u32>, bool)> = vec![(Vec::new(), false); n];
         for (i, item) in batch.items.iter().enumerate() {
             let b = item.bounds;
             let mut r = if b[1] >= b[3] || b[0] >= b[2] {
@@ -94,13 +99,20 @@ impl<'b> Stage<'b> {
                     (((b[3] - 1).max(0) / BAND_ROWS) as usize + 1).min(n),
                 ]
             };
-            match item.shape {
-                Shape::Push(_) => self.open.push(r),
+            let mut alpha = self.open.is_empty()
+                && !matches!(item.shape, Shape::Pop)
+                && batch.looks[item.look as usize].blend != Blend::Normal;
+            match &item.shape {
+                Shape::Push(g) => {
+                    alpha |= self.open.is_empty() && !g.isolated && g.sees_backdrop;
+                    self.open.push(r);
+                }
                 Shape::Pop => r = self.open.pop().unwrap_or([0, 0]),
                 _ => {}
             }
             for bin in bins.iter_mut().take(r[1]).skip(r[0]) {
-                bin.push(i as u32);
+                bin.0.push(i as u32);
+                bin.1 |= alpha;
             }
         }
         bins
@@ -123,23 +135,30 @@ impl<'b> Stage<'b> {
                 let Some(band) = this.bands.get(k) else {
                     break;
                 };
-                if bins[k].is_empty() && !last {
+                let (items, alpha) = &bins[k];
+                if items.is_empty() && !last {
                     continue;
                 }
                 let mut band = lock(band);
+                let Band { layers, out } = &mut *band;
                 let b = this.box_of(k);
                 painter.enter(b);
-                if band.layers.is_empty() {
-                    let l = painter.layer(b);
-                    band.layers.push(l);
-                }
-                painter.batch(&batch, &bins[k], &mut band.layers);
-                if last {
-                    while band.layers.len() > 1 {
-                        painter.pop(&mut band.layers);
+                if layers.is_empty() {
+                    if *alpha {
+                        layers.push(painter.layer(b));
+                    } else if let Some(out) = out.take() {
+                        layers.push(Layer::paper(b, out));
                     }
-                    if let Some(l) = band.layers.pop() {
-                        finish(&l, band.out);
+                } else if *alpha && layers[0].is_paper() {
+                    *out = layers[0].lift();
+                }
+                painter.batch(&batch, items, layers);
+                if last {
+                    while layers.len() > 1 {
+                        painter.pop(layers);
+                    }
+                    if let (Some(l), Some(out)) = (layers.pop(), out) {
+                        finish(&l, out);
                         painter.recycle(l);
                     }
                 }
@@ -178,8 +197,9 @@ impl Document {
             n => n,
         }
         .min(THREADS_MAX);
-        let mut rgb = vec![255; width as usize * height as usize * 3];
-        let mut stage = Stage::new(width, height, &mut rgb, threads);
+        // White comes later, from the threads that touch the memory first.
+        let mut rgb = vec![0; width as usize * height as usize * 3];
+        let mut stage = Stage::new(width, height, &mut rgb, threads, &self.glyphs);
         std::thread::scope(|s| {
             let _ = std::thread::Builder::new()
                 .stack_size(STACK_BYTES)

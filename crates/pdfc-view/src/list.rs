@@ -79,6 +79,8 @@ pub(crate) struct ShadeScratch {
     pub(crate) shift: [f64; 2],
     /// For shaders that paint lists of their own.
     pub(crate) painter: Option<Box<crate::paint::Painter>>,
+    pub(crate) images: Vec<crate::image::Cursor>,
+    pub(crate) mask: Vec<u8>,
 }
 
 /// Colors that change from pixel to pixel.
@@ -88,6 +90,15 @@ pub(crate) trait Shade: Send + Sync {
     /// Premultiplied colors of the pixels from `x` on in row `y`. Pixels
     /// with no coverage may be left alone.
     fn row(&self, x: i32, y: i32, cov: &[f32], out: &mut [Px], scratch: &mut ShadeScratch);
+    /// Writes the same pixels as bytes, if all of them are opaque.
+    fn bytes(&self, _x: i32, _y: i32, _out: &mut [u8], _scratch: &mut ShadeScratch) -> bool {
+        false
+    }
+    /// For a single color seen through a mask: the color, and in `out` how
+    /// much of it shows.
+    fn mask(&self, _x: i32, _y: i32, _out: &mut [u8], _scratch: &mut ShadeScratch) -> Option<Rgb> {
+        None
+    }
 }
 
 #[derive(Clone)]
