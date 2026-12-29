@@ -36,6 +36,8 @@ pub(crate) struct Raster {
     ended: Vec<Active>,
     slice: Vec<Cross>,
     grid: Vec<i32>,
+    /// Pixels partly covered so far.
+    pub(crate) partly: u64,
     /// Ask only whether the middle of a pixel is inside.
     pub(crate) sampled: bool,
     // Specks of the rows being filled.
@@ -263,12 +265,15 @@ impl Raster {
             // From border areas to coverage.
             let mut sum = 0.0;
             let mut any = false;
+            let mut partly = 0u32;
             for (c, a) in self.cov.iter_mut().zip(&mut self.acc) {
                 sum += *a;
                 *a = 0.0;
                 *c = sum.clamp(0.0, 1.0);
                 any |= *c > 0.000_5;
+                partly += u32::from(*c > 0.01 && *c < 0.99);
             }
+            self.partly += u64::from(partly);
             self.acc[w] = 0.0;
             self.acc[w + 1] = 0.0;
             if !specks.is_empty() {

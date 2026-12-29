@@ -1,7 +1,7 @@
 //! Tiling patterns: copies of a cell, a texture of it, or its mean color.
 use crate::color::Rgb;
 use crate::doc::Document;
-use crate::list::{Box4, List, Paint, Px, Shade, ShadeScratch, hollow, meet, outward};
+use crate::list::{fresh_id, Box4, List, Paint, Px, Shade, ShadeScratch, hollow, meet, outward};
 use crate::obj::Stream;
 use crate::paint::Painter;
 use crate::path::Matrix;
@@ -28,6 +28,10 @@ const TEXTURE_SIDE_MAX: f64 = 2048.0;
 const STRIP_ROWS: i32 = 32;
 /// Side of the texture a mean color is taken from.
 const AVERAGE_SIDE: i32 = 64;
+/// Copies over more pixels than this are not kept whole.
+const KEPT_PIXELS_MAX: i64 = 1 << 24;
+/// Strips a painter keeps to itself.
+const STRIPS_MAX: usize = 4;
 /// Cells painted for one strip.
 const STRIP_CELLS_MAX: i64 = 4_000_000;
 
@@ -63,6 +67,8 @@ pub(crate) struct Tile {
     pub(crate) bbox: [f64; 4],
     step: [f64; 2],
     pub(crate) uncolored: bool,
+    /// Pixels are asked whether they are inside, not how much.
+    pub(crate) sampled: bool,
 }
 
 pub(crate) struct Plan {
@@ -86,7 +92,12 @@ const fn color_bits(c: Option<Rgb>) -> [u32; 4] {
 }
 
 impl Tile {
-    pub(crate) fn read(doc: &Document, s: &Arc<Stream>, matrix: Matrix) -> Option<Self> {
+    pub(crate) fn read(
+        doc: &Document,
+        s: &Arc<Stream>,
+        matrix: Matrix,
+        sampled: bool,
+    ) -> Option<Self> {
         let d = &s.dict;
         let b = doc.nums(&doc.get(d, b"BBox"), 4).filter(|b| b.len() == 4)?;
         let bbox = [b[0].min(b[2]), b[1].min(b[3]), b[0].max(b[2]), b[1].max(b[3])];
@@ -108,6 +119,7 @@ impl Tile {
             bbox,
             step,
             uncolored: doc.int(d, b"PaintType") == Some(2),
+            sampled,
         })
     }
 
@@ -268,6 +280,8 @@ impl Tile {
             },
             list,
             view,
+            id: fresh_id(),
+            kept: i64::from(view[2] - view[0]) * i64::from(view[3] - view[1]) <= KEPT_PIXELS_MAX,
             strips: (0..n).map(|_| OnceLock::new()).collect(),
         }
     }
@@ -308,8 +322,8 @@ impl Sheet {
         painter.canvas([0, 0, w, h], list, &at)
     }
 
-    pub(crate) fn average(&self, list: &List, _tile: &Tile) -> Px {
-        let px = self.paint(list, &mut Painter::default());
+    pub(crate) fn average(&self, list: &List, tile: &Tile) -> Px {
+        let px = self.paint(list, &mut Painter::default().sampling(tile.sampled));
         let mut sum = [0.0f64; 4];
         for p in &px {
             for (s, v) in sum.iter_mut().zip(p) {
@@ -346,6 +360,7 @@ impl Sheet {
             sheet: self,
             list,
             to,
+            sampled: tile.sampled,
             texels: OnceLock::new(),
         }
     }
@@ -367,12 +382,15 @@ pub(crate) struct Textured {
     size: [i32; 2],
     list: Arc<List>,
     to: Matrix,
+    sampled: bool,
     texels: OnceLock<Vec<Px>>,
 }
 
 impl Textured {
     fn paint(&self) -> Vec<Px> {
-        let mut px = self.sheet.paint(&self.list, &mut Painter::default());
+        let mut px = self
+            .sheet
+            .paint(&self.list, &mut Painter::default().sampling(self.sampled));
         let [mut w, mut h] = self.sheet.size.map(|v| v as usize);
         let mean = |a: Px, b: Px| {
             let mut m = a;
@@ -460,6 +478,9 @@ pub(crate) struct Copied {
     tile: Tile,
     list: Arc<List>,
     view: Box4,
+    id: u64,
+    // Whether strips are kept for all, or only the last by each painter.
+    kept: bool,
     strips: Vec<OnceLock<Vec<Px>>>,
 }
 
@@ -491,12 +512,29 @@ impl Shade for Copied {
             return;
         }
         let k = ((y - v[1]) / STRIP_ROWS) as usize;
-        let strip = self.strips[k].get_or_init(|| {
-            let mut p = scratch.painter.take().unwrap_or_default();
+        let mut paint = || {
+            let new = || Box::new(Painter::default().sampling(self.tile.sampled));
+            let mut p = scratch.painter.take().unwrap_or_else(new);
             let s = self.strip(k, &mut p);
             scratch.painter = Some(p);
             s
-        });
+        };
+        let strip = if self.kept {
+            self.strips[k].get_or_init(paint)
+        } else {
+            let at = (self.id, k);
+            if scratch.strips.iter().all(|s| s.0 != at) {
+                let s = paint();
+                if scratch.strips.len() >= STRIPS_MAX {
+                    scratch.strips.remove(0);
+                }
+                scratch.strips.push((at, s));
+            }
+            let Some(s) = scratch.strips.iter().find(|s| s.0 == at) else {
+                return;
+            };
+            &s.1
+        };
         let w = (v[2] - v[0]) as usize;
         let row = &strip[((y - v[1]) % STRIP_ROWS) as usize * w..][..w];
         for (i, o) in out.iter_mut().enumerate() {

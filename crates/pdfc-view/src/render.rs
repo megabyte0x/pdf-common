@@ -8,13 +8,17 @@ use crate::obj::Obj;
 use crate::paint::{Layer, Painter, finish};
 use crate::path::{Back, Matrix};
 use crate::sync::lock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Pixels along a side of the result.
 const SIDE_MAX: u32 = 1 << 15;
+/// Pages with more meetings of shapes per pixel than this are refined.
+const MEETINGS_MIN: f64 = 0.3;
+/// Pages that took longer than this are refined less.
+const FINEST_AFTER: Duration = Duration::from_millis(1000);
 /// Threads that paint.
 const THREADS_MAX: usize = 64;
 /// Batches read before the first of them is painted.
@@ -29,6 +33,10 @@ pub struct RenderOptions {
     pub threads: usize,
     /// Stop reading the page after this time and show what is there.
     pub time_limit: Option<Duration>,
+    /// Where a page is mostly edges of shapes that meet inside of pixels,
+    /// take up to this much longer to look at every pixel in many places
+    /// instead of taking what covers it as unrelated.
+    pub refine: Option<Duration>,
     /// Leave out annotations.
     pub without_annotations: bool,
 }
@@ -42,6 +50,46 @@ pub struct Bitmap {
     pub height: u32,
     /// Red, green and blue bytes of every pixel, top row first.
     pub rgb: Vec<u8>,
+}
+
+/// A page drawn once.
+struct Pass {
+    rgb: Vec<u8>,
+    // Pixels in which shapes may meet, counted as often as they do.
+    meetings: u64,
+    // There are patterns inside of patterns smaller than pixels.
+    patterns: bool,
+    complete: bool,
+}
+
+/// Each pixel becomes the average of `fine` by `fine` others.
+fn average(from: &[u8], fine: usize, width: usize, to: &mut [u8], threads: usize) {
+    let row = width * 3;
+    let part = (to.len() / row).div_ceil(threads.max(1)).max(1);
+    std::thread::scope(|s| {
+        let work = |from: &[u8], to: &mut [u8]| {
+            let mut sums = vec![0u32; row];
+            let half = (fine * fine / 2) as u32;
+            for (from, to) in from.chunks_exact(row * fine * fine).zip(to.chunks_exact_mut(row)) {
+                sums.fill(half);
+                for line in from.chunks_exact(row * fine) {
+                    for (sum, px) in sums.chunks_exact_mut(3).zip(line.chunks_exact(3 * fine)) {
+                        for p in px.chunks_exact(3) {
+                            for k in 0..3 {
+                                sum[k] += u32::from(p[k]);
+                            }
+                        }
+                    }
+                }
+                for (t, s) in to.iter_mut().zip(&sums) {
+                    *t = (s / (fine * fine) as u32) as u8;
+                }
+            }
+        };
+        for (from, to) in from.chunks(part * row * fine * fine).zip(to.chunks_mut(part * row)) {
+            s.spawn(move || work(from, to));
+        }
+    });
 }
 
 struct Band<'b> {
@@ -77,6 +125,8 @@ struct Queue {
 struct Stage<'b> {
     view: Box4,
     bands: Vec<(Mutex<Band<'b>>, Condvar)>,
+    // Pixels at the edges of shapes, over and over.
+    partly: AtomicU64,
     queue: Mutex<Queue>,
     changed: Condvar,
 }
@@ -111,6 +161,7 @@ impl<'b> Stage<'b> {
                     (Mutex::new(band), Condvar::new())
                 })
                 .collect(),
+            partly: AtomicU64::new(0),
             queue: Mutex::default(),
             changed: Condvar::new(),
         }
@@ -160,6 +211,7 @@ impl<'b> Stage<'b> {
             }
             self.band(k, job, &mut band, painter);
             band.batches += 1;
+            self.partly.fetch_add(painter.partly(), Ordering::Relaxed);
             drop(band);
             painted.notify_all();
             if job.done_bands.fetch_add(1, Ordering::AcqRel) + 1 == self.bands.len() {
@@ -307,17 +359,56 @@ impl Document {
         if width == 0 || height == 0 || width > SIDE_MAX || height > SIDE_MAX {
             return Err(Error::PageSize);
         }
+        let begun = Instant::now();
+        let limit = options.time_limit.map(|t| begun + t);
+        let first = self.pass(page, [width, height], 1, limit, options);
+        let mut rgb = first.rgb;
+        let pixels = f64::from(width) * f64::from(height);
+        let spent = begun.elapsed();
+        if let Some(more) = options.refine
+            && first.complete
+            && (first.patterns || first.meetings as f64 > pixels * MEETINGS_MIN)
+            && spent < more
+        {
+            let fine = if spent < FINEST_AFTER { 8 } else { 4 };
+            let fine = fine.min(SIDE_MAX / width.max(height));
+            if fine >= 2 {
+                let limit = Some(limit.map_or(begun + spent + more, |l| l.min(begun + spent + more)));
+                let samples = self.pass(page, [width, height], fine, limit, options);
+                if samples.complete {
+                    average(&samples.rgb, fine as usize, width as usize, &mut rgb, threads_of(options));
+                }
+            }
+        }
+        Ok(Bitmap { width, height, rgb })
+    }
+
+    // Draws a page once. With `fine` above 1 it is that many times larger,
+    // and every pixel is asked once whether it is in a shape.
+    fn pass(
+        self: &Arc<Self>,
+        page: &Page,
+        size: [u32; 2],
+        fine: u32,
+        limit: Option<Instant>,
+        options: &RenderOptions,
+    ) -> Pass {
+        let [width, height] = size.map(|v| v * fine);
         let threads = threads_of(options);
         // White comes later, from the threads that touch the memory first.
         let mut rgb = vec![0; width as usize * height as usize * 3];
         let stage = Stage::new(width, height, &mut rgb);
-        let painter = || Painter::with(self.glyphs.clone());
+        let painter = || Painter::with(self.glyphs.clone()).sampling(fine > 1);
         let start = |name: &str| {
             std::thread::Builder::new()
                 .name(name.into())
                 .stack_size(STACK_BYTES)
         };
-        std::thread::scope(|s| {
+        let mut shared = Shared::default();
+        shared.deadline = limit;
+        shared.threads = threads;
+        shared.fine = fine > 1;
+        let complete = std::thread::scope(|s| {
             let _closer = Closer(&stage);
             let mut painters = 0;
             for _ in 1..threads {
@@ -334,14 +425,23 @@ impl Document {
                 sent: 0,
                 ahead: if painters > 0 { BATCHES_AHEAD } else { 0 },
             };
-            if let Ok(reader) = start("read").spawn_scoped(s, || self.draw(page, width, height, options, press)) {
-                let _ = reader.join();
-            }
+            let shared = &mut shared;
+            let read = || self.draw(page, width, height, options, press, shared);
+            start("read")
+                .spawn_scoped(s, read)
+                .is_ok_and(|reader| reader.join().unwrap_or(false))
         });
+        let meetings = shared.meetings + stage.partly.load(Ordering::Relaxed);
         drop(stage);
-        Ok(Bitmap { width, height, rgb })
+        Pass {
+            rgb,
+            meetings,
+            patterns: shared.patterns,
+            complete,
+        }
     }
 
+    // Whether all of the page was read in time.
     fn draw(
         self: &Arc<Self>,
         page: &Page,
@@ -349,10 +449,8 @@ impl Document {
         height: u32,
         options: &RenderOptions,
         press: Press<'_, '_>,
-    ) {
-        let mut shared = Shared::default();
-        shared.threads = threads_of(options);
-        shared.deadline = options.time_limit.map(|t| Instant::now() + t);
+        shared: &mut Shared,
+    ) -> bool {
         let b = page.bounds;
         let (w, h) = (b[2] - b[0], b[3] - b[1]);
         let (fw, fh) = (f64::from(width), f64::from(height));
@@ -368,7 +466,7 @@ impl Document {
         let view = [0, 0, width as i32, height as i32];
         let mut run = Interp::new(
             self.clone(),
-            &mut shared,
+            shared,
             Arc::new(Layers::read(self)),
             Output::Press(press),
             ctm,
@@ -394,6 +492,8 @@ impl Document {
                 }
             }
         }
+        let complete = !run.stopped;
         let _ = run.finish();
+        complete
     }
 }

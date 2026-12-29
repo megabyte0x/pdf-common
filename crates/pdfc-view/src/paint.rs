@@ -123,11 +123,6 @@ impl Plane {
     }
 }
 
-fn hard() -> bool {
-    static H: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *H.get_or_init(|| std::env::var_os("HARD").is_some())
-}
-
 // A rectangle on whole pixels, unless it is too thin for that.
 fn firm(r: [f64; 4]) -> [f64; 4] {
     if (r[2] - r[0]).abs() < 2.0 || (r[3] - r[1]).abs() < 2.0 {
@@ -239,6 +234,17 @@ impl Painter {
             book,
             ..Self::default()
         }
+    }
+
+    /// One that asks only whether the middle of a pixel is inside a shape.
+    pub(crate) fn sampling(mut self, on: bool) -> Self {
+        self.raster.sampled = on;
+        self
+    }
+
+    /// Pixels at the edges of shapes since the last question.
+    pub(crate) fn partly(&mut self) -> u64 {
+        std::mem::take(&mut self.raster.partly)
     }
 
     /// A transparent layer.
@@ -379,7 +385,6 @@ impl Painter {
             self.scratch = scratch;
             return;
         }
-        self.raster.sampled = hard();
         let mut emit = |r: Row<'_>| {
             limits.apply(r.y, r.x0, r.cov);
             scale(r.cov, ink);
@@ -390,7 +395,7 @@ impl Painter {
             Shape::Rect(r) => {
                 let s = self.shift;
                 let r = [r[0] + s[0], r[1] + s[1], r[2] + s[0], r[3] + s[1]];
-                let r = if hard() { firm(r) } else { r };
+                let r = if self.raster.sampled { firm(r) } else { r };
                 self.rows(b, r, &mut emit);
             }
             Shape::Fill {
@@ -616,7 +621,7 @@ impl Painter {
         Limits {
             rect: {
                 let r = [r[0] + s[0], r[1] + s[1], r[2] + s[0], r[3] + s[1]];
-                if hard() { firm(r) } else { r }
+                if self.raster.sampled { firm(r) } else { r }
             },
             planes: [
                 clip.chain.as_ref().map(|c| self.clip_plane(c, b)),

@@ -82,6 +82,8 @@ pub(crate) struct ShadeScratch {
     pub(crate) shift: [f64; 2],
     /// For shaders that paint lists of their own.
     pub(crate) painter: Option<Box<crate::paint::Painter>>,
+    /// Rows of patterns painted last, by pattern and place.
+    pub(crate) strips: Vec<((u64, usize), Vec<Px>)>,
     pub(crate) images: Vec<crate::image::Cursor>,
     pub(crate) mask: Vec<u8>,
     pub(crate) stencil: Vec<f32>,

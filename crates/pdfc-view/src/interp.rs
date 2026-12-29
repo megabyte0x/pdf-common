@@ -113,6 +113,12 @@ pub(crate) struct Shared {
     tapes: Vec<Tape>,
     pub(crate) deadline: Option<Instant>,
     pub(crate) threads: usize,
+    /// The page is painted much larger, to be averaged.
+    pub(crate) fine: bool,
+    /// Pixels painted from pictures of what is smaller than they are.
+    pub(crate) meetings: u64,
+    /// A pattern inside of another is too small to paint its copies.
+    pub(crate) patterns: bool,
 }
 
 /// Where finished batches go.
@@ -1047,7 +1053,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let Obj::Stream(s) = &p else {
             return None;
         };
-        let tile = Tile::read(&doc, s, m)?;
+        let tile = Tile::read(&doc, s, m, self.shared.fine)?;
         let color = tile.uncolored.then_some(rgb);
         self.tile(&tile, color)
     }
@@ -1065,6 +1071,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         // Against patterns that paint with themselves.
         self.shared.tiles.put(key, None);
         let plan = tile.plan(self.view);
+        self.shared.patterns |= self.depth > 0 && (plan.average || plan.texture);
         let paint = if plan.average {
             let average_key = tile.average_key(color);
             let c = match self.shared.tiles.average(&average_key) {
@@ -1545,6 +1552,8 @@ impl<'a, 'b> Interp<'a, 'b> {
             scale: at.scale,
         };
         if let Some(bounds) = self.seen(placed.bounds()) {
+            let area = (bounds[2] - bounds[0]) as u64 * (bounds[3] - bounds[1]) as u64;
+            self.shared.meetings += area;
             let paint = Paint::Shader(Arc::new(placed));
             let look = self.add_look(paint, self.state.fill_alpha);
             self.item(bounds, look, Shape::All);
