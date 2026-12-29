@@ -178,6 +178,16 @@ pub fn add_attachment(
     data: &[u8],
     options: &AttachmentOptions,
 ) -> OpsResult<()> {
+    add_file_specification(document, name, data, options).map(|_| ())
+}
+
+/// [`add_attachment`], returning the new file specification.
+fn add_file_specification(
+    document: &mut Document<'_>,
+    name: &str,
+    data: &[u8],
+    options: &AttachmentOptions,
+) -> OpsResult<ObjectId> {
     if name.is_empty() {
         return Err(invalid("attachment name must not be empty"));
     }
@@ -208,7 +218,8 @@ pub fn add_attachment(
     let mut entries = owned_entries(document);
     entries.retain(|(k, _)| *k != key);
     entries.push((key, Object::Reference(spec)));
-    store_tree(document, entries)
+    store_tree(document, entries)?;
+    Ok(spec)
 }
 
 /// Removes the document-level file `name`; returns whether it existed.
@@ -273,5 +284,210 @@ fn store_tree(
     } else {
         catalog.set("Names", Object::Dictionary(names));
     }
+    Ok(())
+}
+
+// ----- unencrypted wrapper documents (ISO 32000-2 §7.6.7) ------------------------
+
+/// Longest file name, handler name and version accepted for a wrapper.
+pub const WRAPPER_NAME_BYTES_MAX: usize = 255;
+
+/// The encrypted document that an unencrypted wrapper carries.
+///
+/// A wrapper is an ordinary, unencrypted PDF 2.0 file whose pages tell the
+/// reader what to do, and which holds the real, encrypted document as an
+/// embedded file. A program that knows the security handler named here
+/// opens the payload instead of showing the wrapper's pages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EncryptedPayload {
+    /// The file name of the payload.
+    pub file_name: String,
+    /// The security handler needed to open the payload (`/EP /Subtype`),
+    /// `Standard` for password encryption.
+    pub handler: String,
+    /// The version of that handler (`/EP /Version`), if given.
+    pub version: Option<String>,
+    /// The payload: an encrypted PDF file, byte for byte.
+    pub data: Vec<u8>,
+}
+
+/// How [`wrap_encrypted_payload`] labels the payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrapperOptions {
+    /// The payload's file name.
+    pub file_name: String,
+    /// The security handler that opens it.
+    pub handler: String,
+    /// The version of that handler, if it has one.
+    pub version: Option<String>,
+    /// A description of the file, shown by programs that list attachments.
+    pub description: Option<String>,
+}
+
+impl Default for WrapperOptions {
+    fn default() -> Self {
+        Self {
+            file_name: "encrypted.pdf".to_owned(),
+            handler: "Standard".to_owned(),
+            version: None,
+            description: None,
+        }
+    }
+}
+
+/// The encrypted payload of an unencrypted wrapper document, `None` when
+/// `document` is not a wrapper.
+///
+/// The payload is the embedded file whose file specification is marked
+/// `/AFRelationship /EncryptedPayload` or carries an `/EP` dictionary.
+///
+/// # Errors
+/// [`OpsError::Invalid`] when the payload's data cannot be decoded;
+/// [`OpsError::Limit`] above [`MAX_ATTACHMENT_BYTES`].
+pub fn encrypted_payload(document: &Document<'_>) -> OpsResult<Option<EncryptedPayload>> {
+    let Some(tree) = embedded_files_tree(document) else {
+        return Ok(None);
+    };
+    for (key, spec) in read_name_tree(document, tree) {
+        let Ok(spec) = document.dereference(&spec).as_dict() else {
+            continue;
+        };
+        let payload = spec
+            .get(b"EP")
+            .map(|ep| document.dereference(ep))
+            .and_then(Object::as_dict)
+            .ok();
+        let marked = spec.get(b"AFRelationship").and_then(Object::as_name).ok()
+            == Some(b"EncryptedPayload".as_slice());
+        if payload.is_none() && !marked {
+            continue;
+        }
+        let name_of = |key: &[u8]| {
+            payload
+                .and_then(|ep| ep.get(key).and_then(Object::as_name).ok())
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+        };
+        let stream = embedded_stream(document, spec)
+            .ok_or_else(|| invalid("the encrypted payload has no embedded data"))?;
+        let options = pdfc_core::DecodeOptions {
+            max_output: MAX_ATTACHMENT_BYTES,
+        };
+        let Decoded::Data(data) = stream.decode(&options)? else {
+            return Err(OpsError::Unsupported(
+                "encrypted payload stored with an image filter",
+            ));
+        };
+        let text = |key: &[u8]| {
+            spec.get(key)
+                .map(|o| document.dereference(o))
+                .and_then(Object::as_str)
+                .ok()
+                .map(decode_text)
+        };
+        return Ok(Some(EncryptedPayload {
+            file_name: text(b"UF")
+                .or_else(|| text(b"F"))
+                .unwrap_or_else(|| decode_text(&key)),
+            handler: name_of(b"Subtype").unwrap_or_default(),
+            version: name_of(b"Version"),
+            data,
+        }));
+    }
+    Ok(None)
+}
+
+/// Turns `document` into an unencrypted wrapper around `payload`, an
+/// encrypted PDF file.
+///
+/// `document` supplies the pages a reader sees when their program cannot
+/// open the payload, typically one page that says so. It is declared
+/// PDF 2.0 (as [`crate::pdf20::upgrade`] does), the payload is embedded and
+/// marked as the encrypted payload, and the document is set to open on it.
+/// A payload already in the document is replaced.
+///
+/// # Errors
+/// [`OpsError::Invalid`] for an empty payload or an empty or over-long
+/// name; [`OpsError::Unsupported`] when `document` is itself encrypted;
+/// [`OpsError::Limit`] above [`MAX_ATTACHMENT_BYTES`].
+pub fn wrap_encrypted_payload(
+    document: &mut Document<'_>,
+    payload: &[u8],
+    options: &WrapperOptions,
+) -> OpsResult<()> {
+    if document.is_encrypted() {
+        return Err(OpsError::Unsupported(
+            "the wrapper itself must not be encrypted",
+        ));
+    }
+    if payload.is_empty() {
+        return Err(invalid("the encrypted payload is empty"));
+    }
+    if payload.len() > MAX_ATTACHMENT_BYTES {
+        return Err(OpsError::Limit("encrypted payload size"));
+    }
+    let names = [
+        Some(options.file_name.as_str()),
+        Some(options.handler.as_str()),
+        options.version.as_deref(),
+    ];
+    if names
+        .iter()
+        .flatten()
+        .any(|name| name.is_empty() || name.len() > WRAPPER_NAME_BYTES_MAX)
+    {
+        return Err(invalid(
+            "the payload's file name, handler and version must be 1 to 255 bytes long",
+        ));
+    }
+    crate::pdf20::upgrade(document)?;
+    // One payload per wrapper: an earlier one goes.
+    let earlier: Vec<String> = embedded_files_tree(document)
+        .map(|tree| read_name_tree(document, tree))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, spec)| {
+            document
+                .dereference(spec)
+                .as_dict()
+                .is_ok_and(|spec| spec.has(b"EP"))
+        })
+        .map(|(key, _)| decode_text(&key))
+        .collect();
+    for name in earlier {
+        remove_attachment(document, &name)?;
+    }
+    let attachment = AttachmentOptions {
+        description: options.description.clone(),
+        mime_type: Some("application/pdf".to_owned()),
+    };
+    let spec = add_file_specification(document, &options.file_name, payload, &attachment)?;
+    let mut ep = Dictionary::with_capacity(3);
+    ep.set("Type", Object::name("EncryptedPayload"));
+    ep.set("Subtype", Object::name(options.handler.as_bytes()));
+    if let Some(version) = &options.version {
+        ep.set("Version", Object::name(version.as_bytes()));
+    }
+    let spec = document
+        .get_dictionary_mut(spec)
+        .map_err(|_| invalid("bad file specification"))?;
+    spec.set("AFRelationship", Object::name("EncryptedPayload"));
+    spec.set("EP", ep);
+    // The collection is hidden and names the payload as the document to
+    // open, which is what makes a file a wrapper.
+    let mut collection = Dictionary::with_capacity(3);
+    collection.set("Type", Object::name("Collection"));
+    collection.set("View", Object::name("H"));
+    collection.set(
+        "D",
+        Object::String(
+            encode_text(&options.file_name),
+            pdfc_core::StringFormat::Literal,
+        ),
+    );
+    let catalog = catalog_id(document)?;
+    document
+        .get_dictionary_mut(catalog)
+        .map_err(|_| invalid("the catalog is not a dictionary"))?
+        .set("Collection", collection);
     Ok(())
 }

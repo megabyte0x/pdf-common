@@ -252,6 +252,47 @@ fn decode_rows(
         });
 }
 
+/// Preparing passwords for AES-256 (`SASLprep`, RFC 4013): plain ASCII
+/// ones, which is nearly all of them, and accented ones, which go through
+/// the mapping and normalization tables.
+fn password_preparation(h: &mut Harness) {
+    const PASSWORDS: usize = 4096;
+    let cut = |text: &str| -> Vec<String> {
+        text.split_whitespace()
+            .filter(|word| word.len() >= 4)
+            .take(PASSWORDS)
+            .map(str::to_owned)
+            .collect()
+    };
+    let ascii: Vec<String> = (0..PASSWORDS)
+        .map(|index| format!("correct-horse-{index:05}-Staple!"))
+        .collect();
+    let latin = cut(&latin_text(PASSWORDS * 64));
+    assert!(latin.len() >= PASSWORDS / 2, "latin passwords");
+    for (name, passwords) in [("ascii", &ascii), ("latin", &latin)] {
+        for password in passwords {
+            let ours = pdfc_encoding::saslprep_stored(password).expect("preparable");
+            let theirs = stringprep::saslprep(password).expect("preparable");
+            assert!(ours == theirs, "password-prepare/{name}: {password:?}");
+        }
+        let bytes: usize = passwords.iter().map(String::len).sum();
+        h.group(format!("password-prepare/{name}"))
+            .throughput(Throughput::Bytes(bytes as u64))
+            .ours("pdfc-encoding", || {
+                passwords
+                    .iter()
+                    .map(|p| pdfc_encoding::saslprep_stored(black_box(p)).map_or(0, |p| p.len()))
+                    .sum::<usize>()
+            })
+            .reference("stringprep", || {
+                passwords
+                    .iter()
+                    .map(|p| stringprep::saslprep(black_box(p)).map_or(0, |p| p.len()))
+                    .sum::<usize>()
+            });
+    }
+}
+
 /// PDF text strings as they sit in a file: many short strings (titles,
 /// bookmark labels, field names), each with its own byte order mark.
 fn text_strings(h: &mut Harness) {
@@ -464,5 +505,8 @@ fn main() {
         encoding_rs::GBK,
         &gbk,
     );
+    // Last, so that the races above run in the same state as before it
+    // was added.
+    password_preparation(&mut h);
     h.finish();
 }

@@ -61,6 +61,7 @@ pub struct Document<'a> {
     pub max_id: u32,
     pub(crate) was_encrypted: bool,
     pub(crate) decryption: Option<DecryptionInfo>,
+    pub(crate) permissions_verified: Option<bool>,
     pub(crate) encryption: Option<EncryptionState<'a>>,
 }
 
@@ -105,6 +106,7 @@ impl<'a> Document<'a> {
             max_id: 0,
             was_encrypted: false,
             decryption: None,
+            permissions_verified: None,
             encryption: None,
         }
     }
@@ -165,6 +167,7 @@ impl<'a> Document<'a> {
             max_id: self.max_id,
             was_encrypted: self.was_encrypted,
             decryption: self.decryption,
+            permissions_verified: self.permissions_verified,
             encryption: self.encryption.map(|state| EncryptionState {
                 dict: state.dict.into_owned(),
                 object_id: state.object_id,
@@ -260,6 +263,21 @@ impl<'a> Document<'a> {
     #[must_use]
     pub const fn decryption(&self) -> Option<DecryptionInfo> {
         self.decryption
+    }
+
+    /// Whether the permissions of a decrypted AES-256 document are the ones
+    /// it was encrypted with: its encrypted copy of them (`/Perms`) agrees
+    /// with the readable `/P` and `/EncryptMetadata`
+    /// (ISO 32000-2 §7.6.4.4.12).
+    ///
+    /// `Some(false)` means the readable permissions were changed after the
+    /// file was encrypted, or the copy is damaged. The document still
+    /// opens; the caller decides what that means. `None` for a document
+    /// that was not encrypted, is still encrypted, or uses an older
+    /// algorithm, which has no such copy.
+    #[must_use]
+    pub const fn permissions_verified(&self) -> Option<bool> {
+        self.permissions_verified
     }
 
     /// Decrypts a still-encrypted document with `password` (tried as the

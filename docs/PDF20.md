@@ -41,7 +41,7 @@ transparency and font rules, AES-256 password preparation) are tracked in the
 second table.
 
 <!-- COVERAGE:BEGIN -->
-572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 21%, keep 83%, write 60%**.
+572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 22%, keep 83%, write 61%**.
 
 | Area | What it covers | New objects | Keys added | Keys retired | Read | Keep | Write | Stage |
 | --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
@@ -53,7 +53,7 @@ second table.
 | file-names-retired | System-specific file names and Launch parameters, retired | 0 | 0 | 14 | n/a | yes | yes | 1 |
 | external-streams | External stream data for cross-reference streams, retired | 0 | 0 | 3 | n/a | n/a | yes | 1 |
 | encryption-retired | The Length key of crypt filters and encryption dictionaries, retired with RC4 and AES-128 | 0 | 0 | 5 | yes | n/a | part | 2 |
-| encryption-wrapper | Unencrypted wrapper documents around an encrypted payload | 1 | 1 | 0 | no | yes | no | 2 |
+| encryption-wrapper | Unencrypted wrapper documents around an encrypted payload | 1 | 1 | 0 | yes | yes | yes | 2 |
 | signatures | Seed values for signature policies; retired digest keys, usage rights and legal attestation counts | 0 | 4 | 33 | no | part | no | 6 |
 | output-intents | Output intents per page and by reference, spectral data, mixing hints | 3 | 4 | 0 | no | part | part | 3, 5 |
 | graphics-state | Black point compensation and halftone origin | 0 | 2 | 0 | part | yes | no | 5 |
@@ -86,7 +86,8 @@ second table.
 | Trailer ID required | n/a | yes | yes | 1 |
 | A length key for inline images | yes | yes | no | 1 |
 | Standard 14 fonts with widths and a descriptor | yes | yes | yes | 1 |
-| AES-256 passwords prepared with SASLprep, permissions check value | no | n/a | no | 2 |
+| AES-256 passwords prepared with SASLprep, permissions check value | yes | n/a | yes | 2 |
+| Signature contents never encrypted, attachment-only encryption | yes | yes | part | 2 |
 | Document-level data kept by merge, split and extract | n/a | part | n/a | 3 |
 | The PDF 2.0 tag set, headings beyond H6, MathML | yes | yes | part | 4 |
 | Transparency rules of 2.0, blending colour space | part | yes | n/a | 5 |
@@ -125,6 +126,41 @@ bounded opens. To rewrite one on purpose, remove its signatures first:
 `doc::remove_signatures`. `doc::is_signed` tells whether a document carries a
 signature. Verifying signatures and saving without breaking them come with
 stage 6.
+
+## Encryption
+
+PDF 2.0 keeps one way to encrypt with a password: AES-256 (revision 6).
+
+- **Passwords.** The standard prepares an AES-256 password with SASLprep, so
+  that the same password opens the file however a keyboard or system spells
+  it (full-width letters, composed or decomposed accents, a stray soft
+  hyphen). `pdfc_ops::doc::save_encrypted` prepares both passwords, and the
+  password opens in pdfc-ops try the prepared form first and the bytes as
+  typed second, for files from writers that skip the step.
+  `pdfc_encoding::saslprep_stored` and `saslprep_query` are the preparation
+  itself, on the Unicode 3.2 tables that RFC 3454 fixes. Characters newer
+  than those tables, such as emoji, pass through unchanged; control and
+  private-use characters are refused when saving. pdfc-core uses password
+  bytes as given.
+- **Owner password.** An AES-256 file with a user password and an empty owner
+  password opened for anyone, since the empty password was the owner's. The
+  user password now stands in for an empty owner password, as it always did
+  for the older algorithms.
+- **Permissions.** `Document::permissions_verified()` reports
+  whether the encrypted copy of the permissions agrees with the readable
+  one. A file whose readable permissions were edited still opens; the caller
+  decides what to do. Bit 10 (extraction for accessibility) is always set
+  for AES-256, as 2.0 requires.
+- **What stays readable.** The contents of a signature dictionary are never
+  encrypted or decrypted. A file that encrypts only its attachments (`/EFF`)
+  is read correctly; writing always encrypts everything.
+- **Wrappers.** An unencrypted wrapper is an ordinary PDF 2.0 file that
+  carries the encrypted document as an attachment, with pages that tell the
+  reader what to do. `pdfc_ops::attach::encrypted_payload` finds and returns
+  the payload; `wrap_encrypted_payload` turns a cover document into a
+  wrapper.
+- **Not here yet:** certificate (public-key) encryption comes with the
+  signature work in stage 6, AES-GCM and the integrity check in stage 8.
 
 ## The speed rule
 
@@ -166,8 +202,8 @@ the steadier reading on a busy machine.
 
 The races added for this work so far: `load-encrypted/*` (pdf),
 `split-ranges-4x100/*` (editing), `render/images-icc-transparency` (reading),
-`ua2-create/*` (accessibility) and `text-string-decode/*`,
-`text-string-encode/*` (encoding).
+`ua2-create/*` (accessibility), `text-string-decode/*`,
+`text-string-encode/*` and `password-prepare/*` (encoding).
 
 ## Test files
 

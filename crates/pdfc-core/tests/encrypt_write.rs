@@ -100,7 +100,17 @@ fn permissions_round_trip_through_p() {
             let back = Permissions::from_p(i64::from(p));
             assert_eq!(back.print, perms.print);
             assert_eq!(back.copy, perms.copy);
-            if revision > 2 {
+            if revision == 6 {
+                // PDF 2.0 retires the accessibility restriction.
+                assert!(back.accessibility);
+                assert_eq!(
+                    back,
+                    Permissions {
+                        accessibility: true,
+                        ..perms
+                    }
+                );
+            } else if revision > 2 {
                 assert_eq!(back, perms);
             }
         }
@@ -183,6 +193,146 @@ fn existing_file_identifier_is_kept() {
     let doc = Document::load(&bytes).unwrap();
     let ids = doc.trailer.get(b"ID").unwrap().as_array().unwrap();
     assert_eq!(ids[0].as_str().unwrap(), b"0123456789abcdef");
+}
+
+#[test]
+fn empty_owner_password_does_not_open_the_file() {
+    // With an empty owner password of its own, an AES-256 file would open
+    // for anyone as its owner. The user password stands in for it.
+    let plain = sample_document(2);
+    for algorithm in ALGORITHMS {
+        for bytes in saves(&plain, &settings(algorithm, b"user", b"")) {
+            let locked = Document::load(&bytes).unwrap();
+            assert!(
+                locked.is_encrypted(),
+                "{algorithm:?} opened without a password"
+            );
+            let mut wrong = Document::load(&bytes).unwrap();
+            assert!(matches!(wrong.decrypt(b""), Err(Error::Decryption(_))));
+            // A wrong try leaves the document ready for the right one.
+            wrong.decrypt(b"user").unwrap();
+            assert_eq!(wrong.page_ids().len(), 2);
+        }
+    }
+}
+
+#[test]
+fn permissions_check_value_is_verified() {
+    let plain = sample_document(1);
+    let bytes = plain
+        .save_encrypted(&settings(EncryptionAlgorithm::Aes256, b"u", b"o"))
+        .unwrap();
+    let mut doc = Document::load(&bytes).unwrap();
+    doc.decrypt(b"u").unwrap();
+    assert_eq!(doc.permissions_verified(), Some(true));
+
+    // Someone edits the unencrypted permissions to allow everything.
+    let p = Permissions {
+        copy: false,
+        modify: false,
+        ..Permissions::ALL
+    }
+    .to_p(6);
+    let needle = format!("/P {p}");
+    let at = bytes
+        .windows(needle.len())
+        .position(|w| w == needle.as_bytes())
+        .expect("the permissions are written as a plain integer");
+    let mut forged = bytes.clone();
+    // Same length, so no offset moves: the last digit changes.
+    let last = at + needle.len() - 1;
+    forged[last] = if forged[last] == b'4' { b'8' } else { b'4' };
+    let mut doc = Document::load(&forged).unwrap();
+    doc.decrypt(b"u").unwrap();
+    assert_eq!(doc.permissions_verified(), Some(false));
+
+    // The older revisions have no check value.
+    let bytes = plain
+        .save_encrypted(&settings(EncryptionAlgorithm::Aes128, b"u", b"o"))
+        .unwrap();
+    let mut doc = Document::load(&bytes).unwrap();
+    doc.decrypt(b"u").unwrap();
+    assert_eq!(doc.permissions_verified(), None);
+}
+
+#[test]
+fn signature_contents_are_never_encrypted() {
+    let mut plain = sample_document(1);
+    let signature_bytes: Vec<u8> = (0..64_u8).map(|i| i.wrapping_mul(37) ^ 0xA5).collect();
+    let mut signature = pdfc_core::Dictionary::new();
+    signature.set("Type", Object::name("Sig"));
+    signature.set("Filter", Object::name("Adobe.PPKLite"));
+    signature.set(
+        "ByteRange",
+        Object::Array(vec![0.into(), 10.into(), 20.into(), 30.into()]),
+    );
+    signature.set(
+        "Contents",
+        Object::String(
+            signature_bytes.clone(),
+            pdfc_core::StringFormat::Hexadecimal,
+        ),
+    );
+    signature.set(
+        "Reason",
+        Object::String(b"approved".to_vec(), pdfc_core::StringFormat::Literal),
+    );
+    let id = plain.add_object(signature);
+    let hex = signature_bytes.iter().fold(String::new(), |mut hex, byte| {
+        use std::fmt::Write as _;
+        write!(hex, "{byte:02X}").unwrap();
+        hex
+    });
+    for algorithm in ALGORITHMS {
+        let bytes = plain
+            .save_encrypted(&settings(algorithm, b"u", b"o"))
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes).to_ascii_uppercase();
+        assert!(
+            text.contains(&hex),
+            "{algorithm:?}: the signature is in the clear"
+        );
+        assert!(
+            !bytes.windows(8).any(|w| w == b"approved"),
+            "{algorithm:?}: other strings of the dictionary are encrypted"
+        );
+        let mut doc = Document::load(&bytes).unwrap();
+        doc.decrypt(b"u").unwrap();
+        let dict = doc.get_dictionary(id).unwrap();
+        assert_eq!(
+            dict.get(b"Contents").unwrap().as_str().unwrap(),
+            signature_bytes
+        );
+        assert_eq!(dict.get(b"Reason").unwrap().as_str().unwrap(), b"approved");
+    }
+}
+
+#[test]
+fn embedded_files_follow_their_own_filter() {
+    // `/EFF` names the crypt filter of embedded file streams. Here the
+    // file says: streams are not encrypted, embedded files are.
+    let mut plain = sample_document(1);
+    let payload = b"attachment payload, attachment payload".to_vec();
+    let mut dict = pdfc_core::Dictionary::new();
+    dict.set("Type", Object::name("EmbeddedFile"));
+    let embedded = plain.add_object(Stream::new(dict, payload.clone()));
+    let bytes = plain
+        .save_encrypted(&settings(EncryptionAlgorithm::Aes256, b"u", b"o"))
+        .unwrap();
+
+    let needle = b"/StmF/StdCF";
+    let at = bytes
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("the stream filter is written by name");
+    let mut edited = bytes.clone();
+    // Same length: `/StmF` becomes `/EFF` and a space, so streams fall back
+    // to the default (no encryption) and embedded files keep the filter.
+    edited[at..at + needle.len()].copy_from_slice(b"/EFF /StdCF");
+    let mut doc = Document::load(&edited).unwrap();
+    doc.decrypt(b"u").unwrap();
+    let stream = doc.get_object(embedded).unwrap().as_stream().unwrap();
+    assert_eq!(&*stream.content, payload.as_slice());
 }
 
 fn qpdf_available() -> bool {

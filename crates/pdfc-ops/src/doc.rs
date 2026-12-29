@@ -65,12 +65,42 @@ pub fn open_with_signatures(bytes: &[u8], signatures: SignaturePolicy) -> OpsRes
 pub fn open_with_password<'a>(bytes: &'a [u8], password: &[u8]) -> OpsResult<Document<'a>> {
     let mut document = Document::load(bytes)?;
     if document.is_encrypted() {
-        document
-            .decrypt(password)
+        decrypt_as_typed(&mut document, password, &pdfc_core::LoadOptions::default())
             .map_err(|_| OpsError::Unsupported("wrong password"))?;
     }
     apply_signature_policy(&mut document, SignaturePolicy::Reject)?;
     Ok(document)
+}
+
+/// Decrypts `document` with a password as a person typed it.
+///
+/// AES-256 files (PDF 2.0) expect the password prepared with `SASLprep`
+/// (ISO 32000-2 §7.6.4.3.2), which makes look-alike spellings of the same
+/// password equal. For such a file the prepared form is tried first and
+/// the bytes as given second, because not every writer prepares. Older
+/// files take the bytes as given.
+pub(crate) fn decrypt_as_typed(
+    document: &mut Document<'_>,
+    password: &[u8],
+    options: &pdfc_core::LoadOptions,
+) -> Result<(), pdfc_core::Error> {
+    let modern = document
+        .trailer
+        .get_optional(b"Encrypt")
+        .map(|encrypt| document.dereference(encrypt))
+        .and_then(|encrypt| encrypt.as_dict().ok())
+        .and_then(|encrypt| encrypt.get_optional(b"R"))
+        .and_then(|revision| revision.as_i64().ok())
+        .is_some_and(|revision| revision >= 5);
+    if modern
+        && let Ok(text) = std::str::from_utf8(password)
+        && let Ok(prepared) = pdfc_encoding::saslprep_query(text)
+        && prepared.as_bytes() != password
+        && document.decrypt_with(prepared.as_bytes(), options).is_ok()
+    {
+        return Ok(());
+    }
+    document.decrypt_with(password, options)
 }
 
 /// The one rule for signed input on every path that rewrites a file:
@@ -171,13 +201,34 @@ pub fn save(document: &Document<'_>) -> Vec<u8> {
 
 /// Saves `document` encrypted (object streams and a cross-reference stream).
 ///
+/// For AES-256 the passwords are prepared with `SASLprep` first, as
+/// ISO 32000-2 §7.6.4.3.2 prescribes, so that the file opens with the same
+/// password however a keyboard or system spells it. Characters newer than
+/// the Unicode 3.2 tables of `SASLprep`, such as emoji, pass through as
+/// they are, which is what a program opening the file does with them too.
+/// Passwords that are not UTF-8 are used as given.
+///
 /// # Errors
-/// Rejects a still-encrypted document.
+/// Rejects a still-encrypted document, and an AES-256 password that holds
+/// characters `SASLprep` prohibits (control characters, private-use code
+/// points, mixed text directions).
 pub fn save_encrypted(
     document: &Document<'_>,
     settings: &pdfc_core::EncryptionSettings,
 ) -> OpsResult<Vec<u8>> {
-    Ok(document.save_modern_encrypted(settings)?)
+    if settings.algorithm != pdfc_core::EncryptionAlgorithm::Aes256 {
+        return Ok(document.save_modern_encrypted(settings)?);
+    }
+    let mut prepared = settings.clone();
+    for password in [&mut prepared.user_password, &mut prepared.owner_password] {
+        if let Ok(text) = std::str::from_utf8(password) {
+            let text = pdfc_encoding::saslprep_query(text).map_err(|error| {
+                invalid(format!("the password cannot be used with AES-256: {error}"))
+            })?;
+            *password = text.into_owned().into_bytes();
+        }
+    }
+    Ok(document.save_modern_encrypted(&prepared)?)
 }
 
 /// The pages in order, or an error when the document has none.
@@ -830,11 +881,12 @@ pub fn open_bounded_with<'a>(bytes: &'a [u8], options: &OpenOptions<'_>) -> OpsR
         }
         Some(password) => {
             if pdf.is_encrypted() {
-                pdf.decrypt_with(password, &bounded_load_options(password))
-                    .map_err(|err| match err {
+                decrypt_as_typed(&mut pdf, password, &bounded_load_options(password)).map_err(
+                    |err| match err {
                         pdfc_core::Error::Decryption(_) => OpsError::Password,
                         other => OpsError::from(other),
-                    })?;
+                    },
+                )?;
             }
             if pdf.was_encrypted() {
                 report.encryption = pdf.decryption();

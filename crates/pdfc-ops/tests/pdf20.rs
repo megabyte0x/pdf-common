@@ -656,3 +656,93 @@ fn signatures_can_be_removed_on_purpose() {
     let mut direct = Document::load(&bytes).unwrap();
     assert_eq!(doc::remove_signatures(&mut direct).unwrap(), 1);
 }
+
+// ---- unencrypted wrapper ---------------------------------------------
+
+#[test]
+fn wrapper_carries_an_encrypted_document() {
+    use pdfc_ops::attach::{WrapperOptions, encrypted_payload, wrap_encrypted_payload};
+
+    let secret = two_pages("2.0");
+    let settings = pdfc_core::EncryptionSettings::aes256(b"open sesame", b"owner");
+    let payload = doc::save_encrypted(&secret, &settings).unwrap();
+
+    let mut cover = flat_document("1.7", &[PageSpec::new("notice", [0, 0, 200, 200], None)]);
+    assert_eq!(encrypted_payload(&cover).unwrap(), None);
+    let options = WrapperOptions {
+        version: Some("6".to_owned()),
+        ..WrapperOptions::default()
+    };
+    wrap_encrypted_payload(&mut cover, &payload, &options).unwrap();
+
+    let wrapper = reload(&cover);
+    assert!(!wrapper.is_encrypted());
+    assert!(wrapper.is_pdf20());
+    let catalog = wrapper.get_dictionary(root(&wrapper)).unwrap();
+    let collection = wrapper
+        .dereference(catalog.get(b"Collection").unwrap())
+        .as_dict()
+        .unwrap();
+    assert_eq!(collection.get(b"View").unwrap().as_name().unwrap(), b"H");
+    assert_eq!(
+        collection.get(b"D").unwrap().as_str().unwrap(),
+        b"encrypted.pdf"
+    );
+
+    let found = encrypted_payload(&wrapper).unwrap().unwrap();
+    assert_eq!(found.file_name, "encrypted.pdf");
+    assert_eq!(found.handler, "Standard");
+    assert_eq!(found.version.as_deref(), Some("6"));
+    assert_eq!(found.data, payload);
+    let opened = doc::open_with_password(&found.data, b"open sesame").unwrap();
+    assert_eq!(opened.page_ids().len(), 2);
+
+    // Wrapping again replaces the payload.
+    let mut again = wrapper;
+    wrap_encrypted_payload(&mut again, b"%PDF-2.0 other", &WrapperOptions::default()).unwrap();
+    let again = reload(&again);
+    assert_eq!(pdfc_ops::attach::list_attachments(&again).len(), 1);
+    assert_eq!(
+        encrypted_payload(&again).unwrap().unwrap().data,
+        b"%PDF-2.0 other"
+    );
+}
+
+#[test]
+fn wrapper_refuses_bad_requests() {
+    use pdfc_ops::attach::{WRAPPER_NAME_BYTES_MAX, WrapperOptions, wrap_encrypted_payload};
+
+    let mut cover = two_pages("1.7");
+    assert!(matches!(
+        wrap_encrypted_payload(&mut cover, b"", &WrapperOptions::default()),
+        Err(OpsError::Invalid(_))
+    ));
+    for options in [
+        WrapperOptions {
+            handler: String::new(),
+            ..WrapperOptions::default()
+        },
+        WrapperOptions {
+            file_name: "x".repeat(WRAPPER_NAME_BYTES_MAX + 1),
+            ..WrapperOptions::default()
+        },
+        WrapperOptions {
+            version: Some(String::new()),
+            ..WrapperOptions::default()
+        },
+    ] {
+        assert!(matches!(
+            wrap_encrypted_payload(&mut cover, b"payload", &options),
+            Err(OpsError::Invalid(_))
+        ));
+    }
+    // An ordinary attachment is not a payload.
+    pdfc_ops::attach::add_attachment(
+        &mut cover,
+        "notes.txt",
+        b"plain",
+        &pdfc_ops::attach::AttachmentOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(pdfc_ops::attach::encrypted_payload(&cover).unwrap(), None);
+}

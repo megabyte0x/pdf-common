@@ -9,4 +9,5 @@ pub(crate) mod agl;
 pub(crate) mod cjk;
 pub(crate) mod labels;
 pub(crate) mod pdf;
+pub(crate) mod saslprep;
 pub(crate) mod single_byte;

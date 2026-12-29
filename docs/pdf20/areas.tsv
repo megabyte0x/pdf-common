@@ -7,7 +7,7 @@ font-sets-retired	CharSet and CIDSet in font descriptors, retired	n/a	yes	yes	1
 file-names-retired	System-specific file names and Launch parameters, retired	n/a	yes	yes	1
 external-streams	External stream data for cross-reference streams, retired	n/a	n/a	yes	1
 encryption-retired	The Length key of crypt filters and encryption dictionaries, retired with RC4 and AES-128	yes	n/a	part	2
-encryption-wrapper	Unencrypted wrapper documents around an encrypted payload	no	yes	no	2
+encryption-wrapper	Unencrypted wrapper documents around an encrypted payload	yes	yes	yes	2
 signatures	Seed values for signature policies; retired digest keys, usage rights and legal attestation counts	no	part	no	6
 output-intents	Output intents per page and by reference, spectral data, mixing hints	no	part	part	3, 5
 graphics-state	Black point compensation and halftone origin	part	yes	no	5
