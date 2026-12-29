@@ -9,6 +9,7 @@ pub use annotations::{
     ANNOTATION_STRING_BYTES_MAX, ANNOTATIONS_MAX, Annotation, AnnotationList, LinkTarget,
     QUAD_POINTS_MAX, annotations,
 };
+pub use cmaps::PredefinedCMap;
 pub use content::{
     ExtractReport, ReadingOrder, TextContent, TextItem, TextOptions, UNMAPPED_CODES_MAX, Unmapped,
     text_content,

@@ -13,8 +13,12 @@ use crate::report::Place;
 use crate::rules::Rule;
 use crate::tree::{Element, Kid};
 
+/// Deepest nesting of `Div`, `Part` and `NonStruct` elements looked through
+/// for content.
+const GROUPING_DEPTH_MAX: usize = 64;
+
 /// Whether a text string uses Unicode private-use characters.
-fn has_private_use(text: &[u8]) -> bool {
+pub(crate) fn has_private_use(text: &[u8]) -> bool {
     decode_text_string(text)
         .text
         .chars()
@@ -144,8 +148,11 @@ impl<'a> Checker<'a> {
         } else if role.kind.is_none() {
             self.report.add(Rule::TypeUnmapped, place);
         }
-        if role.remapped {
+        if role.remapped && !self.is_ua2() {
             self.report.add(Rule::TypeRemapped, place);
+        }
+        if role.mapped_away {
+            self.report.add(Rule::TypeMappedAway, place);
         }
         if role.same_namespace {
             self.report.add(Rule::TypeSameNamespace, place);
@@ -234,11 +241,35 @@ impl<'a> Checker<'a> {
         if !kind.may_hold_content() && self.holds_content(element) {
             self.report.add(Rule::Containment, place);
         }
+        if kind.may_group() {
+            let groups =
+                !kids.kinds.iter().any(|kid| kid.is_inline()) && !self.holds_text(element, 0);
+            for &kid in &kids.kinds {
+                if !groups && !kind.may_hold_as_text(kid) {
+                    self.report.add(Rule::Containment, place);
+                }
+            }
+            if groups && kids.count(Kind::Caption) > 1 {
+                self.report.add(Rule::Containment, place);
+            }
+        }
         for once in [Kind::Caption, Kind::H, Kind::Sect, Kind::THead, Kind::TFoot] {
             if kind.holds_one(once) && kids.count(once) > 1 {
                 self.report.add(Rule::Containment, place);
             }
         }
+    }
+
+    /// Whether page content or an object is a kid of the element or of a
+    /// grouping without meaning in it.
+    fn holds_text(&self, element: &Element<'_>, depth: usize) -> bool {
+        self.holds_content(element)
+            || depth < GROUPING_DEPTH_MAX
+                && self
+                    .tree
+                    .elements_of(self.tree.kids(element))
+                    .filter(|kid| kid.kind().is_some_and(Kind::is_transparent))
+                    .any(|kid| self.holds_text(kid, depth + 1))
     }
 
     fn holds_content(&self, element: &Element<'_>) -> bool {

@@ -5,6 +5,10 @@
 //! - `adobe-type-tools/cmap-resources` commit `f5cf3bca7fdfeaceb77aa82847e974f2306c20b4`
 //! - `adobe-type-tools/mapping-resources-pdf` commit `2dd5e53fb74a01718b9dfd448a0d1cce6fff2aa5`
 
+mod predefined;
+
+pub use predefined::PredefinedCMap;
+
 use pdfc_content::invalid;
 use pdfc_core::Result;
 use pdfc_flate::{InflateOptions, zlib_decompress_with};

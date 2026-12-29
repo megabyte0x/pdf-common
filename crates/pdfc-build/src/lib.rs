@@ -1,12 +1,17 @@
 //! PDF creation and overlays. Coordinates are points from the lower left.
 //! Page indices are zero based. Resources belong to the builder that created them.
 mod fonts;
+mod forms;
 mod html;
 pub use html::{HTML_BLOCK_LINKS_MAX, TaggedHtml, html_to_pdf, html_to_tagged_pdf, wrap};
 mod images;
 mod ocr;
 mod tags;
 pub use fonts::{Font, TextLayout};
+pub use forms::{
+    ATTACHMENT_BYTES_MAX, Annotation, FIELD_NAME_BYTES_MAX, FIELD_OPTIONS_MAX,
+    FIELD_VALUE_BYTES_MAX, FIELDS_MAX, Field, FieldKind, MARKUP_AREAS_MAX,
+};
 pub use ocr::{OCR_WORD_BYTES_MAX, OCR_WORDS_MAX, OcrLayerReport};
 use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
 pub use pdfc_ops::{OpsError as Error, OpsResult as Result, metadata, std14::StandardFont};

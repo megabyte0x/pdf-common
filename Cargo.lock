@@ -1739,6 +1739,7 @@ dependencies = [
  "pdfc-font",
  "pdfc-ops",
  "pdfc-raster",
+ "pdfc-text",
 ]
 
 [[package]]
