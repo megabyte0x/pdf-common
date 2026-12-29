@@ -81,6 +81,7 @@ pub(crate) struct ShadeScratch {
     pub(crate) painter: Option<Box<crate::paint::Painter>>,
     pub(crate) images: Vec<crate::image::Cursor>,
     pub(crate) mask: Vec<u8>,
+    pub(crate) stencil: Vec<f32>,
 }
 
 /// Colors that change from pixel to pixel.

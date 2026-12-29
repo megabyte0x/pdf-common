@@ -619,6 +619,26 @@ fn byte(v: f32) -> u8 {
 }
 
 impl Converter {
+    /// For samples that are gray or RGB bytes already.
+    fn plain(channels: usize) -> Self {
+        let mut t = Box::new([0u8; 256]);
+        for (v, t) in t.iter_mut().enumerate() {
+            *t = v as u8;
+        }
+        let gray = channels == 1;
+        Self {
+            bits: 8,
+            comps: channels,
+            channels,
+            kind: if gray { Convert::Gray(t) } else { Convert::Rgb },
+            key: Vec::new(),
+            raw: Vec::new(),
+            space: Arc::new(if gray { Space::Gray } else { Space::Rgb }),
+            decode: Vec::new(),
+            memo: Vec::new(),
+        }
+    }
+
     fn new(h: &Header, rows: &Rows<'_>, space: &Arc<Space>, key: &[[u32; 2]]) -> Self {
         let (bits, comps) = (rows.bits, rows.comps);
         // Sixteen-bit samples are cut to their high byte.
@@ -742,6 +762,17 @@ impl Converter {
                 }
                 _ => {}
             }
+        }
+        // The common matte: black, under plain colors.
+        if let (Some((m, a)), Convert::Rgb, 8, true) =
+            (matte, &self.kind, self.bits, self.key.is_empty())
+            && m.iter().all(|v| *v == 0.0)
+        {
+            for (p, a) in row[..w * 3].chunks_exact(3).zip(a) {
+                let k = if *a == 0 { 1.0 } else { 255.0 / f32::from(*a) };
+                out.extend_from_slice(&[p[0], p[1], p[2]].map(|v| (f32::from(v) * k + 0.5) as u8));
+            }
+            return;
         }
         let n = w * self.comps;
         self.unpack(row, n);
@@ -1034,6 +1065,43 @@ struct Raw {
     convert: Converter,
 }
 
+impl Raw {
+    /// The image with its columns as rows.
+    fn turned(&self) -> Self {
+        let mut convert = self.convert.clone();
+        let n = convert.channels;
+        let (mut line, mut none) = (Vec::new(), Vec::new());
+        let (w, h) = (self.w, self.h);
+        let mut data = vec![255; w * h * n];
+        // A few rows at a time, so that the columns they fill stay at hand.
+        const BLOCK: usize = 16;
+        let mut block = vec![0; BLOCK * w * n];
+        for y0 in (0..self.have.min(h)).step_by(BLOCK) {
+            let rows = BLOCK.min(self.have.min(h) - y0);
+            for (i, to) in block.chunks_exact_mut(w * n).take(rows).enumerate() {
+                let from = &self.data[(y0 + i) * self.stride..][..self.stride];
+                convert.row(from, w, None, &mut line, &mut none);
+                to.copy_from_slice(&line);
+            }
+            for x in 0..w {
+                let to = &mut data[(x * h + y0) * n..][..rows * n];
+                for (i, t) in to.chunks_exact_mut(n).enumerate() {
+                    let at = (i * w + x) * n;
+                    t.copy_from_slice(&block[at..at + n]);
+                }
+            }
+        }
+        Self {
+            w: h,
+            have: w,
+            h: w,
+            stride: h * n,
+            data,
+            convert: Converter::plain(n),
+        }
+    }
+}
+
 /// A decoded image and how it falls on the page.
 struct Sampled {
     id: u64,
@@ -1042,6 +1110,8 @@ struct Sampled {
     x: Spans,
     y: Spans,
     opacity: Option<Box<Self>>,
+    // A color the image was mixed with by its opacity, sample by sample.
+    matte: Option<(Vec<f64>, Arc<Raw>)>,
     // The gray is how much does not show.
     opposite: bool,
 }
@@ -1050,6 +1120,9 @@ struct Sampled {
 pub(crate) struct Cursor {
     id: u64,
     convert: Converter,
+    // The same for the opacity a matte needs.
+    opacity: Option<Converter>,
+    shown: Vec<u8>,
     line: Vec<u8>,
     none: Vec<u8>,
     sum: Vec<f32>,
@@ -1063,6 +1136,24 @@ pub(crate) struct Cursor {
 const CURSORS_MAX: usize = 4;
 
 impl Sampled {
+    // Converts a source row into the cursor's line.
+    fn source(&self, i: usize, c: &mut Cursor) {
+        let raw = &*self.raw;
+        let row = |r: &Raw| {
+            let i = i.min(r.have - 1);
+            i * r.stride..(i + 1) * r.stride
+        };
+        let matte = match (&self.matte, &mut c.opacity) {
+            (Some((m, a)), Some(conv)) => {
+                conv.row(&a.data[row(a)], a.w, None, &mut c.shown, &mut c.none);
+                Some((&m[..], &c.shown[..]))
+            }
+            _ => None,
+        };
+        c.convert
+            .row(&raw.data[row(raw)], raw.w, matte, &mut c.line, &mut c.none);
+    }
+
     /// The pixels of target row `j`, gray or RGB.
     fn row<'c>(&self, j: usize, cursors: &'c mut Vec<Cursor>) -> (&'c [u8], usize) {
         let raw = &*self.raw;
@@ -1075,6 +1166,8 @@ impl Sampled {
                 cursors.push(Cursor {
                     id: self.id,
                     convert: raw.convert.clone(),
+                    opacity: self.matte.as_ref().map(|(_, a)| a.convert.clone()),
+                    shown: Vec::new(),
                     line: Vec::new(),
                     none: Vec::new(),
                     sum: Vec::new(),
@@ -1094,10 +1187,9 @@ impl Sampled {
         }
         c.row = Some(j);
         c.from = one;
-        let source = |i: usize| &raw.data[i.min(raw.have - 1) * raw.stride..][..raw.stride];
         c.out.resize(self.x.spans.len() * channels, 0);
         if one.is_some() {
-            c.convert.row(source(first), raw.w, None, &mut c.line, &mut c.none);
+            self.source(first, c);
             match channels {
                 1 => across::<1, _>(&self.x, &c.line, &mut c.out),
                 _ => across::<3, _>(&self.x, &c.line, &mut c.out),
@@ -1106,8 +1198,7 @@ impl Sampled {
             c.sum.clear();
             c.sum.resize(raw.w * channels, 0.0);
             for (i, k) in weights.iter().enumerate() {
-                c.convert
-                    .row(source(first + i), raw.w, None, &mut c.line, &mut c.none);
+                self.source(first + i, c);
                 for (s, v) in c.sum.iter_mut().zip(&c.line) {
                     *s += f32::from(*v) * k;
                 }
@@ -1193,27 +1284,43 @@ impl Image {
         bounds: Box4,
         u: [f64; 2],
         v: [f64; 2],
+        swap: bool,
     ) -> Option<Sampled> {
         let h = &self.header;
         if (h.w * h.comps() * h.bits as usize).div_ceil(8).checked_mul(h.h)? > RAW_BYTES_MAX {
             return None;
         }
+        let mut matte = None;
         let opacity = match &self.mask {
             MaskKind::None => None,
-            MaskKind::Soft(m, None) => Some((m, false)),
+            MaskKind::Soft(m, color) => {
+                if let Some(c) = color
+                    && !swap
+                    && (m.header.w, m.header.h) == (h.w, h.h)
+                {
+                    matte = Some((c.clone(), m.raw([usize::MAX; 2])?));
+                }
+                Some((m, false))
+            }
             MaskKind::Stencil(m) => Some((m, true)),
-            MaskKind::Soft(_, Some(_)) | MaskKind::Key(_) => return None,
+            MaskKind::Key(_) => return None,
         };
+        let want = if matte.is_some() { [usize::MAX; 2] } else { want };
         let opacity = match opacity {
             None => None,
             Some((m, opposite)) => Some(Box::new(Sampled {
                 opposite,
-                ..m.sampled(want, bounds, u, v)?
+                ..m.sampled(want, bounds, u, v, swap)?
             })),
         };
         let shared = self.shared.load(std::sync::atomic::Ordering::Relaxed);
         let raw = self.raw(if shared { [usize::MAX; 2] } else { want })?;
+        let raw = if swap { Arc::new(raw.turned()) } else { raw };
+        if matte.as_ref().is_some_and(|(_, a)| (a.w, a.h) != (raw.w, raw.h) || a.convert.channels != 1) {
+            matte = None;
+        }
         Some(Sampled {
+            matte,
             id: crate::list::fresh_id(),
             bounds,
             x: Spans::new(raw.w, (bounds[2] - bounds[0]) as usize, u),
@@ -1236,6 +1343,7 @@ impl Header {
 enum Made {
     Canvas(Canvas),
     Sampled(Sampled),
+    Turned(Turned),
 }
 
 /// Color and opacity ready to be copied: from 0 to 255.
@@ -1294,7 +1402,7 @@ impl Placed {
         if let Some(r) = Self::snapped(&self.matrix, self.image.is_stencil()) {
             return self.upright(r);
         }
-        self.turned().map(Made::Canvas)
+        self.turned().map(Made::Turned)
     }
 
     fn upright(&self, r: [f64; 4]) -> Option<Made> {
@@ -1325,7 +1433,9 @@ impl Placed {
         let span = |k: usize| (r[k + 2] - r[k]).max(1.0) as usize;
         let want = if swap { [span(1), span(0)] } else { [span(0), span(1)] };
         let size = if swap { [out[1], out[0]] } else { out };
-        if !swap && let Some(s) = self.image.sampled(want, bounds, u, v) {
+        // Turned by a quarter, its columns are the rows of the page.
+        let (tu, tv) = if swap { (v, u) } else { (u, v) };
+        if let Some(s) = self.image.sampled(want, bounds, tu, tv, swap) {
             return Some(Made::Sampled(s));
         }
         let mut c = self.image.fitted(want, size, u, v)?;
@@ -1337,7 +1447,7 @@ impl Placed {
         Some(Made::Canvas(c))
     }
 
-    fn turned(&self) -> Option<Canvas> {
+    fn turned(&self) -> Option<Turned> {
         let m = &self.matrix.0;
         let bounds = outward(self.matrix.bounds([0.0, 0.0, 1.0, 1.0]), self.view);
         if hollow(bounds) {
@@ -1354,65 +1464,119 @@ impl Placed {
         let fine = |n: usize, want: usize| {
             if n > want.saturating_mul(2) { (want * 2).clamp(1, 1 << 13) } else { n }
         };
-        let (w, h) = (fine(w, want[0]), fine(h, want[1]));
-        if w.checked_mul(h)? > 1 << 28 {
+        let (tw, th) = (fine(w, want[0]), fine(h, want[1]));
+        if tw.checked_mul(th)? > 1 << 28 {
             return None;
         }
-        let src = img.fitted(
-            [w, h],
-            [w, h],
-            [0.0, w as f64],
-            [0.0, h as f64],
-        )?;
-        let out = [
-            (bounds[2] - bounds[0]) as usize,
-            (bounds[3] - bounds[1]) as usize,
-        ];
-        let ch = src.channels;
-        let mut color = vec![0.0; out[0] * out[1] * ch];
-        let mut alpha = src.alpha.as_ref().map(|_| vec![0.0; out[0] * out[1]]);
-        const S: usize = 4;
-        for y in 0..out[1] {
-            for x in 0..out[0] {
-                let mut sum = [0.0f32; 3];
-                let mut a = 0.0;
-                let mut n = 0.0;
-                for k in 0..S * S {
-                    let px = f64::from(bounds[0]) + x as f64 + ((k % S) as f64 + 0.5) / S as f64;
-                    let py = f64::from(bounds[1]) + y as f64 + ((k / S) as f64 + 0.5) / S as f64;
-                    let p = inv.apply([px, py]);
-                    if !(0.0..1.0).contains(&p[0]) || !(p[1] > 0.0 && p[1] <= 1.0) {
-                        continue;
-                    }
-                    let sx = ((p[0] * w as f64) as usize).min(w - 1);
-                    let sy = (((1.0 - p[1]) * h as f64) as usize).min(h - 1);
-                    let i = sy * w + sx;
-                    for c in 0..ch {
-                        sum[c] += src.color[i * ch + c];
-                    }
-                    if let Some(v) = &src.alpha {
-                        a += v[i];
-                    }
-                    n += 1.0;
-                }
-                if n > 0.0 {
-                    let i = y * out[0] + x;
-                    for c in 0..ch {
-                        color[i * ch + c] = sum[c] / n;
-                    }
-                    if let Some(v) = &mut alpha {
-                        v[i] = a / n;
-                    }
-                }
+        let whole = (w, h) == (tw, th) && w * h <= KEPT_PIXELS_MAX as usize;
+        let (color, alpha, keyed) = match (&img.mask, whole) {
+            (MaskKind::None, true) => (img.whole_plate(want)?, None, false),
+            _ => {
+                let c = img.fitted([tw, th], [tw, th], [0.0, tw as f64], [0.0, th as f64])?;
+                let plate = |v: Vec<f32>, channels: usize| {
+                    Arc::new(Plate {
+                        w: tw,
+                        h: th,
+                        channels,
+                        data: v.iter().map(|v| (v + 0.5) as u8).collect(),
+                    })
+                };
+                (plate(c.color, c.channels), c.alpha.map(|a| plate(a, 1)), c.keyed)
             }
-        }
-        Some(Canvas {
-            bounds,
-            channels: ch,
+        };
+        Some(Turned {
+            // From pixels to samples, whose first row is at the top.
+            back: inv.then(&Matrix([
+                color.w as f64,
+                0.0,
+                0.0,
+                -(color.h as f64),
+                0.0,
+                color.h as f64,
+            ])),
             color,
-            keyed: src.keyed,
             alpha,
+            keyed,
         })
+    }
+}
+
+/// An image that does not lie straight on the page.
+struct Turned {
+    back: Matrix,
+    color: Arc<Plate>,
+    alpha: Option<Arc<Plate>>,
+    // The color was multiplied by the opacity already.
+    keyed: bool,
+}
+
+/// Samples along each side of a pixel of a turned image.
+const TURNED_SAMPLES: usize = 3;
+
+impl Turned {
+    fn row(&self, x: f64, y: f64, cov: &[f32], out: &mut [Px]) {
+        match self.color.channels {
+            1 => self.fill::<1>(x, y, cov, out),
+            _ => self.fill::<3>(x, y, cov, out),
+        }
+    }
+
+    fn fill<const C: usize>(&self, x: f64, y: f64, cov: &[f32], out: &mut [Px]) {
+        const N: usize = TURNED_SAMPLES * TURNED_SAMPLES;
+        let m = &self.back.0;
+        let mut offset = [[0.0f32; 2]; N];
+        for (k, o) in offset.iter_mut().enumerate() {
+            let at = |k: usize| (k as f64 + 0.5) / TURNED_SAMPLES as f64;
+            let (a, b) = (at(k % TURNED_SAMPLES), at(k / TURNED_SAMPLES));
+            *o = [(a * m[0] + b * m[2]) as f32, (a * m[1] + b * m[3]) as f32];
+        }
+        let (w, h) = (self.color.w, self.color.h);
+        let (fw, fh) = (w as f32, h as f32);
+        for (i, (o, c)) in out.iter_mut().zip(cov).enumerate() {
+            if *c <= 0.0 {
+                continue;
+            }
+            let p = self.back.apply([x + i as f64, y]);
+            let p = [p[0] as f32, p[1] as f32];
+            let mut sum = [0u32; C];
+            let mut a = 0u32;
+            let mut n = 0u32;
+            for [dx, dy] in offset {
+                let (u, v) = (p[0] + dx, p[1] + dy);
+                if !(u >= 0.0 && u < fw && v >= 0.0 && v < fh) {
+                    continue;
+                }
+                let at = (v as usize).min(h - 1) * w + (u as usize).min(w - 1);
+                let px = &self.color.data[at * C..at * C + C];
+                for (s, v) in sum.iter_mut().zip(px) {
+                    *s += u32::from(*v);
+                }
+                if let Some(alpha) = &self.alpha {
+                    a += u32::from(alpha.data[at]);
+                }
+                n += 1;
+            }
+            // At the rim, where no sample falls inside: the nearest one.
+            if n == 0 {
+                let u = p[0].clamp(0.0, fw - 1.0) as usize;
+                let v = p[1].clamp(0.0, fh - 1.0) as usize;
+                let at = v * w + u;
+                for (s, v) in sum.iter_mut().zip(&self.color.data[at * C..]) {
+                    *s = u32::from(*v);
+                }
+                a = self.alpha.as_ref().map_or(0, |p| u32::from(p.data[at]));
+                n = 1;
+            }
+            let k = 1.0 / (255.0 * n as f32);
+            let v = |i: usize| sum[i.min(C - 1)] as f32 * k;
+            *o = if self.alpha.is_some() {
+                let a = a as f32 * k;
+                let m = if self.keyed { 1.0 } else { a };
+                [v(0) * m, v(1) * m, v(2) * m, a]
+            } else {
+                [v(0), v(1), v(2), 1.0]
+            };
+        }
     }
 }
 
@@ -1661,6 +1825,28 @@ impl Shade for Placed {
             Some(Made::Canvas(c)) => c,
             Some(Made::Sampled(s)) => {
                 self.sampled_row(s, x, y, cov, out, scratch);
+                return;
+            }
+            Some(Made::Turned(t)) => {
+                let shift = scratch.shift;
+                t.row(f64::from(x) - shift[0], f64::from(y) - shift[1], cov, out);
+                if let Some(paint) = &self.paint {
+                    // A stencil: its gray is what does not show.
+                    let mut through = std::mem::take(&mut scratch.stencil);
+                    through.clear();
+                    through.extend(out.iter().map(|p| if p[3] > 0.0 { 1.0 - p[0] } else { 0.0 }));
+                    match paint {
+                        Paint::Solid(p) => out.fill([p[0], p[1], p[2], 1.0]),
+                        Paint::Shader(s) => {
+                            out.fill([0.0; 4]);
+                            s.row(x, y, cov, out, scratch);
+                        }
+                    }
+                    for (o, a) in out.iter_mut().zip(&through) {
+                        *o = o.map(|v| v * a);
+                    }
+                    scratch.stencil = through;
+                }
                 return;
             }
             None => return,
