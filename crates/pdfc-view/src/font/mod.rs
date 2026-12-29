@@ -12,6 +12,7 @@ mod composite;
 mod dump;
 #[cfg(test)]
 mod fixtures;
+mod hint;
 mod pen;
 mod program;
 mod read;

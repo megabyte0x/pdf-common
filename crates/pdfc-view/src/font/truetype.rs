@@ -1,5 +1,6 @@
 //! TrueType and OpenType containers: tables, character maps and `glyf`
 //! outlines (ISO/IEC 14496-22).
+use super::hint::Hinter;
 use super::read::{Blob, i16_at, u8_at, u16_at, u32_at};
 use super::tables::MAC_GLYPHS;
 use crate::path::Path;
@@ -18,6 +19,16 @@ const COMPONENTS_MAX: u32 = 4096;
 const POINTS_MAX: usize = 1 << 17;
 /// Glyphs a font may have.
 const GLYPHS_MAX: usize = 1 << 16;
+
+/// Bytes of a font program that may put glyphs together.
+const ASSEMBLER_BYTES_MIN: usize = 4096;
+/// Glyphs of a font that may be put together by shorter programs.
+const ASSEMBLED_GLYPHS_MIN: usize = 5000;
+/// Glyphs tried with instructions and without them.
+const SAMPLES: usize = 9;
+/// How far instructions move points when a font depends on them, in ems.
+/// Those that only fit a glyph to the grid move them a tenth of this.
+const MOVED_MIN: f64 = 0.03;
 
 /// A point in font units.
 #[derive(Clone, Copy, Debug, Default)]
@@ -41,7 +52,6 @@ pub(super) struct CharMap {
 /// A font in an sfnt container.
 #[derive(Debug)]
 pub(super) struct TrueType {
-    data: Blob,
     pub(super) cff: Blob,
     glyf: Blob,
     loca: Blob,
@@ -55,6 +65,9 @@ pub(super) struct TrueType {
     metrics: usize,
     pub(super) units: f64,
     names: OnceLock<HashMap<Box<[u8]>, u16>>,
+    /// `fpgm`, `prep`, `cvt ` and `maxp`.
+    programs: [Blob; 4],
+    hinter: OnceLock<Option<Hinter>>,
 }
 
 /// Whether the data look like an sfnt container.
@@ -67,7 +80,7 @@ pub(super) fn is_sfnt(d: &[u8]) -> bool {
 
 impl TrueType {
     /// Reads the font with a number in a collection, or the only one.
-    pub(super) fn parse(data: Blob, number: u32) -> Option<Self> {
+    pub(super) fn parse(data: &Blob, number: u32) -> Option<Self> {
         let d = data.bytes();
         let mut at = 0;
         if d.first_chunk() == Some(b"ttcf") {
@@ -145,7 +158,13 @@ impl TrueType {
             metrics: usize::from(u16_at(hhea.bytes(), 34).unwrap_or(0)),
             units,
             names: OnceLock::new(),
-            data,
+            programs: [
+                find(b"fpgm", 0),
+                find(b"prep", 0),
+                find(b"cvt ", 0),
+                maxp.clone(),
+            ],
+            hinter: OnceLock::new(),
         })
     }
 
@@ -183,59 +202,75 @@ impl TrueType {
 
     /// The points of a glyph in font units, moved so that its origin is at
     /// its left side bearing point, as rasterizers place it.
-    pub(super) fn points(&self, glyph: u32) -> Vec<Point> {
+    fn load(&self, glyph: u32, hinter: Option<&Hinter>) -> Vec<Point> {
         let mut load = Load {
             font: self,
             points: Vec::new(),
             components: 0,
+            origin: 0.0,
+            hinter,
         };
         load.glyph(glyph, 0);
         let mut points = load.points;
-        let shift = self.origin_shift(glyph);
-        if shift != 0.0 {
+        if load.origin != 0.0 {
             for p in &mut points {
-                p.x += shift;
+                p.x -= load.origin;
             }
         }
         points
     }
 
-    /// From the outline's own origin to the one its side bearing gives.
-    fn origin_shift(&self, mut glyph: u32) -> f64 {
-        for _ in 0..COMPOSITE_DEPTH_MAX {
-            let Some(d) = self.glyph_data(glyph) else {
-                break;
-            };
-            // USE_MY_METRICS: the measures are those of a component.
-            let mut other = None;
-            if i16_at(d, 0).is_some_and(|n| n < 0) {
-                let mut at = 10;
-                while let Some(c) = Component::read(d, &mut at) {
-                    if c.flags & 0x200 != 0 {
-                        other = Some(c.glyph);
-                    }
-                    if !c.more {
-                        break;
-                    }
-                }
+    /// The font's programs, if they are what puts its glyphs together.
+    ///
+    /// A few old Chinese fonts keep the strokes of a character apart until
+    /// instructions move them. Such a font is known by what they do to some
+    /// of its glyphs. Only fonts with a long font program or thousands of
+    /// glyphs are tried, since it takes a while and no other needs it.
+    fn hinter(&self) -> Option<&Hinter> {
+        let make = || {
+            let [font, control, values, maxp] = &self.programs;
+            if font.bytes().len() < ASSEMBLER_BYTES_MIN && self.glyphs < ASSEMBLED_GLYPHS_MIN {
+                return None;
             }
-            if let Some(g) = other {
-                glyph = g;
-                continue;
+            if font.is_empty() && control.is_empty() {
+                return None;
             }
-            let left = f64::from(i16_at(d, 2).unwrap_or(0));
-            let Some((_, bearing)) = self.metrics(glyph) else {
-                break;
+            let hinter = Hinter::new(
+                font.clone(),
+                control.clone(),
+                values.bytes(),
+                maxp.bytes(),
+                self.units,
+            )?;
+            let moved = |glyph: usize| {
+                let (was, now) = (
+                    self.load(glyph as u32, None),
+                    self.load(glyph as u32, Some(&hinter)),
+                );
+                let far = |(a, b): (&Point, &Point)| (a.x - b.x).abs().max((a.y - b.y).abs());
+                was.iter().zip(&now).map(far).fold(0.0, f64::max)
             };
-            return bearing.unwrap_or(0.0) - left;
-        }
-        0.0
+            // Taken from all over the font: its letters may be ordinary.
+            let drawn: Vec<usize> = (3..self.glyphs)
+                .filter(|&g| self.glyph_data(g as u32).is_some())
+                .collect();
+            let step = drawn.len().div_ceil(SAMPLES).max(1);
+            let mut moves: Vec<f64> = drawn.iter().step_by(step).map(|&g| moved(g)).collect();
+            moves.sort_by(|a, b| b.total_cmp(a));
+            let third = moves.get(moves.len() / 3)?;
+            (*third > MOVED_MIN * self.units).then_some(hinter)
+        };
+        self.hinter.get_or_init(make).as_ref()
     }
 
     /// A glyph's outline in units of the em.
     pub(super) fn outline(&self, glyph: u32) -> Path {
         let mut path = Path::default();
-        trace(&self.points(glyph), 1.0 / self.units, &mut path);
+        trace(
+            &self.load(glyph, self.hinter()),
+            1.0 / self.units,
+            &mut path,
+        );
         path
     }
 
@@ -273,11 +308,6 @@ impl TrueType {
             u32_at(self.post.bytes(), 0),
             Some(0x1_0000 | 0x2_0000 | 0x2_8000)
         )
-    }
-    /// A table of the container, for the instructions.
-    #[allow(dead_code)]
-    pub(super) const fn data(&self) -> &Blob {
-        &self.data
     }
 }
 
@@ -447,22 +477,36 @@ struct Load<'a> {
     font: &'a TrueType,
     points: Vec<Point>,
     components: u32,
+    /// Where the origin of the last glyph is, on its left side bearing.
+    origin: f64,
+    hinter: Option<&'a Hinter>,
 }
 
 impl Load<'_> {
     /// Appends the points of a glyph.
     fn glyph(&mut self, glyph: u32, depth: u32) -> Option<()> {
+        self.origin = 0.0;
         let d = self.font.glyph_data(glyph)?;
         let contours = i16_at(d, 0)?;
+        let start = self.points.len();
+        let (advance, bearing) = self.font.metrics(glyph).unwrap_or_default();
+        let left = f64::from(i16_at(d, 2)?);
+        if self.font.metrics > 0 {
+            self.origin = left - bearing.unwrap_or(0.0);
+        }
         if contours >= 0 {
-            simple(d, contours as usize, &mut self.points);
+            simple(d, contours as usize, &mut self.points)?;
+            let at = 10 + contours as usize * 2;
+            let len = usize::from(u16_at(d, at)?);
+            self.instruct(d.get(at + 2..at + 2 + len)?, start, advance);
             return Some(());
         }
         if depth >= COMPOSITE_DEPTH_MAX {
             return None;
         }
-        let start = self.points.len();
+        let mut origin = self.origin;
         let mut at = 10;
+        let mut instructions = false;
         while let Some(part) = Component::read(d, &mut at) {
             self.components += 1;
             if self.components > COMPONENTS_MAX || self.points.len() > POINTS_MAX {
@@ -470,13 +514,42 @@ impl Load<'_> {
             }
             let first = self.points.len();
             self.glyph(part.glyph, depth + 1);
+            // USE_MY_METRICS: the measures are those of this component.
+            if part.flags & 0x200 != 0 {
+                origin = self.origin;
+            }
             let (own, new) = self.points.split_at_mut(first);
             part.place(own.get(start..).unwrap_or(&[]), new);
+            instructions |= part.flags & 0x100 != 0;
             if !part.more {
                 break;
             }
         }
+        self.origin = origin;
+        if instructions {
+            let len = usize::from(u16_at(d, at)?);
+            self.instruct(d.get(at + 2..at + 2 + len)?, start, advance);
+        }
         Some(())
+    }
+
+    /// Runs the program of the glyph whose points begin at `start`.
+    fn instruct(&mut self, program: &[u8], start: usize, advance: f64) {
+        let Some(hinter) = self.hinter else { return };
+        if program.is_empty() {
+            return;
+        }
+        let end = self.points.len();
+        let phantom = |x: f64| Point {
+            x,
+            on: true,
+            ..Point::default()
+        };
+        let own = [self.origin, self.origin + advance, 0.0, 0.0].map(phantom);
+        self.points.extend(own);
+        hinter.apply(program, &mut self.points[start..]);
+        self.origin = self.points[end].x;
+        self.points.truncate(end);
     }
 }
 
@@ -692,7 +765,7 @@ mod tests {
     use std::sync::Arc;
 
     fn parse(d: Vec<u8>) -> TrueType {
-        TrueType::parse(Blob::new(Arc::new(d)), 0).expect("font")
+        TrueType::parse(&Blob::new(Arc::new(d)), 0).expect("font")
     }
     fn bounds(f: &TrueType, g: u32) -> [f64; 4] {
         f.outline(g).bounds().map(|v| (v * 1e6).round() / 1e3)
@@ -733,7 +806,7 @@ mod tests {
                 &[],
                 &[],
             ));
-            f.points(1).len()
+            f.load(1, None).len()
         };
         let max = COMPONENTS_MAX as usize;
         assert_eq!((boxes(max), boxes(max + 1)), (max * 4, max * 4));
@@ -822,8 +895,8 @@ mod tests {
             let mut odd = whole.clone();
             odd[n] ^= 0xff;
             for d in [whole[..n].to_vec(), odd] {
-                if let Some(f) = TrueType::parse(Blob::new(Arc::new(d)), 0) {
-                    let _ = (f.points(0), f.points(1), f.by_name(b"A"));
+                if let Some(f) = TrueType::parse(&Blob::new(Arc::new(d)), 0) {
+                    let _ = (f.outline(0), f.outline(1), f.by_name(b"A"));
                     for m in &f.maps {
                         f.lookup(m, 65);
                     }

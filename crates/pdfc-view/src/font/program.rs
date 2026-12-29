@@ -23,7 +23,7 @@ impl Program {
         let blob = Blob::new(data);
         let d = blob.bytes();
         if is_sfnt(d) {
-            let sfnt = TrueType::parse(blob, number)?;
+            let sfnt = TrueType::parse(&blob, number)?;
             if sfnt.cff.is_empty() {
                 return Some(Self::TrueType(sfnt));
             }
@@ -43,7 +43,7 @@ impl Program {
             .map(Self::Type1)
             .or_else(|| Cff::parse(&blob).map(Self::Cff))
             .or_else(|| {
-                let sfnt = TrueType::parse(blob, 0)?;
+                let sfnt = TrueType::parse(&blob, 0)?;
                 sfnt.cff.is_empty().then_some(Self::TrueType(sfnt))
             })
     }
