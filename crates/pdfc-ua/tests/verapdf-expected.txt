@@ -179,6 +179,26 @@ ua1-compact-names-missing: 7.21.4.2-1
 ua1-compact-names-extra: 7.21.4.2-1
 ua1-compact-names-notdef:
 ua1-compact-missing-glyph: 7.21.4.1-2, 7.21.5-1
+ua1-title-plain: 7.1-9
+ua1-title-without-language: 7.1-9
+ua1-title-in-bag: 7.1-9
+ua1-widget-place-description: 7.18.1-3
+ua1-popup-beside-page:
+ua1-span-covers-row: 7.2-43
+ua1-standard-font-own-encoding: 7.21.4.1-1
+ua1-standard-font-differences: 7.21.4.1-1
+ua1-standard-font-control-code: 7.21.4.1-1, 7.21.7-2, 7.21.8-1
+ua1-other-font-own-encoding: 7.21.4.1-1, 7.21.7-1
+ua1-standard-font-symbols: 7.21.4.1-1, 7.21.7-1
+ua1-name-by-rule: 7.21.4.1-1, 7.21.7-1
+ua1-name-with-ending: 7.21.4.1-1, 7.21.7-1
+ua1-name-of-ligature: 7.21.4.1-1, 7.21.7-1
+ua1-name-of-dingbat: 7.21.4.1-1
+ua1-compact-control-code: 7.21.5-1, 7.21.7-2, 7.21.8-1
+ua1-compact-without-kind: 7.21.4.1-1
+ua1-compact-of-other-kind: 7.21.4.1-1
+ua1-type-3-other-code: 7.21.4.1-2, 7.21.5-1, 7.21.7-1
+ua1-private-use-artifact:
 ua1-no-tab-order: 7.18.3-1
 ua1-tab-order-rows: 7.18.3-1
 ua1-tab-order-widgets: 7.18.3-1
@@ -519,6 +539,26 @@ ua2-compact-names-missing:
 ua2-compact-names-extra:
 ua2-compact-names-notdef:
 ua2-compact-missing-glyph: 8.4.5.5.1-2, 8.4.5.6-1
+ua2-title-plain: 8.11.1-1
+ua2-title-without-language: 8.11.1-1
+ua2-title-in-bag: 8.11.1-1
+ua2-widget-place-description:
+ua2-popup-beside-page:
+ua2-span-covers-row: 8.2.5.26-4
+ua2-standard-font-own-encoding: 8.4.5.5.1-1
+ua2-standard-font-differences: 8.4.5.5.1-1
+ua2-standard-font-control-code: 8.4.5.5.1-1, 8.4.5.8-2, 8.4.5.9-1
+ua2-other-font-own-encoding: 8.4.5.5.1-1, 8.4.5.8-1
+ua2-standard-font-symbols: 8.4.5.5.1-1, 8.4.5.8-1
+ua2-name-by-rule: 8.4.5.5.1-1, 8.4.5.8-1
+ua2-name-with-ending: 8.4.5.5.1-1, 8.4.5.8-1
+ua2-name-of-ligature: 8.4.5.5.1-1, 8.4.5.8-1
+ua2-name-of-dingbat: 8.4.5.5.1-1
+ua2-compact-control-code: 8.4.5.6-1, 8.4.5.8-2, 8.4.5.9-1
+ua2-compact-without-kind: 8.4.5.5.1-1
+ua2-compact-of-other-kind: 8.4.5.5.1-1
+ua2-type-3-other-code: 8.4.5.5.1-2, 8.4.5.6-1, 8.4.5.8-1
+ua2-private-use-artifact: 8.4.3-1
 ua2-no-tab-order: 8.9.3.3-1
 ua2-tab-order-rows: 8.9.3.3-1
 ua2-tab-order-widgets:

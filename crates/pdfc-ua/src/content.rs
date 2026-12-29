@@ -11,6 +11,7 @@ use pdfc_text::PredefinedCMap;
 
 use crate::Checker;
 use crate::cmap::{CMap, Code};
+use crate::fonts::SimpleEncoding;
 use crate::report::Place;
 use crate::rules::Rule;
 use crate::structure::has_private_use;
@@ -333,7 +334,7 @@ impl<'a> Walk<'_, 'a> {
         else {
             return;
         };
-        let real = self.checker.is_ua2() && self.whole && !mark.artifact && !mark.replaced;
+        let real = self.checker.is_ua2() && self.whole && !mark.replaced;
         let shown = if self.text.invisible {
             &mut font.invisible
         } else {
@@ -518,7 +519,7 @@ impl<'a> Walk<'_, 'a> {
 }
 
 /// How the codes of a font are read from strings.
-fn splitting(doc: &pdfc_core::Document<'_>, font: &Dictionary<'_>) -> Splitting {
+pub(crate) fn splitting(doc: &pdfc_core::Document<'_>, font: &Dictionary<'_>) -> Splitting {
     let composite = font
         .get_deref(b"Subtype", doc)
         .and_then(Object::as_name)
@@ -701,7 +702,7 @@ impl<'a> Checker<'a> {
             .get_deref(b"Resources", document)
             .and_then(Object::as_dict)
             .ok();
-        let (encoding, _) = self.simple_encoding(dict);
+        let (encoding, _) = SimpleEncoding::read(document, dict);
         let streams: Vec<&'a Stream<'a>> = font
             .painted
             .iter()

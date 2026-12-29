@@ -15,7 +15,7 @@ cargo add pdfc --features pdf,read
 | `pdf` | Open, repair, decrypt, merge, split, edit and save PDFs | `pdfc-core`, `pdfc-crypto`, `pdfc-ops` |
 | `read` | Extract text and outlines, and turn pages into images | `pdfc-core`, `pdfc-content`, `pdfc-text`, `pdfc-render`, `pdfc-raster` |
 | `create` | Build new PDFs with text, drawings, images and fonts, tagged for screen readers if you like | `pdfc-build` |
-| `accessibility` | Read a PDF's tags and check it against PDF/UA (not in 0.1.0 yet) | `pdfc-core`, `pdfc-ua` |
+| `accessibility` | Read a PDF's tags, check it against PDF/UA, and tag a file that has none (not in 0.1.0 yet) | `pdfc-core`, `pdfc-ua` |
 | `compress` | Shrink PDFs and convert them to PDF/A | `pdfc-compress` |
 | `images` | JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles | `pdfc-jpeg`, `pdfc-png`, `pdfc-webp`, `pdfc-jpx`, `pdfc-jbig2`, `pdfc-ccitt`, `pdfc-color` |
 | `fonts` | Fonts, text shaping and character encodings | `pdfc-font`, `pdfc-shape`, `pdfc-encoding` |

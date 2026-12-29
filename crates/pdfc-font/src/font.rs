@@ -640,9 +640,7 @@ impl CffProgram {
             cid
         } else {
             let target = name.ok_or(FontError::Invalid("missing glyph name"))?;
-            (0..=u16::MAX)
-                .take_while(|&i| self.font.string(&self.data, i).is_some())
-                .find(|&i| self.font.string(&self.data, i) == Some(target))
+            self.font.sid(&self.data, target)
         }
         .ok_or(FontError::Invalid("missing SID"))?;
         self.font

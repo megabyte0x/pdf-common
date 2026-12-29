@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use pdfc_core::{Dictionary, Object, Stream};
+use pdfc_core::{Dictionary, Document, Object, Stream};
 use pdfc_encoding::pdf::{BuiltinEncoding, GlyphList, glyph_name_to_unicode};
 use pdfc_font::{CffProgram, Font, GlyphId, Limits, Tag};
 
@@ -25,6 +25,22 @@ const WIDTH_TOLERANCE: f32 = 1.0;
 /// Font descriptor flag of fonts with characters outside the standard Latin
 /// set.
 const SYMBOLIC: i64 = 1 << 2;
+
+/// The standard fonts with the standard encoding.
+const STANDARD_LATIN: [&[u8]; 12] = [
+    b"Courier",
+    b"Courier-Bold",
+    b"Courier-BoldOblique",
+    b"Courier-Oblique",
+    b"Helvetica",
+    b"Helvetica-Bold",
+    b"Helvetica-BoldOblique",
+    b"Helvetica-Oblique",
+    b"Times-Bold",
+    b"Times-BoldItalic",
+    b"Times-Italic",
+    b"Times-Roman",
+];
 
 enum Program {
     Sfnt(Box<Font<'static>>),
@@ -120,14 +136,57 @@ fn lookup(table: &[u8], code: u16) -> Option<u16> {
 }
 
 /// Widths of a CID font: `/W` and `/DW`.
-struct CidWidths {
+#[derive(Debug)]
+pub(crate) struct CidWidths {
     /// First CID, last CID, width; sorted.
     runs: Vec<(u32, u32, f32)>,
     default: f32,
 }
 
 impl CidWidths {
-    fn of(&self, cid: u32) -> f32 {
+    pub(crate) fn read(document: &Document<'_>, font: &Dictionary<'_>) -> Self {
+        let number = |object: &Object<'_>| document.dereference(object).as_f64().ok();
+        let mut widths = Self {
+            runs: Vec::new(),
+            default: font
+                .get_deref(b"DW", document)
+                .and_then(Object::as_f64)
+                .unwrap_or(1000.0) as f32,
+        };
+        let Ok(entries) = font.get_deref(b"W", document).and_then(Object::as_array) else {
+            return widths;
+        };
+        let mut entries = entries.iter();
+        while let Some(first) = entries.next() {
+            let (Some(first), Some(next)) = (number(first), entries.next()) else {
+                break;
+            };
+            let first = first as u32;
+            if let Ok(list) = document.dereference(next).as_array() {
+                for (cid, width) in (first..).zip(list) {
+                    if widths.runs.len() == WIDTHS_MAX {
+                        break;
+                    }
+                    if let Some(width) = number(width) {
+                        widths.runs.push((cid, cid, width as f32));
+                    }
+                }
+            } else {
+                let (Some(last), Some(width)) = (number(next), entries.next().and_then(number))
+                else {
+                    break;
+                };
+                if widths.runs.len() == WIDTHS_MAX {
+                    break;
+                }
+                widths.runs.push((first, last as u32, width as f32));
+            }
+        }
+        widths.runs.sort_by_key(|run| run.0);
+        widths
+    }
+
+    pub(crate) fn of(&self, cid: u32) -> f32 {
         let after = self.runs.partition_point(|run| run.0 <= cid);
         self.runs[..after]
             .last()
@@ -137,12 +196,66 @@ impl CidWidths {
 }
 
 /// Encoding of a simple font.
+#[derive(Debug)]
 pub(crate) struct SimpleEncoding<'a> {
     base: Option<BuiltinEncoding>,
     differences: BTreeMap<u8, &'a [u8]>,
 }
 
-impl SimpleEncoding<'_> {
+impl<'a> SimpleEncoding<'a> {
+    /// The encoding of a simple font, and the name of its base encoding.
+    pub(crate) fn read(
+        document: &'a Document<'a>,
+        font: &'a Dictionary<'a>,
+    ) -> (Self, Option<&'a [u8]>) {
+        let mut encoding = Self {
+            base: None,
+            differences: BTreeMap::new(),
+        };
+        let mut named = None;
+        match font.get_deref(b"Encoding", document) {
+            Ok(Object::Name(name)) => named = Some(name.as_slice()),
+            Ok(Object::Dictionary(dict)) => {
+                named = dict
+                    .get_deref(b"BaseEncoding", document)
+                    .and_then(Object::as_name)
+                    .ok();
+                let mut code = 0i64;
+                if let Ok(items) = dict
+                    .get_deref(b"Differences", document)
+                    .and_then(Object::as_array)
+                {
+                    for item in items {
+                        match document.dereference(item) {
+                            Object::Integer(next) => code = *next,
+                            Object::Name(name) => {
+                                if let Ok(code) = u8::try_from(code) {
+                                    encoding.differences.insert(code, name);
+                                }
+                                code = code.saturating_add(1);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        encoding.base = named.and_then(BuiltinEncoding::for_pdf_name);
+        (encoding, named)
+    }
+
+    /// The name of a code as shown. A code that a known encoding leaves out
+    /// shows `.notdef`.
+    fn shown_name(&self, code: u8) -> Option<&str> {
+        self.name(code).or(self.base.map(|_| ".notdef"))
+    }
+
+    /// Names codes as the standard encoding does where the font says nothing.
+    pub(crate) fn default_to_standard(&mut self) {
+        self.base = self.base.or(Some(BuiltinEncoding::Standard));
+    }
+
     pub(crate) fn name(&self, code: u8) -> Option<&str> {
         match self.differences.get(&code) {
             Some(name) => std::str::from_utf8(name).ok(),
@@ -172,7 +285,30 @@ fn is_subset(name: &[u8]) -> bool {
     name.get(6) == Some(&b'+') && name[..6].iter().all(u8::is_ascii_uppercase)
 }
 
-fn unicode_of_name(name: &str) -> Option<Vec<u16>> {
+/// The value of a glyph name that the Adobe Glyph List has. Names that only
+/// follow its rules, such as `uni4E00` or `a.alt`, do not count: many readers
+/// know the list alone.
+fn listed_name(name: &str) -> Option<Vec<u16>> {
+    let digits = name.strip_prefix("uni").or(name.strip_prefix('u'));
+    let is_rule = name.contains(['.', '_'])
+        || digits.is_some_and(|digits| {
+            digits.len() >= 4
+                && digits
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'A'..=b'F'))
+        });
+    if is_rule {
+        return None;
+    }
+    unicode_of_name(name).or_else(|| {
+        // The names of dingbats, `a1` to `a206`.
+        let mut text = String::new();
+        glyph_name_to_unicode(name, GlyphList::ZapfDingbats, &mut text);
+        (!text.is_empty()).then(|| text.encode_utf16().collect())
+    })
+}
+
+pub(crate) fn unicode_of_name(name: &str) -> Option<Vec<u16>> {
     let mut text = String::new();
     glyph_name_to_unicode(name, GlyphList::Agl, &mut text);
     (!text.is_empty()).then(|| text.encode_utf16().collect())
@@ -223,18 +359,29 @@ impl<'a> Checker<'a> {
     }
 
     /// The embedded program of a font descriptor: `Ok(None)` when the font
-    /// is not embedded.
+    /// is not embedded. `compact` are the subtypes that a `FontFile3` may
+    /// have.
     fn program<'p>(
         &mut self,
         descriptor: Option<&'a Dictionary<'a>>,
+        compact: &[&[u8]],
         place: Place,
         programs: &'p mut Programs<'a>,
     ) -> Result<Option<&'p Program>, ()> {
         let document = self.document;
         let Some(stream) = descriptor.and_then(|descriptor| {
-            [b"FontFile2".as_slice(), b"FontFile3", b"FontFile"]
+            [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
                 .iter()
                 .find_map(|key| descriptor.get_deref(key, document).ok()?.as_stream().ok())
+                .filter(|stream| {
+                    descriptor.has(b"FontFile")
+                        || descriptor.has(b"FontFile2")
+                        || stream
+                            .dict
+                            .get_deref(b"Subtype", document)
+                            .and_then(Object::as_name)
+                            .is_ok_and(|kind| compact.contains(&kind))
+                })
         }) else {
             return Ok(None);
         };
@@ -277,7 +424,12 @@ impl<'a> Checker<'a> {
             .get_deref(b"FontDescriptor", document)
             .and_then(Object::as_dict)
             .ok();
-        let program = self.program(descriptor, place, programs);
+        let program = self.program(
+            descriptor,
+            &[b"CIDFontType0C", b"OpenType"],
+            place,
+            programs,
+        );
         if matches!(program, Ok(None)) && !font.painted.is_empty() {
             self.report.add(Rule::FontNotEmbedded, place);
         }
@@ -322,13 +474,17 @@ impl<'a> Checker<'a> {
             // The CIDs of one collection say nothing in a font for another.
             return;
         }
-        let widths = self.cid_widths(descendant);
+        let widths = CidWidths::read(document, descendant);
         let cid_of = |code: Code| match &font.splitting {
             Splitting::Mapped(map) => map.cid(code).unwrap_or(0),
             Splitting::Predefined(map) => map.cid(code).map_or(0, u32::from),
             _ => code.1,
         };
         let look = |code: Code| {
+            // Without a program, nothing is known to be missing.
+            let Ok(Some(program)) = &program else {
+                return Shown::default();
+            };
             if let Splitting::Predefined(map) = &font.splitting
                 && map.cid(code).is_none()
             {
@@ -342,9 +498,6 @@ impl<'a> Checker<'a> {
             let mut shown = Shown {
                 notdef: cid == 0,
                 ..Shown::default()
-            };
-            let Ok(Some(program)) = &program else {
-                return shown;
             };
             let glyph = match (&glyph_map, true_type) {
                 (Some(map), true) => {
@@ -474,49 +627,6 @@ impl<'a> Checker<'a> {
         fits
     }
 
-    fn cid_widths(&self, font: &Dictionary<'_>) -> CidWidths {
-        let document = self.document;
-        let number = |object: &Object<'_>| document.dereference(object).as_f64().ok();
-        let mut widths = CidWidths {
-            runs: Vec::new(),
-            default: font
-                .get_deref(b"DW", document)
-                .and_then(Object::as_f64)
-                .unwrap_or(1000.0) as f32,
-        };
-        let Ok(entries) = font.get_deref(b"W", document).and_then(Object::as_array) else {
-            return widths;
-        };
-        let mut entries = entries.iter();
-        while let Some(first) = entries.next() {
-            let (Some(first), Some(next)) = (number(first), entries.next()) else {
-                break;
-            };
-            let first = first as u32;
-            if let Ok(list) = document.dereference(next).as_array() {
-                for (cid, width) in (first..).zip(list) {
-                    if widths.runs.len() == WIDTHS_MAX {
-                        break;
-                    }
-                    if let Some(width) = number(width) {
-                        widths.runs.push((cid, cid, width as f32));
-                    }
-                }
-            } else {
-                let (Some(last), Some(width)) = (number(next), entries.next().and_then(number))
-                else {
-                    break;
-                };
-                if widths.runs.len() == WIDTHS_MAX {
-                    break;
-                }
-                widths.runs.push((first, last as u32, width as f32));
-            }
-        }
-        widths.runs.sort_by_key(|run| run.0);
-        widths
-    }
-
     fn check_simple(
         &mut self,
         font: &FontUse<'a>,
@@ -535,17 +645,30 @@ impl<'a> Checker<'a> {
         let program = if type_3 {
             Ok(None)
         } else {
-            self.program(descriptor, place, programs)
+            self.program(descriptor, &[b"Type1C", b"OpenType"], place, programs)
         };
         if !type_3 && matches!(program, Ok(None)) && !font.painted.is_empty() {
             self.report.add(Rule::FontNotEmbedded, place);
         }
-        let (mut encoding, base_named) = self.simple_encoding(font.dict);
+        let (mut encoding, base_named) = SimpleEncoding::read(document, font.dict);
         let symbolic = descriptor
             .and_then(|descriptor| descriptor.get_deref(b"Flags", document).ok()?.as_i64().ok())
             .is_some_and(|flags| flags & SYMBOLIC != 0);
         if kind == b"TrueType" && !symbolic && font.dict.has(b"Encoding") {
-            encoding.base = encoding.base.or(Some(BuiltinEncoding::Standard));
+            encoding.default_to_standard();
+        }
+        let base_font = font
+            .dict
+            .get_deref(b"BaseFont", document)
+            .and_then(Object::as_name)
+            .unwrap_or_default();
+        // Of fonts that are not embedded, these are known.
+        if kind == b"Type1"
+            && !symbolic
+            && matches!(program, Ok(None))
+            && STANDARD_LATIN.contains(&base_font)
+        {
+            encoding.default_to_standard();
         }
         let maps = match &program {
             Ok(Some(Program::Sfnt(program))) => Some(CharacterMaps::read(program)),
@@ -563,11 +686,7 @@ impl<'a> Checker<'a> {
         }
         if let (Ok(Some(program)), Some(descriptor)) = (&program, descriptor)
             && kind != b"TrueType"
-            && font
-                .dict
-                .get_deref(b"BaseFont", document)
-                .and_then(Object::as_name)
-                .is_ok_and(is_subset)
+            && is_subset(base_font)
             && let Ok(listed) = descriptor
                 .get_deref(b"CharSet", document)
                 .and_then(Object::as_str)
@@ -629,19 +748,32 @@ impl<'a> Checker<'a> {
                 };
             }
         }
+        // The glyphs of a Type 3 font are in the document.
+        let drawn = font
+            .dict
+            .get_deref(b"CharProcs", document)
+            .and_then(Object::as_dict)
+            .ok();
         let look = |code: Code| {
             let byte = code.1 as u8;
             let mut shown = Shown {
-                notdef: encoding.name(byte) == Some(".notdef"),
+                notdef: encoding.shown_name(byte) == Some(".notdef"),
                 ..Shown::default()
             };
+            if type_3 && !shown.notdef {
+                let name = encoding.name(byte).unwrap_or_default();
+                if !drawn.is_some_and(|drawn| drawn.has(name.as_bytes())) {
+                    shown.present = Some(false);
+                    shown.widths = Some((width_of(byte), 0.0));
+                }
+            }
             let Ok(Some(program)) = &program else {
                 return shown;
             };
             if let Program::Type1(program) = program {
-                let name = encoding.name(byte).or_else(|| program.encoded(byte));
-                let name = name.filter(|name| *name != ".notdef" && program.has(name));
-                shown.present = Some(name.is_some());
+                let name = encoding.name(byte).unwrap_or_else(|| program.encoded(byte));
+                let name = Some(name).filter(|name| *name != ".notdef" && program.has(name));
+                shown.present = Some(name.is_some() || shown.notdef);
                 shown.widths = name
                     .and_then(|name| program.width(name))
                     .map(|own| (width_of(byte), own));
@@ -653,15 +785,15 @@ impl<'a> Checker<'a> {
                 Program::Cff(program) => program.pdf_width(glyph.unwrap_or(GlyphId(0))).ok(),
                 Program::Type1(_) => None,
             };
-            shown.present = Some(glyph.is_some_and(|glyph| glyph.0 != 0));
+            shown.present = Some(shown.notdef || glyph.is_some_and(|glyph| glyph.0 != 0));
             shown.widths = width.map(|width| (width_of(byte), width));
             shown
         };
         // Without an encoding in the document, the program names its glyphs.
         let name_of = |code: u8| {
-            encoding.name(code).or_else(|| match &program {
+            encoding.shown_name(code).or_else(|| match &program {
                 Ok(Some(Program::Cff(program))) => program.glyph_name(glyphs[usize::from(code)]?),
-                Ok(Some(Program::Type1(program))) => program.encoded(code),
+                Ok(Some(Program::Type1(program))) => Some(program.encoded(code)),
                 _ => None,
             })
         };
@@ -672,7 +804,10 @@ impl<'a> Checker<'a> {
             |code| {
                 to_unicode
                     .and_then(|map| map.text(code))
-                    .or_else(|| unicode_of_name(name_of(code.1 as u8)?))
+                    .or_else(|| match name_of(code.1 as u8)? {
+                        ".notdef" => Some(vec![0]),
+                        name => listed_name(name),
+                    })
             },
             false,
             &mut found,
@@ -680,49 +815,6 @@ impl<'a> Checker<'a> {
         for rule in found {
             self.report.add(rule, place);
         }
-    }
-
-    /// The encoding of a simple font, and the name of its base encoding.
-    pub(crate) fn simple_encoding(
-        &self,
-        font: &'a Dictionary<'a>,
-    ) -> (SimpleEncoding<'a>, Option<&'a [u8]>) {
-        let document = self.document;
-        let mut encoding = SimpleEncoding {
-            base: None,
-            differences: BTreeMap::new(),
-        };
-        let mut named = None;
-        match font.get_deref(b"Encoding", document) {
-            Ok(Object::Name(name)) => named = Some(name.as_slice()),
-            Ok(Object::Dictionary(dict)) => {
-                named = dict
-                    .get_deref(b"BaseEncoding", document)
-                    .and_then(Object::as_name)
-                    .ok();
-                let mut code = 0i64;
-                if let Ok(items) = dict
-                    .get_deref(b"Differences", document)
-                    .and_then(Object::as_array)
-                {
-                    for item in items {
-                        match document.dereference(item) {
-                            Object::Integer(next) => code = *next,
-                            Object::Name(name) => {
-                                if let Ok(code) = u8::try_from(code) {
-                                    encoding.differences.insert(code, name);
-                                }
-                                code = code.saturating_add(1);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-        encoding.base = named.and_then(BuiltinEncoding::for_pdf_name);
-        (encoding, named)
     }
 
     fn check_true_type(

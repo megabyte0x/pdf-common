@@ -1,5 +1,5 @@
-//! Checks for PDF/UA, the standard for accessible PDF, and a reader for the
-//! structure tree they rest on.
+//! Checks for PDF/UA, the standard for accessible PDF, a reader for the
+//! structure tree they rest on, and [`tagging`] for documents without one.
 //!
 //! [`check`] holds a tagged document against PDF/UA-1 (ISO 14289-1) or
 //! PDF/UA-2 (ISO 14289-2) and lists the broken rules with their places:
@@ -51,6 +51,7 @@ mod report;
 mod rules;
 mod structure;
 mod table;
+pub mod tagging;
 mod tree;
 mod type1;
 

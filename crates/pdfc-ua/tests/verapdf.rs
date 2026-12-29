@@ -106,15 +106,11 @@ const DIFFERENCES: &[(&str, &str, &str)] = &[
     ),
     ("ua2-type-1-hex", "", "as in PDF/UA-1"),
     (
-        "ua1-type-1-own-encoding-other",
-        "7.21.4.1-2, 7.21.7-1",
-        "a code without a glyph name has no Unicode value; veraPDF takes it for U+0000",
+        "ua1-span-covers-row",
+        "",
+        "merged cells fill the row; veraPDF asks for a cell in it all the same",
     ),
-    (
-        "ua2-type-1-own-encoding-other",
-        "8.4.5.5.1-2, 8.4.5.8-1",
-        "as in PDF/UA-1",
-    ),
+    ("ua2-span-covers-row", "", "as in PDF/UA-1"),
     (
         "ua2-link-element-destination",
         "8.2.5.20-2",
