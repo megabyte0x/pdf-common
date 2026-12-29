@@ -233,6 +233,16 @@ impl<'a> Style<'a> {
                 b"OP" | b"op" | b"SA" | b"TK" | b"AIS" => {
                     let _ = doc.dereference(value).as_bool()?;
                 }
+                // PDF 2.0. Colors are converted without black point
+                // compensation whatever this asks for.
+                b"UseBlackPtComp" => {
+                    if !matches!(
+                        doc.dereference(value).as_name()?,
+                        b"ON" | b"OFF" | b"Default"
+                    ) {
+                        return Err(invalid("UseBlackPtComp"));
+                    }
+                }
                 b"OPM" => {
                     if !matches!(doc.dereference(value).as_i64()?, 0 | 1) {
                         return Err(invalid("OPM"));

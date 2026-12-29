@@ -1,0 +1,152 @@
+# Accessible PDF: PDF/UA and PDF 2.0
+
+> This is newer than the 0.1.0 crates on crates.io. Until the next version, use it from this repository.
+
+An accessible PDF carries a second, hidden description of its pages: which text is a heading, which cells head a table, what a picture shows, and in which order to read it all. Screen readers, reflowing viewers and braille displays use that description, called *tags*. PDF/UA is the ISO standard for getting it right.
+
+- **PDF/UA-1** (ISO 14289-1) builds on PDF 1.7. Most tools and laws mean this one.
+- **PDF/UA-2** (ISO 14289-2:2024) builds on PDF 2.0.
+
+pdf-common can create tagged files, keep the tags through merging and page extraction, and check a file against either part.
+
+**No software can declare a PDF accessible.** The Matterhorn Protocol, the PDF Association's checklist for PDF/UA-1, has 136 failure conditions. 87 can be tested by software and 47 need a person: does the description fit the picture, is the reading order right? (The other two have no specific test.) `pdfc_ua::HUMAN_CHECKS` lists what is left for a person.
+
+## Create
+
+```rust
+use pdfc_build::{Artifact, Builder, Role, UaPart};
+
+fn report(font: &[u8]) -> pdfc_build::Result<Vec<u8>> {
+    let mut pdf = Builder::new();
+    let document = pdf.start_tagging(UaPart::Ua1, "Yearly report", "en")?;
+    let page = pdf.add_page(595., 842.)?;
+    let face = pdf.embed_font(font, "Yearly report 1")?;
+
+    let heading = pdf.tag(document, Role::Heading { level: 1, title: "Yearly report" })?;
+    pdf.select_tag(heading)?;
+    pdf.text(page, &face, 18., [60., 760.], [0.; 3], "Yearly report")?;
+
+    pdf.select_artifact(Artifact::Footer)?;
+    pdf.text(page, &face, 9., [60., 40.], [0.; 3], "1")?;
+    pdf.save()
+}
+```
+
+Everything drawn after `select_tag` belongs to that tag. Page numbers and decoration go to an artifact, which screen readers skip. Drawing without choosing one of the two is an error, so nothing is left untagged by accident. The standard 14 fonts are refused, because PDF/UA wants embedded fonts.
+
+There are tags for parts, sections, headings, paragraphs, quotes, code, lists, tables, captions, links, footnotes, figures and formulas. Headings become bookmarks. Lists only take list items, table rows only cells, and figures must have a description. `html_to_tagged_pdf` does all this for the HTML that `html_to_pdf` accepts.
+
+Not available: form fields, annotations other than links, embedded pages, and tagging a file that already exists. A builder that never calls `start_tagging` writes the same bytes as before.
+
+## Merge and extract
+
+`merge_pdfs` and `extract_pages` in `pdfc-ops` keep the tags, bookmarks, named destinations and languages of tagged files. Nothing needs to be switched on. When only some of the pages are taken, elements without content left are dropped, and links to missing pages go with them.
+
+- Merging tagged with untagged files is refused, because the result would pretend to be tagged throughout.
+- A merged file claims PDF/UA only when every input does, for the same part. An extract never claims it, because a part of a document can break rules that the whole keeps, such as the order of heading levels. Run `check` on it.
+- `split_ranges` and `PageExtractor` keep the tags as well. The other split functions (`PageSubsetter`, `split_every`, `split_by_ranges`, `extract_range`, `split_by_bookmarks`) still drop them.
+
+## Check
+
+```rust
+use pdfc_core::Document;
+use pdfc_ua::{Standard, check};
+
+fn problems(pdf: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    let document = Document::load(pdf)?;
+    let report = check(&document, Standard::Ua1);
+    for finding in &report.findings {
+        let code = finding.rule.code(report.standard).unwrap_or("");
+        println!("{code}: {} ({} times)", finding.rule.summary(), finding.count);
+    }
+    for skipped in &report.skipped {
+        println!("not checked: {}", skipped.reason);
+    }
+    Ok(())
+}
+```
+
+A code such as `7.1-3` is the clause of the standard and the number of the test in veraPDF, so results can be compared line by line. `Rule::checkpoint` gives the Matterhorn checkpoint.
+
+| Area | Checked |
+| --- | --- |
+| Document | Version, title and its display, language, tagging flags, PDF/UA identifier, encryption permissions, bookmarks, dynamic forms, embedded files |
+| Structure | Standard types and role maps, namespaces, nesting of elements, heading levels, tables with their headers and spans, lists, notes, figures and formulas with descriptions, languages |
+| Content | Every piece tagged or an artifact, marks matching the structure tree, languages of marked text |
+| Fonts | Embedded programs, widths, glyphs that exist, encodings, CMaps, Unicode values |
+| Annotations | Tags, descriptions, tab order, links, form fields, media clips |
+
+Reported as skipped, so the report doesn't pass: Type 1 font programs, the predefined Chinese, Japanese and Korean CMaps, and anything beyond a [resource limit](TIGERSTYLE.md).
+
+Not checked and not reported:
+
+- content inside tiling patterns and Type 3 glyphs;
+- for PDF/UA-2: containment rules that depend on whether a link, annotation, form, caption or note groups blocks; whole structure destinations of links in one element; private-use characters in strings outside the structure; rich text that differs from its plain text; descriptions of ink, stamp, screen, 3D and rich media annotations.
+
+### Compared with veraPDF
+
+[veraPDF](https://verapdf.org) is the open validator the PDF Association supports. It served as an independent reference and is not part of any crate.
+
+- 492 small documents, each with one mistake, for both parts: the same rules are reported for 481. The other 11 differ on purpose, each with its reason, in `crates/pdfc-ua/tests/verapdf.rs`.
+- 17 files made by Typst, WeasyPrint and LibreOffice, held against both parts: no difference.
+- Files created by pdf-common, and merges of files that pass, pass veraPDF for the part they claim.
+
+To repeat the comparison after changing the documents:
+
+```sh
+cd crates/pdfc-bench/helpers/accessibility
+mvn dependency:copy-dependencies -DoutputDirectory=/tmp/ua-lib
+mkdir /tmp/ua-cases
+PDFC_UA_CASES=/tmp/ua-cases cargo test -p pdfc-ua --test verapdf
+java -cp '/tmp/ua-lib/*' Verdicts.java /tmp/ua-cases > ../../../pdfc-ua/tests/verapdf-expected.txt
+```
+
+## PDF 2.0
+
+| Feature | Today |
+| --- | --- |
+| Open files that say 2.0, in the header or the catalog | Yes |
+| AES-256 encryption (revision 6) | Read and write. Passwords aren't normalized (SASLprep) |
+| UTF-8 text strings | Yes |
+| Structure namespaces and structure destinations | Created, kept when merging, and checked |
+| Containment rules for tags (ISO/TS 32005) | Checked, except the cases named above |
+| Black point compensation | Accepted and ignored when rendering |
+| Page-level output intents, black point aware color, spectral data | No |
+| Associated files, document parts, rich media, geospatial data | Kept where a file is only rewritten. No interface for them |
+| Digital signatures, AES-GCM and integrity protection (ISO/TS 32003 and 32004) | No |
+
+Files are written as PDF 2.0 only for PDF/UA-2.
+
+## Speed
+
+Untagged files take the same path as before. The 46 existing jobs that touch the changed crates (loading, merging, splitting, creating, fonts, reading and drawing) ran in seven rounds, old and new code in turns: the average is unchanged (1.00×), and every job is within 3% either way.
+
+| Job | pdf-common | Target | Speedup | For comparison |
+| --- | ---: | ---: | ---: | --- |
+| Create a tagged report, 1 page | 0.57 ms | krilla 0.79 ms | 1.4× | iText 4.36 ms (7.6×) |
+| Create a tagged report, 20 pages | 3.99 ms | krilla 8.13 ms | 2.0× | iText 68.4 ms (17×) |
+| Create a tagged report, 200 pages | 38.4 ms | krilla 78.3 ms | 2.0× | iText 800 ms (21×) |
+| Merge 2 tagged files of 20 pages | 6.61 ms | PDFBox 16.7 ms | 2.5× | iText 9.39 ms (1.4×); qpdf, tags lost 3.51 ms (0.53×) |
+| Merge 20 tagged files of 20 pages | 78.0 ms | PDFBox 182 ms | 2.3× | iText 109 ms (1.4×); qpdf, tags lost 40.8 ms (0.52×) |
+| Extract 100 of 200 tagged pages | 28.1 ms | PDFBox 86.3 ms | 3.1× | iText 31.9 ms (1.1×) |
+| Check for PDF/UA-1, 20 pages | 3.55 ms | veraPDF 127 ms | 35.7× | pdfua, 12 rules 39.7 ms (11×) |
+| Check for PDF/UA-1, 200 pages | 34.7 ms | veraPDF 1,394 ms | 40.2× | pdfua, 12 rules 418 ms (12×) |
+| Check krilla's file for PDF/UA-1, 20 pages | 3.98 ms | veraPDF 138 ms | 34.6× | pdfua, 12 rules 56.2 ms (14×) |
+| Check for PDF/UA-2, 20 pages | 3.71 ms | veraPDF 154 ms | 41.4× |  |
+| Open and read the structure tree, 200 pages | 11.0 ms | PDFBox 42.5 ms | 3.9× |  |
+
+Speedup is the other tool's time divided by ours, and below 1× means it is faster than pdf-common.
+
+- **Slower than qpdf:** qpdf merges the same files in about half the time, but its result has no tags left, so it isn't accessible any more.
+- **Below the 1.5× goal:** the one-page report. About 0.4 of its 0.57 ms doesn't depend on the number of pages, such as embedding the font.
+- **What tags cost:** the same report without tags takes 0.44, 1.7 and 12.9 ms, so tagging makes creation 1.3 to 3 times slower. The 200 pages hold 12,601 elements. The file grows from 127 KB to 381 KB; krilla's is 1.7 MB.
+- **WebAssembly size:** `pdfc-wasm` merges tagged files too, so the module grows from 566 to 769 KB (183 to 239 KB with gzip).
+- **What a check compares:** pdfc-ua covers the rules [described above](#check), and veraPDF covers all rules of its profile. The files in the table pass both.
+
+Method: Intel Xeon (AVX-512), 4 vCPUs in a cloud VM, 15 GB RAM, Ubuntu 24.04, Rust 1.100.1, OpenJDK 21.0.13, Python 3.13, on 2026-12-29. Times are the mean of two full runs' medians; the PDF/UA-2 row is one run. The runs agreed within 5%, except iText's extraction at 11%. Java and Python tools ran in warm processes that timed themselves, Java after eight seconds of warm-up. Reports made by pdf-common and krilla hold the same pages, structure and text, which `accessibility_parity.rs` tests. Every reference result had to keep the tags, except qpdf's. iText also lays out the text itself, so its creation times include more work.
+
+```sh
+mvn -f crates/pdfc-bench/helpers/accessibility/pom.xml dependency:copy-dependencies -DoutputDirectory=/tmp/ua-lib
+python3 -m pip install -r crates/pdfc-bench/requirements.txt
+PDFC_BENCH_JAVA_LIBS=/tmp/ua-lib cargo bench -p pdfc-bench --bench accessibility
+```

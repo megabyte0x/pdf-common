@@ -3947,6 +3947,7 @@ fn transparency_extgstate_matte_group_cs_and_pattern_stencil() {
                 ("OP", Object::Boolean(true)),
                 ("op", Object::Boolean(true)),
                 ("OPM", Object::Integer(1)),
+                ("UseBlackPtComp", Object::name("ON")),
                 ("SA", Object::Boolean(true)),
                 ("SM", Object::Real(0.02)),
                 ("TK", Object::Boolean(true)),

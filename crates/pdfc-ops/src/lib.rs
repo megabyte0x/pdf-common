@@ -18,7 +18,8 @@
 //! | text stamps, page numbers, Bates numbers, PDF watermarks | [`stamp`], [`std14`] |
 //! | redaction | [`redact`] |
 //! | bookmarks, page labels, attachments | [`outline`], [`labels`], [`attach`], [`nametree`] |
-//! | Info dictionary, XMP | [`metadata`] |
+//! | Info dictionary, XMP | [`metadata`], [`xmp`] |
+//! | tags kept by merge and extraction | [`structure`] |
 //! | fonts, images, removing annotations | [`inventory`] |
 //!
 //! Encryption on save (RC4 40/128, AES-128, AES-256 with user and owner
@@ -70,9 +71,11 @@ pub mod size;
 pub mod split;
 pub mod stamp;
 pub mod std14;
+pub mod structure;
 pub mod subset;
 mod support;
 pub mod text;
+pub mod xmp;
 pub mod xobject;
 
 pub use error::{OpsError, OpsResult};

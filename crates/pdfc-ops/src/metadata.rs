@@ -118,7 +118,7 @@ pub fn remove_xmp(document: &mut Document<'_>) -> OpsResult<()> {
     Ok(())
 }
 
-fn xml_escape(text: &str) -> String {
+pub(crate) fn xml_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

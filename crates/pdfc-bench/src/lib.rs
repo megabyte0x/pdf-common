@@ -27,6 +27,10 @@ pub mod png_images;
 /// Scenes shared by the pdfc-raster benchmarks and parity tests.
 pub mod raster;
 
+/// The tagged report for the accessibility benchmark, by pdfc-build and by
+/// krilla.
+pub mod tagged;
+
 /// Minimal safe FFI wrappers around system `HarfBuzz` and `HarfBuzz`-subset.
 #[cfg(feature = "industry-refs")]
 pub mod harfbuzz;

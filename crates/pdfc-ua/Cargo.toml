@@ -1,0 +1,24 @@
+[package]
+name = "pdfc-ua"
+description = "PDF/UA checks and a structure tree reader for tagged PDFs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+pdfc-content.workspace = true
+pdfc-core.workspace = true
+pdfc-encoding.workspace = true
+pdfc-font.workspace = true
+pdfc-ops.workspace = true
+pdfc-raster.workspace = true
+
+[dev-dependencies]
+pdfc-build.workspace = true
+pdfc-flate.workspace = true
+
+[lints]
+workspace = true

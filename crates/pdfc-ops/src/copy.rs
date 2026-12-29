@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use pdfc_core::{Dictionary, Document, Object, ObjectId};
 
-use crate::merge::MergeError;
+use crate::merge::{MergeError, NamedDestinations};
+use crate::structure::{SourceEdits, SourceStructure, StructureOutput};
 
 const CATALOG_ID: ObjectId = (1, 0);
 const PAGES_ID: ObjectId = (2, 0);
@@ -18,6 +19,8 @@ struct CopyPlan {
     id_map: HashMap<ObjectId, ObjectId>,
     /// Extra output ids of pages selected more than once.
     repeats: Vec<(ObjectId, ObjectId)>,
+    /// Source ids that stand for objects the output already has.
+    shared: HashSet<ObjectId>,
 }
 
 /// Accumulates copied pages and writes the final document.
@@ -25,6 +28,8 @@ pub(crate) struct OutputBuilder<'a> {
     objects: Vec<(ObjectId, Object<'a>)>,
     next_object_number: u32,
     page_ids: Vec<ObjectId>,
+    /// Combined tags, when the inputs are tagged.
+    structure: Option<StructureOutput<'a>>,
 }
 
 impl<'a> OutputBuilder<'a> {
@@ -33,7 +38,21 @@ impl<'a> OutputBuilder<'a> {
             objects: Vec::new(),
             next_object_number: 3,
             page_ids: Vec::new(),
+            structure: None,
         }
+    }
+
+    /// A builder that combines the tags of `languages.len()` tagged inputs,
+    /// given the catalog language of each.
+    pub(crate) fn tagged(languages: &[Option<Vec<u8>>]) -> Result<Self, MergeError> {
+        let mut builder = Self::new();
+        let ids = [
+            builder.alloc_id()?,
+            builder.alloc_id()?,
+            builder.alloc_id()?,
+        ];
+        builder.structure = Some(StructureOutput::new(languages.len(), ids, languages));
+        Ok(builder)
     }
 
     fn alloc_id(&mut self) -> Result<ObjectId, MergeError> {
@@ -55,7 +74,8 @@ impl<'a> OutputBuilder<'a> {
         selected: &[ObjectId],
     ) -> Result<(), MergeError> {
         assert_ne!(selected, []);
-        let plan = self.plan(document, all_pages, selected)?;
+        debug_assert!(self.structure.is_none());
+        let plan = self.plan(document, all_pages, selected, None)?;
         let copied = plan.id_map.iter().map(|(&o, &n)| (o, n));
         let copied: Vec<(ObjectId, ObjectId)> =
             copied.chain(plan.repeats.iter().copied()).collect();
@@ -76,7 +96,8 @@ impl<'a> OutputBuilder<'a> {
         selected: &[ObjectId],
     ) -> Result<(), MergeError> {
         assert_ne!(selected, []);
-        let plan = self.plan(&document, all_pages, selected)?;
+        debug_assert!(self.structure.is_none());
+        let plan = self.plan(&document, all_pages, selected, None)?;
         // Repeated pages are clones of an object that is moved below.
         for &(old_id, new_id) in &plan.repeats {
             if let Some(original) = document.objects.get(&old_id) {
@@ -89,6 +110,96 @@ impl<'a> OutputBuilder<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Copies the tagged pages in `selected`, each at most once, with the
+    /// structure elements and bookmarks in `source`. Objects are cloned.
+    pub(crate) fn append_tagged(
+        &mut self,
+        document: &Document<'a>,
+        all_pages: &[ObjectId],
+        selected: &[ObjectId],
+        mut source: SourceStructure<'a>,
+    ) -> Result<(), MergeError> {
+        assert_ne!(selected, []);
+        let plan = self.plan(document, all_pages, selected, Some(&source))?;
+        if !plan.repeats.is_empty() {
+            return Err(MergeError::Unsupported(
+                "repeating a page of a tagged PDF is not supported by the Rust PDF merger",
+            ));
+        }
+        let mut edits = self.begin_tagged(document, &source, &plan);
+        for (&old_id, &new_id) in &plan.id_map {
+            if plan.shared.contains(&old_id) {
+                continue;
+            }
+            let original = source
+                .take_override(old_id)
+                .or_else(|| document.objects.get(&old_id).cloned());
+            if let Some(original) = original {
+                self.push_tagged(&plan, &mut edits, (old_id, new_id), original);
+            }
+        }
+        self.finish_tagged(source, &edits, &plan);
+        Ok(())
+    }
+
+    /// Like [`OutputBuilder::append_tagged`] for a whole document, moving
+    /// its objects.
+    pub(crate) fn append_tagged_owned(
+        &mut self,
+        mut document: Document<'a>,
+        pages: &[ObjectId],
+        source: SourceStructure<'a>,
+    ) -> Result<(), MergeError> {
+        assert_ne!(pages, []);
+        let plan = self.plan(&document, pages, pages, Some(&source))?;
+        let mut edits = self.begin_tagged(&document, &source, &plan);
+        for (&old_id, &new_id) in &plan.id_map {
+            if !plan.shared.contains(&old_id)
+                && let Some(original) = document.objects.remove(&old_id)
+            {
+                self.push_tagged(&plan, &mut edits, (old_id, new_id), original);
+            }
+        }
+        self.finish_tagged(source, &edits, &plan);
+        Ok(())
+    }
+
+    fn structure(&mut self) -> &mut StructureOutput<'a> {
+        #[allow(clippy::expect_used)] // Callers use the tagged constructor.
+        self.structure.as_mut().expect("a tagged output")
+    }
+
+    fn begin_tagged(
+        &mut self,
+        document: &Document<'a>,
+        source: &SourceStructure<'a>,
+        plan: &CopyPlan,
+    ) -> SourceEdits {
+        self.structure()
+            .begin_source(document, source, |id| plan.id_map.get(&id).copied())
+    }
+
+    fn push_tagged(
+        &mut self,
+        plan: &CopyPlan,
+        edits: &mut SourceEdits,
+        (old_id, new_id): (ObjectId, ObjectId),
+        object: Object<'a>,
+    ) {
+        self.push_copy(plan, old_id, new_id, object);
+        let mut last = self.objects.pop();
+        if let Some((_, copy)) = &mut last {
+            StructureOutput::edit(edits, old_id, copy);
+        }
+        self.objects.extend(last);
+    }
+
+    fn finish_tagged(&mut self, source: SourceStructure<'a>, edits: &SourceEdits, plan: &CopyPlan) {
+        self.structure().finish_source(source, edits, |value| {
+            remap_object_references(value, &plan.id_map);
+        });
     }
 
     /// Remaps one copied object and adds it to the output.
@@ -118,6 +229,7 @@ impl<'a> OutputBuilder<'a> {
         document: &Document<'a>,
         all_pages: &[ObjectId],
         selected: &[ObjectId],
+        structure: Option<&SourceStructure<'a>>,
     ) -> Result<CopyPlan, MergeError> {
         let selected_set: HashSet<ObjectId> = selected.iter().copied().collect();
         let mut excluded = collect_excluded_ids(document, all_pages);
@@ -138,27 +250,42 @@ impl<'a> OutputBuilder<'a> {
             }
         }
 
+        let named = if structure.is_some() {
+            NamedDestinations::Carried
+        } else {
+            NamedDestinations::Refused
+        };
+        let mut shared = HashSet::new();
         let mut referenced = Vec::new();
         let mut pending = Vec::new();
+        if let Some(source) = structure {
+            excluded.extend(source.dropped.iter().copied());
+            if let Some(output) = &self.structure {
+                for (old_id, new_id) in output.shared_ids(document, source) {
+                    excluded.insert(old_id);
+                    shared.insert(old_id);
+                    id_map.insert(old_id, new_id);
+                }
+            }
+            referenced.extend(source.extra_roots());
+            for value in source.extra_values() {
+                crate::merge::validate_supported_object(document, value, named, &mut pending)?;
+                collect_object_references(value, false, &mut pending, &mut referenced);
+            }
+            self.enqueue(document, &referenced, &excluded, &mut id_map, &mut queue)?;
+        }
         // Each id is queued at most once (on its first insertion into
         // `id_map`), so the loop runs at most once per source object.
         while let Some(old_id) = queue.pop_front() {
-            let Some(object) = document.objects.get(&old_id) else {
+            let changed = structure.and_then(|source| source.peek_override(old_id));
+            let Some(object) = changed.or_else(|| document.objects.get(&old_id)) else {
                 continue;
             };
-            crate::merge::validate_supported_object(document, object, &mut pending)?;
+            crate::merge::validate_supported_object(document, object, named, &mut pending)?;
             referenced.clear();
             let skip_parent = selected_set.contains(&old_id);
             collect_object_references(object, skip_parent, &mut pending, &mut referenced);
-            for &target_id in &referenced {
-                if excluded.contains(&target_id) || !document.objects.contains_key(&target_id) {
-                    continue;
-                }
-                if let std::collections::hash_map::Entry::Vacant(slot) = id_map.entry(target_id) {
-                    slot.insert(self.alloc_id()?);
-                    queue.push_back(target_id);
-                }
-            }
+            self.enqueue(document, &referenced, &excluded, &mut id_map, &mut queue)?;
         }
 
         // Every selected page got an id, and at least one was not a repeat.
@@ -168,13 +295,36 @@ impl<'a> OutputBuilder<'a> {
             selected: selected_set,
             id_map,
             repeats,
+            shared,
         })
+    }
+
+    /// Gives every new target in `referenced` an output id and queues it.
+    fn enqueue(
+        &mut self,
+        document: &Document<'a>,
+        referenced: &[ObjectId],
+        excluded: &HashSet<ObjectId>,
+        id_map: &mut HashMap<ObjectId, ObjectId>,
+        queue: &mut VecDeque<ObjectId>,
+    ) -> Result<(), MergeError> {
+        for &target_id in referenced {
+            if excluded.contains(&target_id) || !document.objects.contains_key(&target_id) {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(slot) = id_map.entry(target_id) {
+                slot.insert(self.alloc_id()?);
+                queue.push_back(target_id);
+            }
+        }
+        Ok(())
     }
 
     /// Adds the page tree and catalog and serialises the document compactly.
     pub(crate) fn finish(self, version: String) -> Vec<u8> {
         let mut merged = Document::with_version(version);
         merged.objects.extend(self.objects);
+        merged.max_id = self.next_object_number.saturating_sub(1);
         let mut pages = Dictionary::with_capacity(3);
         pages.set("Type", Object::name("Pages"));
         pages.set(
@@ -192,11 +342,13 @@ impl<'a> OutputBuilder<'a> {
         let mut catalog = Dictionary::with_capacity(2);
         catalog.set("Type", Object::name("Catalog"));
         catalog.set("Pages", Object::Reference(PAGES_ID));
+        if let Some(structure) = self.structure {
+            structure.write(&mut merged, &mut catalog);
+        }
         merged
             .objects
             .insert(CATALOG_ID, Object::Dictionary(catalog));
         merged.trailer.set("Root", Object::Reference(CATALOG_ID));
-        merged.max_id = self.next_object_number.saturating_sub(1);
         merged.save_modern()
     }
 }

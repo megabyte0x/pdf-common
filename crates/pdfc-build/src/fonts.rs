@@ -45,6 +45,7 @@ impl Font {
     ) -> Result<(ObjectId, Cow<'a, [u8]>)> {
         match &self.0 {
             FaceKind::Standard(face) => {
+                b.refuse_when_tagging("fonts that are not embedded in a tagged document")?;
                 let bytes = standard_bytes(*face, text)?;
                 let id = *b.standard[*face as usize]
                     .get_or_insert_with(|| b.pdf.add_object(face.font_dictionary()));

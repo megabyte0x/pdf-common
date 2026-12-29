@@ -1,0 +1,116 @@
+//! Each document of `cases` breaks something. The rules found broken must
+//! be the ones veraPDF, an independent validator, found.
+//!
+//! `verapdf-expected.txt` holds what veraPDF said. To make it again, run
+//! this test with `PDFC_UA_CASES` set to a directory, which writes the
+//! documents there, and give them to veraPDF (docs/ACCESSIBILITY.md).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod cases;
+
+use std::collections::BTreeSet;
+
+use pdfc_build::UaPart;
+use pdfc_core::Document;
+use pdfc_ua::{Standard, check};
+
+/// Where our answer differs on purpose: the case, our codes, and why.
+const DIFFERENCES: &[(&str, &str, &str)] = &[
+    (
+        "ua1-artifact-in-content",
+        "7.1-1",
+        "one artifact inside content is one mistake; veraPDF also reports content inside an artifact",
+    ),
+    (
+        "ua1-headers-unknown-without-scope",
+        "7.5-1, 7.5-2",
+        "the header cells lack a scope as well; veraPDF stops at the first cell",
+    ),
+    (
+        "ua1-scope-unknown-value",
+        "7.5-1",
+        "a scope with a value that does not exist says nothing; veraPDF accepts it",
+    ),
+    (
+        "ua1-no-parent-entry",
+        "7.1-12",
+        "veraPDF also takes the content of the element for untagged",
+    ),
+    ("ua2-no-parent-entry", "8.2.1-2", "as in PDF/UA-1"),
+    (
+        "ua1-encoding-unknown",
+        "7.21.3.3-1",
+        "veraPDF also reports that the unknown CMap has another collection",
+    ),
+    ("ua2-encoding-unknown", "8.4.5.4-1", "as in PDF/UA-1"),
+    (
+        "ua1-encoding-embedded-vertical",
+        "7.21.3.1-1, 7.21.3.3-2, 7.21.3.3-3",
+        "the CMap builds on another one in its text; veraPDF looks at its dictionary only",
+    ),
+    (
+        "ua2-encoding-embedded-vertical",
+        "8.4.5.3.1-1, 8.4.5.4-2, 8.4.5.4-3",
+        "as in PDF/UA-1",
+    ),
+    (
+        "ua1-glyph-beyond-font",
+        "7.21.4.1-2, 7.21.7-1, 7.21.8-1",
+        "veraPDF gives a glyph that does not exist a width of 0",
+    ),
+    (
+        "ua2-glyph-beyond-font",
+        "8.4.5.5.1-2, 8.4.5.8-1, 8.4.5.9-1",
+        "as in PDF/UA-1",
+    ),
+];
+
+#[test]
+fn findings_match_verapdf() {
+    let target = std::env::var_os("PDFC_UA_CASES").map(std::path::PathBuf::from);
+    let mut expected = include_str!("verapdf-expected.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'));
+    let mut wrong = Vec::new();
+    let mut names = Vec::new();
+    for (part, standard, prefix) in [
+        (UaPart::Ua1, Standard::Ua1, "ua1"),
+        (UaPart::Ua2, Standard::Ua2, "ua2"),
+    ] {
+        for (name, bytes) in cases::all(part) {
+            if let Some(target) = &target {
+                std::fs::write(target.join(format!("{prefix}-{name}.pdf")), &bytes).unwrap();
+                names.push(format!("{prefix}-{name}"));
+                continue;
+            }
+            let report = check(&Document::load(&bytes).unwrap(), standard);
+            let found: BTreeSet<&str> = report
+                .findings
+                .iter()
+                .map(|finding| finding.rule.code(standard).unwrap())
+                .collect();
+            let line = format!(
+                "{prefix}-{name}: {}",
+                found.into_iter().collect::<Vec<_>>().join(", ")
+            );
+            let theirs = expected.next().unwrap_or("nothing");
+            let known = DIFFERENCES
+                .iter()
+                .find(|known| theirs.split(':').next() == Some(known.0));
+            let agreed = match known {
+                Some((name, codes, _)) => {
+                    assert_ne!(theirs, line, "no longer a difference");
+                    line == format!("{name}: {codes}")
+                }
+                None => theirs == line.trim_end(),
+            };
+            if !agreed {
+                wrong.push(format!("  theirs: {theirs}\n  ours:   {line}"));
+            }
+        }
+    }
+    if let Some(target) = target {
+        std::fs::write(target.join("names.txt"), names.join("\n")).unwrap();
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

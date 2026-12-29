@@ -5,13 +5,21 @@
 //! merge machinery, so the same input rejections apply (see
 //! [`crate::merge`]); references from copied objects to pages that were not
 //! selected become `null`.
+//!
+//! A tagged source keeps the structure elements and bookmarks that belong
+//! to the selected pages. Its PDF/UA identifier is dropped, since part of a
+//! conforming document need not conform (a table can lose its header row).
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use pdfc_core::{Document, ObjectId};
 
 use crate::copy::OutputBuilder;
-use crate::merge::{MergeError, load_supported_document, materialize_inherited_attributes};
+use crate::merge::{
+    MergeError, effective_version, load_supported_document, materialize_inherited_attributes,
+};
+use crate::structure::{Selection, SourceStructure, is_tagged};
 use crate::support::collect_ordered_pages;
 
 /// A loaded source document from which any number of page selections can
@@ -36,8 +44,9 @@ impl<'a> PageExtractor<'a> {
         for &page_id in &pages {
             materialize_inherited_attributes(&mut document, page_id)?;
         }
-        let version = if crate::merge::compare_versions(&document.version, "1.5").is_gt() {
-            document.version.clone()
+        let version = effective_version(&document);
+        let version = if crate::merge::compare_versions(version, "1.5").is_gt() {
+            version.to_string()
         } else {
             "1.5".to_string()
         };
@@ -60,7 +69,7 @@ impl<'a> PageExtractor<'a> {
     /// # Errors
     /// [`MergeError::Invalid`] for an empty selection or an index out of
     /// range; [`MergeError::Unsupported`] if a copied object holds a named
-    /// destination.
+    /// destination, or if a page of a tagged source is repeated.
     pub fn extract(&self, indices: &[u32]) -> Result<Vec<u8>, MergeError> {
         if indices.is_empty() {
             return Err(MergeError::Invalid("no pages selected".to_string()));
@@ -70,6 +79,13 @@ impl<'a> PageExtractor<'a> {
             .map(|&index| self.pages.get(index as usize).copied())
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| MergeError::Invalid("page index out of range".to_string()))?;
+        if is_tagged(&self.document) {
+            let pages: HashSet<ObjectId> = selected.iter().copied().collect();
+            let structure = SourceStructure::read(&self.document, &Selection::Some(&pages))?;
+            let mut output = OutputBuilder::tagged(&[structure.language()])?;
+            output.append_tagged(&self.document, &self.pages, &selected, structure)?;
+            return Ok(output.finish(self.version.clone()));
+        }
         let mut output = OutputBuilder::new();
         output.append_pages(&self.document, &self.pages, &selected)?;
         Ok(output.finish(self.version.clone()))
