@@ -17,8 +17,10 @@ mod arithmetic;
 mod generic;
 mod refinement;
 mod symbols;
+mod viewer;
 use std::fmt;
 use symbols::Store;
+pub use viewer::{Limits, Picture, decode_image};
 
 fn buffer(len: usize) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();

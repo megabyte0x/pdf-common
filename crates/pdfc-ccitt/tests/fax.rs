@@ -1,6 +1,6 @@
 //! Independent fax strips and hand-assembled framing vectors.
 
-use pdfc_ccitt::{Error, Params, decode, decode_mmr};
+use pdfc_ccitt::{Error, MmrRows, Params, decode, decode_mmr, decode_mmr_rows};
 
 fn pack(s: &str) -> Vec<u8> {
     let mut out = Vec::new();
@@ -505,4 +505,41 @@ fn recovery_skips_unaligned_false_eol_when_byte_aligned() -> Result<(), Error> {
         (vec![0x00, 0xff], 1)
     );
     Ok(())
+}
+
+#[test]
+fn tolerant_rows_end_at_the_first_error() {
+    // Two white rows, then an invalid code.
+    let two = MmrRows {
+        samples: vec![0; 2],
+        rows: 2,
+        bits: 2,
+    };
+    assert_eq!(decode_mmr_rows(&[0xc0, 0, 0], 8, 9, 9), Ok(two));
+    // Zeros hold no code at all, however many rows are asked for.
+    let none = MmrRows {
+        samples: Vec::new(),
+        rows: 0,
+        bits: 0,
+    };
+    assert_eq!(decode_mmr_rows(&[0; 64], 4096, 4096, 1 << 21), Ok(none));
+}
+
+#[test]
+fn tolerant_rows_beyond_the_strict_limits() {
+    for (width, height) in [(65_535, 24), (65_536, 24), (1, 40_000)] {
+        let rows = decode_mmr_rows(&[0xff; 5000], width, height, 24 * 8192);
+        assert!(rows.is_ok_and(|r| r.rows == height && r.bits == height as usize));
+    }
+    let width = 1 << 22;
+    let long = decode_mmr_rows(&[0xff; 1], width, 1, 1 << 19);
+    assert!(long.is_ok_and(|r| r.rows == 1 && r.samples == vec![0; 1 << 19]));
+    assert_eq!(
+        decode_mmr_rows(&[0xff], width + 1, 1, 1 << 20),
+        Err(Error::Limit)
+    );
+    assert_eq!(decode_mmr_rows(&[], 8, 3, 2), Err(Error::Limit));
+    assert_eq!(decode_mmr_rows(&[], 0, 3, 2), Err(Error::Malformed));
+    let input = vec![0; 32 * 1024 * 1024 + 1];
+    assert_eq!(decode_mmr_rows(&input, 1, 1, 1), Err(Error::Limit));
 }
