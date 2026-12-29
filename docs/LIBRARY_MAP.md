@@ -24,7 +24,7 @@ The libraries pdf-common rebuilds, what each crate covers, and where each one st
 | --- | --- | --- |
 | ITU T.4 / T.6 | `pdfc-ccitt` | CCITTFaxDecode and raw MMR for JBIG2 |
 | ITU T.88 | `pdfc-jbig2` | JBIG2Decode, generic and text regions with MMR, arithmetic and limited Huffman coding |
-| ITU T.800 | `pdfc-jpx` | JPXDecode, single-tile 8-bit grayscale and RGB subset |
+| ITU T.800 | `pdfc-jpx` | JPXDecode, all of Part 1 through `decode_image`; strict single-tile 8-bit grayscale and RGB subset through `decode` |
 | PDF color spaces and ICC | `pdfc-color` | Image samples, strokes and fills in `pdfc-render` |
 | OpenType layout | `pdfc-shape` | Positioned runs for `pdfc-build` using `pdfc-font` |
 
