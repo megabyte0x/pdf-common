@@ -1,0 +1,829 @@
+//! From paths to device-space line segments: flattening, strokes, dashes.
+use crate::path::{Matrix, Path, Verb};
+
+/// Largest distance in pixels between a curve and its segments.
+const FLATNESS: f64 = 0.04;
+/// Segments one curve is cut into.
+const CURVE_SEGMENTS_MAX: f64 = 1024.0;
+/// Dashes drawn one by one along one path; more are drawn by their mean ink.
+const DASHES_MAX: f64 = 2_000_000.0;
+/// Segments made from one path.
+const SEGMENTS_MAX: usize = 40_000_000;
+
+/// A segment in pixels. It goes down when `y0 < y1` and up otherwise.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Edge {
+    pub(crate) x0: f32,
+    pub(crate) y0: f32,
+    pub(crate) x1: f32,
+    pub(crate) y1: f32,
+}
+
+/// Collects edges, cut to the part of the page that can show.
+pub(crate) struct Sink {
+    pub(crate) edges: Vec<Edge>,
+    // The visible box, with a margin.
+    clip: [f64; 4],
+}
+
+impl Sink {
+    pub(crate) fn new(clip: [f64; 4]) -> Self {
+        Self {
+            edges: Vec::new(),
+            clip,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn line(&mut self, a: [f64; 2], b: [f64; 2]) {
+        let [x0, y0, x1, y1] = self.clip;
+        if a[1] == b[1] || self.edges.len() >= SEGMENTS_MAX {
+            return;
+        }
+        // The common case: all inside.
+        let inside = |p: [f64; 2]| p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1;
+        if inside(a) && inside(b) {
+            self.push(a, b);
+            return;
+        }
+        self.clipped(a, b);
+    }
+
+    #[inline]
+    fn push(&mut self, a: [f64; 2], b: [f64; 2]) {
+        let e = Edge {
+            x0: a[0] as f32,
+            y0: a[1] as f32,
+            x1: b[0] as f32,
+            y1: b[1] as f32,
+        };
+        if e.y0 != e.y1 {
+            self.edges.push(e);
+        }
+    }
+
+    #[cold]
+    fn clipped(&mut self, mut a: [f64; 2], mut b: [f64; 2]) {
+        let [x0, y0, x1, y1] = self.clip;
+        if !(a[0] + a[1] + b[0] + b[1]).is_finite() {
+            return;
+        }
+        if (a[1] <= y0 && b[1] <= y0) || (a[1] >= y1 && b[1] >= y1) {
+            return;
+        }
+        // Nothing to the right of the box matters: coverage grows rightwards.
+        if a[0] >= x1 && b[0] >= x1 {
+            return;
+        }
+        let at_y = |a: [f64; 2], b: [f64; 2], y: f64| {
+            [a[0] + (b[0] - a[0]) * ((y - a[1]) / (b[1] - a[1])), y]
+        };
+        let (a0, b0) = (a, b);
+        for (p, other) in [(&mut a, b0), (&mut b, a0)] {
+            if p[1] < y0 {
+                *p = at_y(*p, other, y0);
+            } else if p[1] > y1 {
+                *p = at_y(*p, other, y1);
+            }
+        }
+        if a[1] == b[1] {
+            return;
+        }
+        if a[0] <= x0 && b[0] <= x0 {
+            self.push([x0, a[1]], [x0, b[1]]);
+            return;
+        }
+        // Parts left of the box become vertical at its side; parts right of
+        // it are dropped.
+        let mut cuts = [0.0, 1.0, 1.0, 1.0];
+        let mut n = 1;
+        let dx = b[0] - a[0];
+        if dx != 0.0 {
+            let mut t = [(x0 - a[0]) / dx, (x1 - a[0]) / dx];
+            if t[0] > t[1] {
+                t.swap(0, 1);
+            }
+            for v in t {
+                if v > 0.0 && v < 1.0 {
+                    cuts[n] = v;
+                    n += 1;
+                }
+            }
+        }
+        cuts[n] = 1.0;
+        let at = |t: f64| {
+            if t == 0.0 {
+                a
+            } else if t == 1.0 {
+                b
+            } else {
+                [a[0] + dx * t, a[1] + (b[1] - a[1]) * t]
+            }
+        };
+        for i in 0..n {
+            let (p, q) = (at(cuts[i]), at(cuts[i + 1]));
+            let mid = f64::midpoint(p[0], q[0]);
+            if mid < x0 {
+                self.push([x0, p[1]], [x0, q[1]]);
+            } else if mid <= x1 {
+                self.push([p[0].clamp(x0, x1), p[1]], [q[0].clamp(x0, x1), q[1]]);
+            }
+        }
+    }
+
+    pub(crate) fn polygon(&mut self, pts: &[[f64; 2]]) {
+        for w in pts.windows(2) {
+            self.line(w[0], w[1]);
+        }
+        if let (Some(&first), Some(&last)) = (pts.first(), pts.last()) {
+            self.line(last, first);
+        }
+    }
+
+    /// Adds a fill: every contour is closed.
+    pub(crate) fn fill(&mut self, verbs: &[Verb], pts: &[[f64; 2]], m: &Matrix) {
+        let mut start = [0.0; 2];
+        let mut cur = [0.0; 2];
+        let mut open = false;
+        let mut p = pts.iter();
+        let mut next = || p.next().map_or([f64::NAN; 2], |q| m.apply(*q));
+        for v in verbs {
+            match v {
+                Verb::Move => {
+                    if open {
+                        self.line(cur, start);
+                    }
+                    start = next();
+                    cur = start;
+                    open = false;
+                }
+                Verb::Line => {
+                    let q = next();
+                    self.line(cur, q);
+                    cur = q;
+                    open = true;
+                }
+                Verb::Curve => {
+                    let (b, c, d) = (next(), next(), next());
+                    self.curve(cur, b, c, d);
+                    cur = d;
+                    open = true;
+                }
+                Verb::Close => {
+                    self.line(cur, start);
+                    cur = start;
+                    open = false;
+                }
+            }
+        }
+        if open {
+            self.line(cur, start);
+        }
+    }
+
+    fn curve(&mut self, a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) {
+        let [x0, y0, x1, y1] = self.clip;
+        let ys = [a[1], b[1], c[1], d[1]];
+        let xs = [a[0], b[0], c[0], d[0]];
+        // Entirely on one side: only its ends count.
+        if ys.iter().all(|&y| y <= y0)
+            || ys.iter().all(|&y| y >= y1)
+            || xs.iter().all(|&x| x >= x1)
+            || xs.iter().all(|&x| x <= x0)
+        {
+            self.line(a, d);
+            return;
+        }
+        let n = curve_steps(a, b, c, d, FLATNESS);
+        let mut prev = a;
+        for i in 1..n {
+            let q = curve_at(a, b, c, d, f64::from(i) / f64::from(n));
+            self.line(prev, q);
+            prev = q;
+        }
+        self.line(prev, d);
+    }
+}
+
+pub(crate) fn curve_steps(
+    a: [f64; 2],
+    b: [f64; 2],
+    c: [f64; 2],
+    d: [f64; 2],
+    flatness: f64,
+) -> u32 {
+    let dev = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        let x = p[0] - 2.0 * q[0] + r[0];
+        let y = p[1] - 2.0 * q[1] + r[1];
+        x * x + y * y
+    };
+    let e = dev(a, b, c).max(dev(b, c, d)).sqrt();
+    // The error of n equal steps is at most 6/8 of this over n squared.
+    let n = (0.75 * e / flatness).sqrt().ceil();
+    if n.is_finite() {
+        n.clamp(1.0, CURVE_SEGMENTS_MAX) as u32
+    } else {
+        1
+    }
+}
+
+#[inline]
+pub(crate) fn curve_at(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], t: f64) -> [f64; 2] {
+    let u = 1.0 - t;
+    let (w0, w1, w2, w3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+    [
+        w0 * a[0] + w1 * b[0] + w2 * c[0] + w3 * d[0],
+        w0 * a[1] + w1 * b[1] + w2 * c[1] + w3 * d[1],
+    ]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum Cap {
+    #[default]
+    Butt,
+    Round,
+    Square,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum Join {
+    #[default]
+    Miter,
+    Round,
+    Bevel,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StrokeStyle {
+    pub(crate) width: f64,
+    pub(crate) cap: Cap,
+    pub(crate) join: Join,
+    pub(crate) miter: f64,
+    pub(crate) dash: Vec<f64>,
+    pub(crate) phase: f64,
+}
+
+impl Default for StrokeStyle {
+    fn default() -> Self {
+        Self {
+            width: 1.0,
+            cap: Cap::Butt,
+            join: Join::Miter,
+            miter: 10.0,
+            dash: Vec::new(),
+            phase: 0.0,
+        }
+    }
+}
+
+impl StrokeStyle {
+    /// Dashes too fine to be seen one by one: the share of ink they leave.
+    /// `None` when they have to be drawn, or there are none.
+    pub(crate) fn dash_ink(&self, m: &Matrix) -> Option<f64> {
+        if self.dash.is_empty() {
+            return None;
+        }
+        let sum: f64 = self.dash.iter().sum();
+        let (big, small) = m.scales();
+        // A pattern of odd length swaps ink and gap each time: half and half.
+        let odd = !self.dash.len().is_multiple_of(2);
+        let period = if odd { sum * 2.0 } else { sum };
+        if period * big > 0.02 && period * small > 0.0 {
+            return None;
+        }
+        let mut on: f64 = self.dash.iter().step_by(2).sum();
+        if odd {
+            on = sum;
+        }
+        // Caps reach into the gaps.
+        if self.cap != Cap::Butt {
+            let gaps = self.dash.iter().skip(1).step_by(2).copied();
+            let grow: f64 = gaps.map(|g| g.min(self.width)).sum();
+            on += if odd { 0.0 } else { grow };
+        }
+        Some((on / period).clamp(0.0, 1.0))
+    }
+}
+
+struct Stroker<'a> {
+    sink: &'a mut Sink,
+    m: Matrix,
+    half: f64,
+    cap: Cap,
+    join: Join,
+    miter: f64,
+    // Radians between the points of round joins.
+    step: f64,
+    poly: Vec<[f64; 2]>,
+}
+
+fn unit(a: [f64; 2], b: [f64; 2]) -> Option<([f64; 2], f64)> {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let l = d[0].hypot(d[1]);
+    (l > 0.0 && l.is_finite()).then(|| ([d[0] / l, d[1] / l], l))
+}
+
+impl Stroker<'_> {
+    // Emits a convex piece given in user space.
+    fn piece(&mut self) {
+        for p in &mut self.poly {
+            *p = self.m.apply(*p);
+        }
+        // All pieces turn the same way, so that their union is what is filled.
+        // Differences, because far from the origin the products cancel badly.
+        let mut area = 0.0;
+        let n = self.poly.len();
+        if n >= 3 {
+            let o = self.poly[0];
+            for i in 1..n - 1 {
+                let (p, q) = (self.poly[i], self.poly[i + 1]);
+                area += (p[0] - o[0]) * (q[1] - o[1]) - (q[0] - o[0]) * (p[1] - o[1]);
+            }
+        }
+        if area < 0.0 {
+            self.poly.reverse();
+        }
+        self.sink.polygon(&self.poly);
+        self.poly.clear();
+    }
+
+    fn segment(&mut self, a: [f64; 2], b: [f64; 2], u: [f64; 2]) {
+        let n = [-u[1] * self.half, u[0] * self.half];
+        self.poly.extend_from_slice(&[
+            [a[0] + n[0], a[1] + n[1]],
+            [b[0] + n[0], b[1] + n[1]],
+            [b[0] - n[0], b[1] - n[1]],
+            [a[0] - n[0], a[1] - n[1]],
+        ]);
+        self.piece();
+    }
+
+    // An arc from direction `a0` over `sweep` radians, as a fan with `p`.
+    fn fan(&mut self, p: [f64; 2], a0: f64, sweep: f64) {
+        let n = (sweep.abs() / self.step).ceil().clamp(1.0, 720.0) as u32;
+        for i in 0..=n {
+            let (s, c) = (a0 + sweep * f64::from(i) / f64::from(n)).sin_cos();
+            self.poly.push([p[0] + c * self.half, p[1] + s * self.half]);
+        }
+    }
+
+    fn disc(&mut self, p: [f64; 2]) {
+        self.fan(p, 0.0, std::f64::consts::TAU);
+        self.poly.pop();
+        self.piece();
+    }
+
+    // `u` points out of the line at its end.
+    fn end(&mut self, p: [f64; 2], u: [f64; 2]) {
+        let h = self.half;
+        match self.cap {
+            Cap::Butt => {}
+            Cap::Round => {
+                self.fan(
+                    p,
+                    u[1].atan2(u[0]) - std::f64::consts::FRAC_PI_2,
+                    std::f64::consts::PI,
+                );
+                self.piece();
+            }
+            Cap::Square => {
+                let q = [p[0] + u[0] * h, p[1] + u[1] * h];
+                self.segment(p, q, u);
+            }
+        }
+    }
+
+    fn corner(&mut self, p: [f64; 2], u: [f64; 2], v: [f64; 2]) {
+        let cross = u[0] * v[1] - u[1] * v[0];
+        let dot = u[0] * v[0] + u[1] * v[1];
+        if cross == 0.0 && dot > 0.0 {
+            return;
+        }
+        let h = self.half;
+        // The outer side.
+        let s = if cross > 0.0 { -1.0 } else { 1.0 };
+        let a = [p[0] - u[1] * h * s, p[1] + u[0] * h * s];
+        let b = [p[0] - v[1] * h * s, p[1] + v[0] * h * s];
+        match self.join {
+            Join::Round => {
+                let a0 = (u[0] * s).atan2(-u[1] * s);
+                let sweep = cross.atan2(dot);
+                let sweep = if cross == 0.0 {
+                    std::f64::consts::PI
+                } else {
+                    sweep
+                };
+                self.poly.push(p);
+                self.fan(p, a0, sweep);
+                self.piece();
+            }
+            Join::Miter => {
+                // 1 / sin(half the angle) against the limit.
+                let sin2 = f64::midpoint(1.0, dot);
+                if sin2 > 0.0 && 1.0 <= self.miter * self.miter * sin2 * 1.000_001 && cross != 0.0 {
+                    let k = h * s / (1.0 + dot);
+                    let tip = [p[0] - (u[1] + v[1]) * k, p[1] + (u[0] + v[0]) * k];
+                    self.poly.extend_from_slice(&[p, a, tip, b]);
+                } else {
+                    self.poly.extend_from_slice(&[p, a, b]);
+                }
+                self.piece();
+            }
+            Join::Bevel => {
+                self.poly.extend_from_slice(&[p, a, b]);
+                self.piece();
+            }
+        }
+    }
+
+    // Strokes one polyline without repeated points. `smooth[i]` tells that
+    // point i lies inside a curve.
+    fn polyline(&mut self, pts: &[[f64; 2]], smooth: &[bool], closed: bool) {
+        let n = pts.len();
+        let segs = if closed { n } else { n - 1 };
+        let mut prev: Option<[f64; 2]> = None;
+        let mut first = [0.0; 2];
+        let mut i = 0;
+        while i < segs {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            let Some((u, _)) = unit(a, b) else {
+                i += 1;
+                continue;
+            };
+            if let Some(p) = prev {
+                self.joint(a, p, u, smooth[i]);
+            } else {
+                first = u;
+            }
+            // Within a gentle curve, one strip instead of many pieces.
+            let mut j = i + 1;
+            let mut last = u;
+            while j < segs && smooth[j] && j - i < 64 {
+                let (c, d) = (pts[j], pts[(j + 1) % n]);
+                let Some((v, len)) = unit(c, d) else {
+                    break;
+                };
+                let turn = (last[0] * v[1] - last[1] * v[0]).abs();
+                let back = last[0] * v[0] + last[1] * v[1] <= 0.7;
+                let prev_len = unit(pts[j - 1], c).map_or(0.0, |x| x.1);
+                if back || turn * self.half > len.min(prev_len) {
+                    break;
+                }
+                last = v;
+                j += 1;
+            }
+            if j > i + 1 {
+                self.strip(pts, i, j);
+                prev = Some(last);
+                i = j;
+            } else {
+                self.segment(a, b, u);
+                prev = Some(u);
+                i += 1;
+            }
+        }
+        let Some(last) = prev else {
+            return;
+        };
+        if closed {
+            self.joint(pts[0], last, first, smooth[0]);
+        } else {
+            self.end(pts[0], [-first[0], -first[1]]);
+            self.end(pts[n - 1], last);
+        }
+    }
+
+    fn joint(&mut self, p: [f64; 2], u: [f64; 2], v: [f64; 2], smooth: bool) {
+        if smooth {
+            let dot = u[0] * v[0] + u[1] * v[1];
+            let j = self.join;
+            // Inside a curve the turn is part of the line, not a corner.
+            self.join = if dot > 0.9 { Join::Miter } else { Join::Round };
+            let miter = std::mem::replace(&mut self.miter, 4.0);
+            self.corner(p, u, v);
+            self.join = j;
+            self.miter = miter;
+        } else {
+            self.corner(p, u, v);
+        }
+    }
+
+    // One polygon along the points i..=j of a gently curved line.
+    fn strip(&mut self, pts: &[[f64; 2]], i: usize, j: usize) {
+        let n = pts.len();
+        let h = self.half;
+        let mut normals = Vec::with_capacity(j - i + 1);
+        for k in i..=j {
+            let p = pts[k % n];
+            let u = if k > i {
+                unit(pts[(k - 1) % n], p).map(|x| x.0)
+            } else {
+                None
+            };
+            let v = if k < j {
+                unit(p, pts[(k + 1) % n]).map(|x| x.0)
+            } else {
+                None
+            };
+            let nrm = match (u, v) {
+                (Some(u), Some(v)) => {
+                    let k = h / (1.0 + u[0] * v[0] + u[1] * v[1]);
+                    [-(u[1] + v[1]) * k, (u[0] + v[0]) * k]
+                }
+                (Some(u), None) | (None, Some(u)) => [-u[1] * h, u[0] * h],
+                (None, None) => [0.0, 0.0],
+            };
+            normals.push(nrm);
+        }
+        for (k, nrm) in (i..=j).zip(&normals) {
+            let p = pts[k % n];
+            self.poly.push([p[0] + nrm[0], p[1] + nrm[1]]);
+        }
+        for (k, nrm) in normals.iter().enumerate().rev() {
+            let p = pts[(i + k) % n];
+            self.poly.push([p[0] - nrm[0], p[1] - nrm[1]]);
+        }
+        self.piece();
+    }
+
+    // A subpath that is a single point.
+    fn point(&mut self, p: [f64; 2]) {
+        match self.cap {
+            Cap::Round => self.disc(p),
+            Cap::Butt | Cap::Square => {}
+        }
+    }
+}
+
+/// Adds the outline of a stroke. The path is in user space.
+pub(crate) fn stroke(
+    sink: &mut Sink,
+    verbs: &[Verb],
+    pts: &[[f64; 2]],
+    m: &Matrix,
+    style: &StrokeStyle,
+) {
+    let scale = m.mean_scale();
+    let (big, _) = m.scales();
+    if !m.is_finite() || big <= 0.0 {
+        return;
+    }
+    // Lines thinner than a pixel can show keep their true, faint area; a
+    // width of zero means the thinnest line there is, one pixel.
+    let mut half = style.width.abs() / 2.0;
+    if half == 0.0 {
+        half = 0.5 / if scale > 0.0 { scale } else { big };
+    }
+    let r = half * big;
+    if !r.is_finite() {
+        return;
+    }
+    let step = 2.0 * (1.0 - (FLATNESS / r.max(FLATNESS)).min(1.0)).acos();
+    let mut s = Stroker {
+        sink,
+        m: *m,
+        half,
+        cap: style.cap,
+        join: style.join,
+        miter: style.miter,
+        step: step.clamp(0.02, 0.8),
+        poly: Vec::new(),
+    };
+    let dash = style.dash_ink(m).is_none() && !style.dash.is_empty();
+    let mut line: Vec<[f64; 2]> = Vec::new();
+    let mut smooth: Vec<bool> = Vec::new();
+    let mut p = pts.iter().copied();
+    let mut next = || p.next().unwrap_or([f64::NAN; 2]);
+    let mut finish = |line: &mut Vec<[f64; 2]>, smooth: &mut Vec<bool>, closed: bool, had: bool| {
+        if line.is_empty() {
+            return;
+        }
+        if closed && line.len() > 1 && line[0] == line[line.len() - 1] {
+            line.pop();
+            smooth.pop();
+        }
+        if line.len() == 1 {
+            // A lone `m` paints nothing; `m h` or `m l` to itself a point.
+            if had {
+                s.point(line[0]);
+            }
+        } else if dash {
+            dashed(&mut s, line, smooth, closed, style);
+        } else {
+            s.polyline(line, smooth, closed);
+        }
+        line.clear();
+        smooth.clear();
+    };
+    let mut had = false;
+    let mut start = [0.0; 2];
+    let push = |line: &mut Vec<[f64; 2]>, smooth: &mut Vec<bool>, q: [f64; 2], sm: bool| {
+        if line.last() != Some(&q) && (q[0] + q[1]).is_finite() {
+            line.push(q);
+            smooth.push(sm);
+        }
+    };
+    for v in verbs {
+        match v {
+            Verb::Move => {
+                finish(&mut line, &mut smooth, false, had);
+                start = next();
+                push(&mut line, &mut smooth, start, false);
+                had = false;
+            }
+            Verb::Line => {
+                let q = next();
+                if line.is_empty() {
+                    push(&mut line, &mut smooth, start, false);
+                }
+                push(&mut line, &mut smooth, q, false);
+                had = true;
+            }
+            Verb::Curve => {
+                let (b, c, d) = (next(), next(), next());
+                if line.is_empty() {
+                    push(&mut line, &mut smooth, start, false);
+                }
+                let a = line.last().copied().unwrap_or(start);
+                // Wide lines need finer steps than their centre does.
+                let k = big;
+                let sc = |p: [f64; 2]| [p[0] * k, p[1] * k];
+                let fine = FLATNESS / (1.0 + r * 0.05).min(8.0);
+                let n = curve_steps(sc(a), sc(b), sc(c), sc(d), fine);
+                for i in 1..n {
+                    let q = curve_at(a, b, c, d, f64::from(i) / f64::from(n));
+                    push(&mut line, &mut smooth, q, true);
+                }
+                push(&mut line, &mut smooth, d, false);
+                had = true;
+            }
+            Verb::Close => {
+                finish(&mut line, &mut smooth, true, true);
+                had = false;
+            }
+        }
+    }
+    finish(&mut line, &mut smooth, false, had);
+}
+
+// The part of a segment within `reach` of the visible box, as distances.
+fn visible(s: &Stroker<'_>, a: [f64; 2], b: [f64; 2], len: f64) -> Option<(f64, f64)> {
+    let (p, q) = (s.m.apply(a), s.m.apply(b));
+    let c = s.sink.clip;
+    let reach = s.half * s.m.scales().0 * s.miter.clamp(1.5, 4.0) + 2.0;
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for k in 0..2 {
+        let d = q[k] - p[k];
+        let (lo, hi) = (c[k] - reach - p[k], c[k + 2] + reach - p[k]);
+        if d == 0.0 {
+            if lo > 0.0 || hi < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let (x, y) = (lo / d, hi / d);
+        t0 = t0.max(x.min(y));
+        t1 = t1.min(x.max(y));
+    }
+    (t0 < t1).then_some((t0 * len, t1 * len))
+}
+
+fn dashed(
+    s: &mut Stroker<'_>,
+    pts: &[[f64; 2]],
+    smooth: &[bool],
+    closed: bool,
+    style: &StrokeStyle,
+) {
+    let sum: f64 = style.dash.iter().sum();
+    if !(sum > 0.0) || !sum.is_finite() {
+        s.polyline(pts, smooth, closed);
+        return;
+    }
+    let count = style.dash.len();
+    let period = if count.is_multiple_of(2) { sum } else { sum * 2.0 };
+    // Where in the pattern a distance falls: index, what is left, ink or gap.
+    let at = |d: f64| -> (usize, f64) {
+        let mut r = (d + style.phase).rem_euclid(period);
+        if !r.is_finite() {
+            r = 0.0;
+        }
+        let mut i = 0;
+        loop {
+            let l = style.dash[i % count];
+            if r < l || i >= 2 * count {
+                return (i, (l - r).max(0.0));
+            }
+            r -= l;
+            i += 1;
+        }
+    };
+    let n = pts.len();
+    let segs = if closed { n } else { n - 1 };
+    let mut done = 0.0;
+    let mut line: Vec<[f64; 2]> = Vec::new();
+    let mut sm: Vec<bool> = Vec::new();
+    let mut first: Option<(Vec<[f64; 2]>, Vec<bool>)> = None;
+    let (mut i, mut left) = at(0.0);
+    let mut total = 0.0;
+    let starts_on = i.is_multiple_of(2);
+    if starts_on {
+        line.push(pts[0]);
+        sm.push(false);
+    }
+    let mut last_u = [1.0, 0.0];
+    let flush = |s: &mut Stroker<'_>, line: &mut Vec<[f64; 2]>, sm: &mut Vec<bool>, u: [f64; 2]| {
+        if line.len() > 1 {
+            s.polyline(line, sm, false);
+        } else if line.len() == 1 && s.cap != Cap::Butt {
+            // A dash of no length still has its caps, along the line.
+            s.end(line[0], u);
+            s.end(line[0], [-u[0], -u[1]]);
+        }
+        line.clear();
+        sm.clear();
+    };
+    for k in 0..segs {
+        let (a, b) = (pts[k], pts[(k + 1) % n]);
+        let Some((u, len)) = unit(a, b) else {
+            continue;
+        };
+        last_u = u;
+        let mut pos = 0.0;
+        let vis = visible(s, a, b, len);
+        let point = |d: f64| [a[0] + u[0] * d, a[1] + u[1] * d];
+        let (v0, v1) = vis.unwrap_or((len, len));
+        // Jump over what cannot be seen, keeping the pattern's place.
+        if v0 > pos + 2.0 * period {
+            flush(s, &mut line, &mut sm, u);
+            pos = v0 - period;
+            (i, left) = at(done + pos);
+            if i.is_multiple_of(2) {
+                line.push(point(pos));
+                sm.push(false);
+            }
+        }
+        while pos + left < len {
+            pos += left;
+            if left == 0.0 && sum < len * 1e-15 {
+                break;
+            }
+            total += 1.0;
+            if total > DASHES_MAX {
+                return;
+            }
+            if i.is_multiple_of(2) {
+                let q = point(pos);
+                if line.last() != Some(&q) {
+                    line.push(q);
+                    sm.push(false);
+                }
+                if first.is_none() && closed && starts_on && total == 1.0 {
+                    first = Some((std::mem::take(&mut line), std::mem::take(&mut sm)));
+                } else {
+                    flush(s, &mut line, &mut sm, u);
+                }
+            } else {
+                line.push(point(pos));
+                sm.push(false);
+            }
+            i += 1;
+            if i >= 2 * count {
+                i = 0;
+            }
+            left = style.dash[i % count];
+            if pos > v1 + 2.0 * period && len - pos > 4.0 * period {
+                flush(s, &mut line, &mut sm, u);
+                pos = len - period;
+                (i, left) = at(done + pos);
+                if i.is_multiple_of(2) {
+                    line.push(point(pos));
+                    sm.push(false);
+                }
+            }
+        }
+        left -= len - pos;
+        done += len;
+        if i.is_multiple_of(2) && line.last() != Some(&b) {
+            line.push(b);
+            sm.push(smooth[(k + 1) % n]);
+        }
+    }
+    if let Some((mut pts1, sm1)) = first {
+        if i.is_multiple_of(2) && !line.is_empty() {
+            // The last dash runs on into the first.
+            pts1.remove(0);
+            line.append(&mut pts1);
+            sm.extend_from_slice(&sm1[1..]);
+        } else {
+            s.polyline(&pts1, &sm1, false);
+        }
+    }
+    flush(s, &mut line, &mut sm, last_u);
+}
+
+/// Edges of a whole path, for callers that keep one.
+pub(crate) fn fill_edges(p: &Path, m: &Matrix, clip: [f64; 4]) -> Vec<Edge> {
+    let mut s = Sink::new(clip);
+    s.fill(&p.verbs, &p.pts, m);
+    s.edges
+}

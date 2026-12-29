@@ -1,0 +1,808 @@
+//! Paints the display list into one band of the page.
+use crate::blend::{self, Source, blended, knocked};
+use crate::edges::{Edge, Sink, stroke};
+use crate::list::{
+    Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look, Paint, Px,
+    ShadeScratch, Shape, SoftMask, hollow, meet, outward,
+};
+use crate::path::{Matrix, Path};
+use crate::raster::{Raster, Row, overlap};
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// Clip and mask planes kept for the band being painted.
+const PLANES_MAX: usize = 32;
+/// Glyphs up to this many pixels per em are drawn from cached coverage.
+const GLYPH_SIZE_MAX: f64 = 96.0;
+/// Cached glyphs are placed to this part of a pixel.
+const GLYPH_STEPS: f64 = 4.0;
+/// Pixels of cached glyphs per thread.
+const GLYPH_PIXELS_MAX: usize = 1 << 24;
+
+/// One transparency layer of a band.
+pub(crate) struct Layer {
+    bounds: Box4,
+    buf: Vec<Px>,
+    // What was under a group that is not isolated, and the group's own
+    // alpha, which `buf` then does not hold.
+    back: Option<Vec<Px>>,
+    alpha: Vec<f32>,
+    // The union of the shapes, for a group inside a knockout group.
+    shape: Vec<f32>,
+    knockout: bool,
+    // How the group is painted when it ends; `None` for one that is not
+    // worth a layer: its items went to the layer below.
+    look: Option<Look>,
+}
+
+impl Layer {
+    fn width(&self) -> usize {
+        (self.bounds[2] - self.bounds[0]) as usize
+    }
+    // The start of a row's pixels from column `x` on.
+    fn at(&self, x: i32, y: i32) -> usize {
+        (y - self.bounds[1]) as usize * self.width() + (x - self.bounds[0]) as usize
+    }
+    fn simple(&self) -> bool {
+        self.back.is_none() && !self.knockout && self.shape.is_empty()
+    }
+}
+
+/// Coverage of a band's pixels by a clip or a soft mask.
+struct Plane {
+    bounds: Box4,
+    data: Vec<f32>,
+    outside: f32,
+}
+
+impl Plane {
+    fn apply(&self, y: i32, x0: i32, cov: &mut [f32]) {
+        let b = self.bounds;
+        if y < b[1] || y >= b[3] || b[0] >= b[2] {
+            scale(cov, self.outside);
+            return;
+        }
+        let w = (b[2] - b[0]) as usize;
+        let row = &self.data[(y - b[1]) as usize * w..][..w];
+        let end = x0 + cov.len() as i32;
+        let left = (b[0] - x0).clamp(0, cov.len() as i32) as usize;
+        let right = (b[2].min(end) - x0).clamp(left as i32, cov.len() as i32) as usize;
+        scale(&mut cov[..left], self.outside);
+        scale(&mut cov[right..], self.outside);
+        if right > left {
+            let from = (x0 + left as i32 - b[0]) as usize;
+            for (c, p) in cov[left..right].iter_mut().zip(&row[from..]) {
+                *c *= p;
+            }
+        }
+    }
+}
+
+fn scale(v: &mut [f32], k: f32) {
+    if k == 0.0 {
+        v.fill(0.0);
+    } else if k != 1.0 {
+        for v in v {
+            *v *= k;
+        }
+    }
+}
+
+struct GlyphMask {
+    x0: i32,
+    y0: i32,
+    w: usize,
+    cov: Vec<f32>,
+    // Keeps the address in the key its own.
+    _outline: Arc<Path>,
+}
+
+type GlyphKey = (usize, [u32; 4], u8, u8);
+
+/// What limits the coverage of an item, for one band.
+struct Limits {
+    rect: [f64; 4],
+    planes: [Option<Rc<Plane>>; 2],
+}
+
+impl Limits {
+    #[inline]
+    fn apply(&self, y: i32, x0: i32, cov: &mut [f32]) {
+        let r = &self.rect;
+        let ky = overlap(y, r[1], r[3]);
+        if ky < 1.0 {
+            scale(cov, ky);
+        }
+        let x1 = x0 + cov.len() as i32;
+        if r[0] > f64::from(x0) {
+            let n = (r[0].floor().min(f64::from(x1)) as i32 - x0) as usize;
+            cov[..n].fill(0.0);
+            if let Some(c) = cov.get_mut(n) {
+                *c *= overlap(x0 + n as i32, r[0], r[2]);
+            }
+        }
+        if r[2] < f64::from(x1) {
+            let n = (r[2].ceil().max(f64::from(x0)) as i32 - x0) as usize;
+            cov[n..].fill(0.0);
+            if n > 0 && r[2].floor() >= r[0] {
+                cov[n - 1] *= overlap(x0 + n as i32 - 1, r[0].min(r[2].floor()), r[2]);
+            }
+        }
+        for p in self.planes.iter().flatten() {
+            p.apply(y, x0, cov);
+        }
+    }
+}
+
+/// The state of one painting thread.
+#[derive(Default)]
+pub(crate) struct Painter {
+    raster: Raster,
+    edges: Vec<Edge>,
+    cov: Vec<f32>,
+    row: Vec<Px>,
+    pool: Vec<Vec<Px>>,
+    planes: HashMap<(u64, [u64; 2]), Rc<Plane>>,
+    plane_order: VecDeque<(u64, [u64; 2])>,
+    glyphs: HashMap<GlyphKey, Rc<GlyphMask>>,
+    glyph_pixels: usize,
+    scratch: ShadeScratch,
+    shift: [f64; 2],
+    region: Box4,
+}
+
+fn moved(b: Box4, shift: [f64; 2]) -> Box4 {
+    if shift == [0.0; 2] {
+        return b;
+    }
+    let f = |v: i32, d: f64| (f64::from(v) + d).clamp(-1e9, 1e9);
+    [
+        f(b[0], shift[0]).floor() as i32,
+        f(b[1], shift[1]).floor() as i32,
+        f(b[2], shift[0]).ceil() as i32,
+        f(b[3], shift[1]).ceil() as i32,
+    ]
+}
+
+impl Painter {
+    /// A transparent layer.
+    pub(crate) fn layer(&mut self, bounds: Box4) -> Layer {
+        let n = if hollow(bounds) {
+            0
+        } else {
+            (bounds[2] - bounds[0]) as usize * (bounds[3] - bounds[1]) as usize
+        };
+        let mut buf = self.pool.pop().unwrap_or_default();
+        buf.clear();
+        buf.resize(n, [0.0; 4]);
+        Layer {
+            bounds,
+            buf,
+            back: None,
+            alpha: Vec::new(),
+            shape: Vec::new(),
+            knockout: false,
+            look: None,
+        }
+    }
+
+    pub(crate) fn recycle(&mut self, l: Layer) {
+        if self.pool.len() < 16 {
+            self.pool.push(l.buf);
+        }
+    }
+
+    /// Starts painting another band: what was kept for the last one goes.
+    pub(crate) fn enter(&mut self, region: Box4) {
+        self.planes.clear();
+        self.plane_order.clear();
+        self.region = region;
+    }
+
+    /// Paints the items of a batch, given by index, onto the layers.
+    pub(crate) fn batch(&mut self, batch: &Batch, which: &[u32], layers: &mut Vec<Layer>) {
+        for &i in which {
+            self.item(batch, &batch.items[i as usize], layers);
+        }
+    }
+
+    fn list(&mut self, list: &List, layers: &mut Vec<Layer>) {
+        for b in &list.batches {
+            for item in &b.items {
+                self.item(b, item, layers);
+            }
+        }
+    }
+
+    fn item(&mut self, batch: &Batch, item: &Item, layers: &mut Vec<Layer>) {
+        match &item.shape {
+            Shape::Push(g) => {
+                self.push(g, &batch.looks[item.look as usize], item.bounds, layers);
+                return;
+            }
+            Shape::Pop => {
+                self.pop(layers);
+                return;
+            }
+            _ => {}
+        }
+        let Some(top) = layers.last() else {
+            return;
+        };
+        let b = meet(moved(item.bounds, self.shift), top.bounds);
+        if hollow(b) {
+            return;
+        }
+        let look = &batch.looks[item.look as usize];
+        if let Shape::Copies(c) = &item.shape {
+            let keep = self.shift;
+            for at in &c.at {
+                let s = [keep[0] + at[0], keep[1] + at[1]];
+                let r = [
+                    c.bounds[0] + s[0],
+                    c.bounds[1] + s[1],
+                    c.bounds[2] + s[0],
+                    c.bounds[3] + s[1],
+                ];
+                if !hollow(outward(r, b)) {
+                    self.shift = s;
+                    self.list(&c.list, layers);
+                }
+            }
+            self.shift = keep;
+            return;
+        }
+        let limits = self.limits(&look.clip, look.mask.as_ref(), b);
+        let Some(layer) = layers.last_mut() else {
+            return;
+        };
+        let mut row = std::mem::take(&mut self.row);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        scratch.shift = self.shift;
+        let mut emit = |r: Row<'_>| {
+            limits.apply(r.y, r.x0, r.cov);
+            lay(layer, r, look, &mut row, &mut scratch);
+        };
+        match &item.shape {
+            Shape::All => self.rows(b, limits_box(b), &mut emit),
+            Shape::Rect(r) => {
+                let s = self.shift;
+                let r = [r[0] + s[0], r[1] + s[1], r[2] + s[0], r[3] + s[1]];
+                self.rows(b, r, &mut emit);
+            }
+            Shape::Fill {
+                geom,
+                even_odd,
+                edges,
+            } => {
+                let m = batch.matrices[geom.matrix as usize];
+                self.path(item, b, *even_odd, edges, &mut emit, |sink, shift| {
+                    let m = m.then(&Matrix::translate(shift[0], shift[1]));
+                    sink.fill(batch.verbs_of(geom), batch.pts_of(geom), &m);
+                });
+            }
+            Shape::Stroke { geom, style, edges } => {
+                let pen = &batch.pens[*style as usize];
+                self.path(item, b, false, edges, &mut emit, |sink, shift| {
+                    pen_edges(batch, geom, &pen.style, sink, shift);
+                });
+            }
+            Shape::Glyphs { range, matrix } => {
+                let m = batch.matrices[*matrix as usize];
+                let glyphs = &batch.glyphs[range[0] as usize..range[1] as usize];
+                self.text(glyphs, &m, b, &mut emit);
+            }
+            Shape::Push(_) | Shape::Pop | Shape::Copies(_) => {}
+        }
+        self.row = row;
+        self.scratch = scratch;
+    }
+
+    // Rows of an upright rectangle.
+    fn rows(&mut self, b: Box4, r: [f64; 4], emit: &mut impl FnMut(Row<'_>)) {
+        let r = [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])];
+        let b = meet(b, outward(r, b));
+        if hollow(b) {
+            return;
+        }
+        let w = (b[2] - b[0]) as usize;
+        let (first, last) = (overlap(b[0], r[0], r[2]), overlap(b[2] - 1, r[0], r[2]));
+        for y in b[1]..b[3] {
+            let ky = overlap(y, r[1], r[3]);
+            if ky <= 0.0 {
+                continue;
+            }
+            self.cov.clear();
+            self.cov.resize(w, ky);
+            self.cov[0] = ky * first;
+            if w > 1 {
+                self.cov[w - 1] = ky * last;
+            }
+            emit(Row {
+                y,
+                x0: b[0],
+                cov: &mut self.cov,
+            });
+        }
+    }
+
+    // Rows of a filled or stroked path. Its edges are kept when other bands
+    // need them too.
+    fn path(
+        &mut self,
+        item: &Item,
+        b: Box4,
+        even_odd: bool,
+        kept: &std::sync::OnceLock<Box<[Edge]>>,
+        emit: &mut impl FnMut(Row<'_>),
+        trace: impl Fn(&mut Sink, [f64; 2]),
+    ) {
+        let still = self.shift == [0.0; 2];
+        let r = self.region;
+        if still && (item.bounds[1] < r[1] || item.bounds[3] > r[3]) {
+            let edges = kept.get_or_init(|| {
+                let mut s = Sink::new(margin(item.bounds));
+                trace(&mut s, [0.0; 2]);
+                s.edges.into_boxed_slice()
+            });
+            self.raster.fill(edges, even_odd, b, emit);
+            return;
+        }
+        let mut s = Sink::new(margin(b));
+        s.edges = std::mem::take(&mut self.edges);
+        s.edges.clear();
+        trace(&mut s, self.shift);
+        self.raster.fill(&s.edges, even_odd, b, emit);
+        self.edges = s.edges;
+    }
+
+    fn text(&mut self, glyphs: &[Glyph], m: &Matrix, b: Box4, emit: &mut impl FnMut(Row<'_>)) {
+        let (size, _) = m.scales();
+        let key = [0, 1, 2, 3].map(|i| (m.0[i] as f32).to_bits());
+        for g in glyphs {
+            let (x, y) = (g.x + self.shift[0], g.y + self.shift[1]);
+            if !(x + y).is_finite() || x.abs() > 1e8 || y.abs() > 1e8 {
+                continue;
+            }
+            if size > GLYPH_SIZE_MAX {
+                let m = Matrix([m.0[0], m.0[1], m.0[2], m.0[3], x, y]);
+                let g_box = meet(outward(m.bounds(g.outline.bounds()), b), b);
+                if hollow(g_box) {
+                    continue;
+                }
+                let mut s = Sink::new(margin(g_box));
+                s.edges = std::mem::take(&mut self.edges);
+                s.edges.clear();
+                s.fill(&g.outline.verbs, &g.outline.pts, &m);
+                self.raster.fill(&s.edges, false, g_box, &mut *emit);
+                self.edges = s.edges;
+                continue;
+            }
+            // Snap to the nearest step.
+            let snap = |v: f64| {
+                let v = (v * GLYPH_STEPS).round();
+                let whole = (v / GLYPH_STEPS).floor();
+                (whole as i32, (v - whole * GLYPH_STEPS) as u8)
+            };
+            let ((ix, sx), (iy, sy)) = (snap(x), snap(y));
+            let k = (Arc::as_ptr(&g.outline) as usize, key, sx, sy);
+            let mask = match self.glyphs.get(&k) {
+                Some(g) => g.clone(),
+                None => {
+                    let g = self.glyph(&g.outline, m, sx, sy);
+                    if self.glyph_pixels > GLYPH_PIXELS_MAX {
+                        self.glyphs.clear();
+                        self.glyph_pixels = 0;
+                    }
+                    self.glyph_pixels += g.cov.len() + 64;
+                    self.glyphs.insert(k, g.clone());
+                    g
+                }
+            };
+            if mask.w == 0 {
+                continue;
+            }
+            let (x0, y0) = (mask.x0 + ix, mask.y0 + iy);
+            let h = (mask.cov.len() / mask.w) as i32;
+            let g_box = meet([x0, y0, x0 + mask.w as i32, y0 + h], b);
+            if hollow(g_box) {
+                continue;
+            }
+            for y in g_box[1]..g_box[3] {
+                let row = &mask.cov[(y - y0) as usize * mask.w..][..mask.w];
+                self.cov.clear();
+                self.cov
+                    .extend_from_slice(&row[(g_box[0] - x0) as usize..(g_box[2] - x0) as usize]);
+                emit(Row {
+                    y,
+                    x0: g_box[0],
+                    cov: &mut self.cov,
+                });
+            }
+        }
+    }
+
+    fn glyph(&mut self, outline: &Arc<Path>, m: &Matrix, sx: u8, sy: u8) -> Rc<GlyphMask> {
+        let m = Matrix([
+            m.0[0],
+            m.0[1],
+            m.0[2],
+            m.0[3],
+            f64::from(sx) / GLYPH_STEPS,
+            f64::from(sy) / GLYPH_STEPS,
+        ]);
+        let b = outward(m.bounds(outline.bounds()), [-4096, -4096, 4096, 4096]);
+        let mut g = GlyphMask {
+            x0: b[0],
+            y0: b[1],
+            w: 0,
+            cov: Vec::new(),
+            _outline: outline.clone(),
+        };
+        if !hollow(b) {
+            let w = (b[2] - b[0]) as usize;
+            g.w = w;
+            g.cov.resize(w * (b[3] - b[1]) as usize, 0.0);
+            let mut s = Sink::new(margin(b));
+            s.edges = std::mem::take(&mut self.edges);
+            s.edges.clear();
+            s.fill(&outline.verbs, &outline.pts, &m);
+            self.raster.fill(&s.edges, false, b, |r| {
+                g.cov[(r.y - b[1]) as usize * w..][..w].copy_from_slice(r.cov);
+            });
+            self.edges = s.edges;
+        }
+        Rc::new(g)
+    }
+
+    // ------------------------------------------------- clips and masks
+
+    fn limits(&mut self, clip: &Clip, mask: Option<&Arc<SoftMask>>, b: Box4) -> Limits {
+        let s = self.shift;
+        let r = clip.rect;
+        Limits {
+            rect: [r[0] + s[0], r[1] + s[1], r[2] + s[0], r[3] + s[1]],
+            planes: [
+                clip.chain.as_ref().map(|c| self.clip_plane(c, b)),
+                mask.map(|m| self.mask_plane(m)),
+            ],
+        }
+    }
+
+    fn key(&self, id: u64) -> (u64, [u64; 2]) {
+        (id, [self.shift[0].to_bits(), self.shift[1].to_bits()])
+    }
+
+    fn keep(&mut self, key: (u64, [u64; 2]), p: Rc<Plane>) {
+        if self.planes.insert(key, p).is_none() {
+            self.plane_order.push_back(key);
+        }
+        while self.planes.len() > PLANES_MAX {
+            let Some(old) = self.plane_order.pop_front() else {
+                break;
+            };
+            self.planes.remove(&old);
+        }
+    }
+
+    fn clip_plane(&mut self, node: &Arc<ClipNode>, _b: Box4) -> Rc<Plane> {
+        let key = self.key(node.id);
+        if let Some(p) = self.planes.get(&key) {
+            return p.clone();
+        }
+        // Down to the nearest ancestor that is known, then back up.
+        let mut todo: Vec<&Arc<ClipNode>> = vec![node];
+        let mut plane: Option<Rc<Plane>> = None;
+        let mut cur = node.parent.as_ref();
+        while let Some(n) = cur {
+            if let Some(p) = self.planes.get(&self.key(n.id)) {
+                plane = Some(p.clone());
+                break;
+            }
+            todo.push(n);
+            cur = n.parent.as_ref();
+        }
+        for n in todo.into_iter().rev() {
+            let p = Rc::new(self.clip_shape(n, plane.as_deref()));
+            self.keep(self.key(n.id), p.clone());
+            plane = Some(p);
+        }
+        plane.unwrap_or_else(|| {
+            Rc::new(Plane {
+                bounds: [0; 4],
+                data: Vec::new(),
+                outside: 1.0,
+            })
+        })
+    }
+
+    fn clip_shape(&mut self, node: &ClipNode, parent: Option<&Plane>) -> Plane {
+        let region = parent.map_or(self.region, |p| p.bounds);
+        let s = self.shift;
+        let to = Matrix::translate(s[0], s[1]);
+        let bounds = match &node.shape {
+            ClipShape::Path { path, matrix, .. } => matrix.then(&to).bounds(path.bounds()),
+            ClipShape::Glyphs(g) => {
+                let mut b = crate::path::EMPTY;
+                for (p, m) in g {
+                    let r = m.then(&to).bounds(p.bounds());
+                    b = [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])];
+                }
+                b
+            }
+        };
+        let b = meet(outward(bounds, region), region);
+        if hollow(b) {
+            return Plane {
+                bounds: [0; 4],
+                data: Vec::new(),
+                outside: 0.0,
+            };
+        }
+        let w = (b[2] - b[0]) as usize;
+        let mut data = vec![0.0; w * (b[3] - b[1]) as usize];
+        let mut sink = Sink::new(margin(b));
+        sink.edges = std::mem::take(&mut self.edges);
+        sink.edges.clear();
+        let even_odd = match &node.shape {
+            ClipShape::Path {
+                path,
+                matrix,
+                even_odd,
+            } => {
+                sink.fill(&path.verbs, &path.pts, &matrix.then(&to));
+                *even_odd
+            }
+            ClipShape::Glyphs(g) => {
+                for (p, m) in g {
+                    sink.fill(&p.verbs, &p.pts, &m.then(&to));
+                }
+                false
+            }
+        };
+        self.raster.fill(&sink.edges, even_odd, b, |r| {
+            if let Some(p) = parent {
+                p.apply(r.y, r.x0, r.cov);
+            }
+            data[(r.y - b[1]) as usize * w..][..w].copy_from_slice(r.cov);
+        });
+        self.edges = sink.edges;
+        Plane {
+            bounds: b,
+            data,
+            outside: 0.0,
+        }
+    }
+
+    fn mask_plane(&mut self, mask: &Arc<SoftMask>) -> Rc<Plane> {
+        let key = self.key(mask.id);
+        if let Some(p) = self.planes.get(&key) {
+            return p.clone();
+        }
+        let mut layers = vec![self.layer(self.region)];
+        self.list(&mask.list, &mut layers);
+        while layers.len() > 1 {
+            self.pop(&mut layers);
+        }
+        let bounds = self.region;
+        let look = |v: f32| match &mask.transfer {
+            Some(t) => {
+                let x = v.clamp(0.0, 1.0) * 256.0;
+                let i = (x as usize).min(255);
+                t[i] + (t[i + 1] - t[i]) * (x - i as f32)
+            }
+            None => v.clamp(0.0, 1.0),
+        };
+        let lum = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+        let mut data = Vec::new();
+        if let Some(l) = layers.pop() {
+            data.extend(l.buf.iter().map(|p| {
+                look(if mask.luminosity {
+                    let k = 1.0 - p[3];
+                    lum([0, 1, 2].map(|i| p[i] + mask.backdrop[i] * k))
+                } else {
+                    p[3]
+                })
+            }));
+            self.recycle(l);
+        }
+        let outside = look(if mask.luminosity {
+            lum(mask.backdrop)
+        } else {
+            0.0
+        });
+        let p = Rc::new(Plane {
+            bounds,
+            data,
+            outside,
+        });
+        self.keep(key, p.clone());
+        p
+    }
+
+    // ---------------------------------------------------------- groups
+
+    fn push(&mut self, g: &Group, look: &Look, bounds: Box4, layers: &mut Vec<Layer>) {
+        let Some(top) = layers.last() else {
+            return;
+        };
+        let b = meet(moved(bounds, self.shift), top.bounds);
+        let b = if hollow(b) { [0; 4] } else { b };
+        let shape = top.knockout || !top.shape.is_empty();
+        let mut l = self.layer(b);
+        l.look = Some(look.clone());
+        l.knockout = g.knockout;
+        if shape {
+            l.shape.resize(l.buf.len(), 0.0);
+        }
+        if !g.isolated && g.sees_backdrop && let Some(top) = layers.last() && !hollow(b) {
+            let w = l.width();
+            // Under an element of a knockout group lies what the group
+            // started with.
+            let under = match (&top.back, top.knockout) {
+                (Some(back), true) => Some(back),
+                (None, true) => None,
+                _ => Some(&top.buf),
+            };
+            if let Some(under) = under {
+                for y in b[1]..b[3] {
+                    let from = top.at(b[0], y);
+                    l.buf[(y - b[1]) as usize * w..][..w].copy_from_slice(&under[from..from + w]);
+                }
+            }
+            l.back = Some(l.buf.clone());
+            l.alpha.resize(l.buf.len(), 0.0);
+        }
+        layers.push(l);
+    }
+
+    /// Ends the topmost group.
+    pub(crate) fn pop(&mut self, layers: &mut Vec<Layer>) {
+        if layers.len() < 2 {
+            return;
+        }
+        let Some(l) = layers.pop() else {
+            return;
+        };
+        let (Some(look), Some(parent)) = (&l.look, layers.last_mut()) else {
+            return;
+        };
+        let b = l.bounds;
+        if hollow(b) {
+            self.recycle(l);
+            return;
+        }
+        let limits = self.limits(&look.clip, look.mask.as_ref(), b);
+        let w = l.width();
+        let mut src: Vec<Px> = std::mem::take(&mut self.row);
+        for y in b[1]..b[3] {
+            let at = (y - b[1]) as usize * w;
+            self.cov.clear();
+            self.cov.resize(w, 1.0);
+            limits.apply(y, b[0], &mut self.cov);
+            src.clear();
+            src.extend_from_slice(&l.buf[at..at + w]);
+            if let Some(back) = &l.back {
+                // Take out of the result what the backdrop put in.
+                for ((s, k), a) in src.iter_mut().zip(&back[at..]).zip(&l.alpha[at..]) {
+                    let (n, a0) = (s[3], k[3]);
+                    for i in 0..3 {
+                        let cn = if n > 0.0 { s[i] / n } else { 0.0 };
+                        let c0 = if a0 > 0.0 { k[i] / a0 } else { 0.0 };
+                        s[i] = (cn * a + (cn - c0) * a0 * (1.0 - a)).clamp(0.0, *a);
+                    }
+                    s[3] = *a;
+                }
+            }
+            let to = parent.at(b[0], y);
+            if parent.simple() && look.blend == Blend::Normal {
+                blend::over(&mut parent.buf[to..to + w], &self.cov, &src, look.alpha);
+                continue;
+            }
+            for x in 0..w {
+                let c = self.cov[x];
+                let k = c * look.alpha;
+                let s = Source {
+                    px: src[x].map(|v| v * k),
+                    shape: c * l.shape.get(at + x).copied().unwrap_or(src[x][3]),
+                };
+                put(parent, to + x, s, look.blend);
+            }
+        }
+        self.row = src;
+        self.recycle(l);
+    }
+}
+
+// The whole of a box as a rectangle.
+fn limits_box(b: Box4) -> [f64; 4] {
+    b.map(f64::from)
+}
+
+// A box for clipping edges: a pixel wider on every side.
+fn margin(b: Box4) -> [f64; 4] {
+    [
+        f64::from(b[0]) - 1.0,
+        f64::from(b[1]) - 1.0,
+        f64::from(b[2]) + 1.0,
+        f64::from(b[3]) + 1.0,
+    ]
+}
+
+fn pen_edges(
+    batch: &Batch,
+    geom: &Geom,
+    style: &crate::edges::StrokeStyle,
+    sink: &mut Sink,
+    shift: [f64; 2],
+) {
+    let m = batch.matrices[geom.matrix as usize].then(&Matrix::translate(shift[0], shift[1]));
+    stroke(sink, batch.verbs_of(geom), batch.pts_of(geom), &m, style);
+}
+
+/// The general way to put one pixel on a layer.
+fn put(l: &mut Layer, i: usize, s: Source, mode: Blend) {
+    if s.shape <= 0.0 && s.px[3] <= 0.0 {
+        return;
+    }
+    if l.knockout {
+        let back = l.back.as_ref().map_or([0.0; 4], |b| b[i]);
+        l.buf[i] = knocked(l.buf[i], back, s, mode);
+        if let Some(a) = l.alpha.get_mut(i) {
+            *a = *a * (1.0 - s.shape) + s.px[3];
+        }
+    } else {
+        l.buf[i] = blended(l.buf[i], s.px, mode);
+        if let Some(a) = l.alpha.get_mut(i) {
+            *a += s.px[3] - *a * s.px[3];
+        }
+    }
+    if let Some(f) = l.shape.get_mut(i) {
+        *f += s.shape - *f * s.shape;
+    }
+}
+
+/// Paints a row of coverage onto a layer.
+fn lay(l: &mut Layer, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &mut ShadeScratch) {
+    // Trim what is not covered.
+    let Some(first) = r.cov.iter().position(|c| *c > 0.0) else {
+        return;
+    };
+    let last = r.cov.iter().rposition(|c| *c > 0.0).unwrap_or(first);
+    let cov = &r.cov[first..=last];
+    let x0 = r.x0 + first as i32;
+    let at = l.at(x0, r.y);
+    let n = cov.len();
+    if let Paint::Shader(s) = &look.paint {
+        row.clear();
+        row.resize(n, [0.0; 4]);
+        s.row(x0, r.y, cov, row, scratch);
+    }
+    if l.simple() && look.blend == Blend::Normal {
+        let dst = &mut l.buf[at..at + n];
+        match &look.paint {
+            Paint::Solid(c) => blend::solid(dst, cov, *c, look.alpha),
+            Paint::Shader(_) => blend::over(dst, cov, row, look.alpha),
+        }
+        return;
+    }
+    for (i, &c) in cov.iter().enumerate() {
+        let k = c * look.alpha;
+        let px = match &look.paint {
+            Paint::Solid(s) => [s[0] * k, s[1] * k, s[2] * k, k],
+            Paint::Shader(_) => row[i].map(|v| v * k),
+        };
+        put(l, at + i, Source { px, shape: c }, look.blend);
+    }
+}
+
+/// Writes a finished layer as opaque pixels on white paper.
+pub(crate) fn finish(l: &Layer, out: &mut [u8]) {
+    for (p, o) in l.buf.iter().zip(out.chunks_exact_mut(3)) {
+        let k = 1.0 - p[3];
+        for i in 0..3 {
+            o[i] = ((p[i] + k) * 255.0 + 0.5) as u8;
+        }
+    }
+}
