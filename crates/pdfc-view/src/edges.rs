@@ -946,10 +946,26 @@ pub(crate) fn stroke(
         return;
     }
     let dash = style.dash_ink(m).is_none() && !style.dash.is_empty();
-    if sink.small && !dash && style.cap == Cap::Butt && r * 2.0 <= THIN_MAX {
+    // A line without length still paints its ends.
+    let dot = || {
+        let mut at = 0;
+        verbs.windows(2).any(|v| {
+            let here = at;
+            at += match v[0] {
+                Verb::Move | Verb::Line => 1,
+                Verb::Curve => 3,
+                Verb::Close => 0,
+            };
+            v[0] == Verb::Move
+                && (v[1] == Verb::Close || v[1] == Verb::Line && pts.get(here) == pts.get(here + 1))
+        })
+    };
+    if sink.small && !dash && r * 2.0 <= THIN_MAX && (style.cap == Cap::Butt || !dot()) {
         sink.thin_path(verbs, pts, m, half * 2.0);
         return;
     }
+    // Ends and joins lie on top of lines and of each other.
+    sink.small = false;
     let step = 2.0 * (1.0 - (FLATNESS / r.max(FLATNESS)).min(1.0)).acos();
     let mut s = Stroker {
         sink,

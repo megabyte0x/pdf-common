@@ -12,10 +12,13 @@ use crate::raster::{Piece, Raster, Row, overlap};
 use std::collections::{HashMap, VecDeque};
 
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 use std::sync::atomic::Ordering;
 
 /// Clip and mask planes kept for the band being painted.
 const PLANES_MAX: usize = 32;
+/// Shapes with a shorter side, in pixels, are not worth a closer look.
+const MEETING_SIDE_MIN: i32 = 8;
 /// Glyph masks a thread remembers.
 const MASKS_MAX: usize = 1 << 14;
 
@@ -41,6 +44,8 @@ pub(crate) struct Layer<'o> {
     // On paper: for each row, pixels that are to get one color. It waits
     // here, because what comes next often hides most of it.
     pending: Vec<Option<(i32, i32, Rgb)>>,
+    // Rows painted so far.
+    coats: u32,
 }
 
 impl<'o> Layer<'o> {
@@ -64,6 +69,7 @@ impl<'o> Layer<'o> {
             knockout: false,
             look: None,
             pending: Vec::new(),
+            coats: 0,
         }
     }
 
@@ -295,6 +301,10 @@ pub(crate) struct Painter {
     cov: Vec<f32>,
     bytes: Vec<f32>,
     common: Vec<[i32; 2]>,
+    met: Meetings,
+    // When to stop, and what was done since the last look at the clock.
+    limit: Option<Instant>,
+    work: usize,
     // With more pixels at edges than this, a band is given up.
     enough: u64,
     row: Vec<Px>,
@@ -329,10 +339,46 @@ enum Inked<'a> {
     Row(Row<'a>),
 }
 
+/// Pixels of a band where the edges of several shapes meet: the shares they
+/// cover do not tell how much of it is hidden.
+#[derive(Default)]
+struct Meetings {
+    region: Box4,
+    // Pixels at the edge of a shape so far.
+    edge: Vec<bool>,
+    count: u64,
+}
+
+impl Meetings {
+    fn enter(&mut self, region: Box4) {
+        self.region = region;
+        self.edge.clear();
+    }
+
+    fn row(&mut self, r: &Row<'_>) {
+        let b = self.region;
+        let w = (b[2] - b[0]).max(0) as usize;
+        if self.edge.is_empty() {
+            self.edge.resize(w * (b[3] - b[1]).max(0) as usize, false);
+        }
+        let at = (r.y - b[1]) as usize * w + (r.x0 - b[0]) as usize;
+        let mut count = 0u32;
+        for (c, m) in r.cov.iter().zip(&mut self.edge[at..]) {
+            let part = *c > 0.15 && *c < 0.85;
+            count += u32::from(part && *m);
+            *m |= part;
+        }
+        self.count += u64::from(count);
+    }
+}
+
 impl Default for Painter {
     fn default() -> Self {
         Self {
             enough: u64::MAX,
+            limit: None,
+            work: 0,
+            met: Meetings::default(),
             raster: Raster::default(),
             edges: Vec::new(),
             specks: Vec::new(),
@@ -363,15 +409,26 @@ impl Painter {
         }
     }
 
+    /// Whether it stopped because its time was up.
+    pub(crate) const fn is_late(&self) -> bool {
+        self.limit.is_some() && self.enough == 0
+    }
+
+    /// One that stops at some time.
+    pub(crate) fn until(mut self, limit: Option<Instant>) -> Self {
+        self.limit = limit;
+        self
+    }
+
     /// One that asks only whether the middle of a pixel is inside a shape.
     pub(crate) fn sampling(mut self, on: bool) -> Self {
         self.raster.sampled = on;
         self
     }
 
-    /// Pixels at the edges of shapes since the last question.
+    /// Pixels at the edges of several shapes since the last question.
     pub(crate) fn partly(&mut self) -> u64 {
-        std::mem::take(&mut self.raster.partly)
+        std::mem::take(&mut self.met.count)
     }
 
     /// A transparent layer.
@@ -398,12 +455,33 @@ impl Painter {
         self.planes.clear();
         self.plane_order.clear();
         self.region = region;
+        self.met.enter(region);
+    }
+
+    // Whether the time is up. What is small is not worth a look at the clock
+    // each time.
+    fn late(&mut self, item: &Item) -> bool {
+        let Some(limit) = self.limit else {
+            return false;
+        };
+        let b = item.bounds;
+        let layer = matches!(item.shape, Shape::Push(_) | Shape::Pop);
+        self.work += 1 + ((b[2] - b[0]).max(0) as usize >> 6) + if layer { 64 } else { 0 };
+        if self.work > 256 {
+            self.work = 0;
+            if Instant::now() > limit {
+                self.enough = 0;
+                self.met.count = 1;
+                return true;
+            }
+        }
+        false
     }
 
     /// Paints the items of a batch, given by index, onto the layers.
     pub(crate) fn batch(&mut self, batch: &Batch, which: &[u32], layers: &mut Vec<Layer<'_>>) {
         for &i in which {
-            if self.raster.partly > self.enough {
+            if self.met.count > self.enough || self.late(&batch.items[i as usize]) {
                 break;
             }
             self.item(batch, &batch.items[i as usize], layers);
@@ -516,7 +594,7 @@ impl Painter {
                             ink.bytes(&mut out[at * 3..(at + cov.len()) * 3], cov);
                         }
                         Inked::Row(r) => {
-                            blend::solid_rgb(&mut out[at * 3..(at + r.cov.len()) * 3], r.cov, *c, 1.0);
+                            blend::solid_rgb(&mut out[at * 3..(at + r.cov.len()) * 3], r.cov, *c, 1.0, 0);
                         }
                     }
                 });
@@ -541,7 +619,19 @@ impl Painter {
             Shape::Fill { .. } | Shape::Stroke { .. } => {
                 let even_odd = self.outline(batch, item, b);
                 let (edges, specks) = (std::mem::take(&mut self.edges), std::mem::take(&mut self.specks));
-                self.raster.fill(&edges, &specks, even_odd, b, &mut emit);
+                // The edges of what is hardly larger than a pixel do not
+                // meet others to speak of.
+                let size = item.bounds;
+                if self.raster.sampled || (size[2] - size[0]).min(size[3] - size[1]) < MEETING_SIDE_MIN {
+                    self.raster.fill(&edges, &specks, even_odd, b, &mut emit);
+                } else {
+                    let mut met = std::mem::take(&mut self.met);
+                    self.raster.fill(&edges, &specks, even_odd, b, |r| {
+                        met.row(&r);
+                        emit(r);
+                    });
+                    self.met = met;
+                }
                 self.edges = edges;
                 self.specks = specks;
             }
@@ -769,8 +859,9 @@ impl Painter {
                 limits.apply(r.y, r.x0, r.cov);
                 layer.settle_row(r.y);
                 let at = layer.at(r.x0, r.y);
+                layer.coats = layer.coats.wrapping_add(1);
                 if let Some(out) = layer.direct.as_deref_mut() {
-                    blend::solid_rgb(&mut out[at * 3..(at + r.cov.len()) * 3], r.cov, *c, 1.0);
+                    blend::solid_rgb(&mut out[at * 3..(at + r.cov.len()) * 3], r.cov, *c, 1.0, layer.coats);
                 } else {
                     blend::solid(&mut layer.buf[at..at + r.cov.len()], r.cov, *c, 1.0);
                 }
@@ -1001,12 +1092,18 @@ impl Painter {
             }
         }
         let mut data = vec![0.0; w * rows];
+        let mut met = std::mem::take(&mut self.met);
+        let sampled = self.raster.sampled;
         self.raster.fill(&edges, &[], even_odd, b, |r| {
+            if !sampled {
+                met.row(&r);
+            }
             if let Some(p) = parent {
                 p.apply(r.y, r.x0, r.cov);
             }
             data[(r.y - b[1]) as usize * w..][..w].copy_from_slice(r.cov);
         });
+        self.met = met;
         self.edges = edges;
         Plane {
             bounds: b,
@@ -1262,7 +1359,10 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
     if let Some(out) = l.direct.as_deref_mut() {
         let dst = &mut out[at * 3..(at + n) * 3];
         match &look.paint {
-            Paint::Solid(c) => blend::solid_rgb(dst, cov, *c, look.alpha),
+            Paint::Solid(c) => {
+                l.coats = l.coats.wrapping_add(1);
+                blend::solid_rgb(dst, cov, *c, look.alpha, l.coats);
+            }
             Paint::Shader(_) => blend::over_rgb(dst, cov, row, look.alpha),
         }
         return;

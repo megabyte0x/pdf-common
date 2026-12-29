@@ -148,9 +148,37 @@ pub(crate) fn fill_rgb(dst: &mut [u8], color: [u8; 3]) {
     }
 }
 
-pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32) {
+/// One color over a row of bytes, by coverage. Coats that hardly change a
+/// byte are rounded up or down by `coat`, which goes on from one to the next:
+/// always rounded alike, any number of them would change nothing.
+pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32, coat: u32) {
+    const PIXEL: f32 = 0.618_034;
+    const COAT: f64 = 0.754_877_666;
     let c = c.map(|v| v.clamp(0.0, 1.0) * 255.0);
     let bytes = c.map(|v| (v + 0.5) as u8);
+    let start = (f64::from(coat) * COAT).fract() as f32;
+    #[inline]
+    fn mix(d: u8, c: f32, k: f32, noise: f32) -> u8 {
+        let v = f32::from(d);
+        let by = (c - v) * k;
+        let round = if by.abs() < 3.0 { noise } else { 0.5 };
+        (v + by + round) as i32 as u8
+    }
+    let noise = |i: usize| (start + i as f32 * PIXEL).fract();
+    if cov.len() < RUN {
+        for (i, (d, a)) in dst.chunks_exact_mut(3).zip(cov).enumerate() {
+            let k = a * alpha;
+            if k >= 1.0 {
+                d.copy_from_slice(&bytes);
+            } else if k > 0.0 {
+                let n = noise(i);
+                for (d, c) in d.iter_mut().zip(c) {
+                    *d = mix(*d, c, k, n);
+                }
+            }
+        }
+        return;
+    }
     let mut full = [0u8; RUN * 3];
     for p in full.chunks_exact_mut(3) {
         p.copy_from_slice(&bytes);
@@ -158,6 +186,10 @@ pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32) {
     let mut each = [0f32; RUN * 3];
     for p in each.chunks_exact_mut(3) {
         p.copy_from_slice(&c);
+    }
+    let mut noises = [0f32; RUN * 3];
+    for (i, p) in noises.chunks_exact_mut(3).enumerate() {
+        p.fill(noise(i));
     }
     for (d, a) in dst.chunks_mut(RUN * 3).zip(cov.chunks(RUN)) {
         let (lo, hi) = a
@@ -176,13 +208,11 @@ pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32) {
         }
         if let Ok(d) = <&mut [u8; RUN * 3]>::try_from(&mut *d) {
             for i in 0..RUN * 3 {
-                let v = f32::from(d[i]);
-                d[i] = (v + (each[i] - v) * k[i] + 0.5) as i32 as u8;
+                d[i] = mix(d[i], each[i], k[i], noises[i]);
             }
         } else {
             for i in 0..d.len() {
-                let v = f32::from(d[i]);
-                d[i] = (v + (each[i] - v) * k[i] + 0.5) as u8;
+                d[i] = mix(d[i], each[i], k[i], noises[i]);
             }
         }
     }

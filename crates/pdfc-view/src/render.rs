@@ -8,7 +8,7 @@ use crate::obj::Obj;
 use crate::paint::{Layer, Painter, finish};
 use crate::path::{Back, Matrix};
 use crate::sync::lock;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -18,9 +18,9 @@ const SIDE_MAX: u32 = 1 << 15;
 /// Pages with more meetings of shapes per pixel than this are refined.
 const MEETINGS_MIN: f64 = 0.3;
 /// With this many, drawing the page once is given up.
-const MEETINGS_ENOUGH: u64 = 8;
+const MEETINGS_ENOUGH: u64 = 2;
 /// Pages that took longer than this are refined less.
-const FINEST_AFTER: Duration = Duration::from_millis(1000);
+const FINEST_AFTER: Duration = Duration::from_millis(700);
 /// Threads that paint.
 const THREADS_MAX: usize = 64;
 /// Batches read before the first of them is painted.
@@ -131,6 +131,8 @@ struct Stage<'b> {
     bands: Vec<(Mutex<Band<'b>>, Condvar)>,
     // Pixels at the edges of shapes, over and over.
     partly: AtomicU64,
+    // The time was up before everything was painted.
+    late: AtomicBool,
     // With more of them than this, what is painted is of no use.
     enough: u64,
     queue: Mutex<Queue>,
@@ -168,6 +170,7 @@ impl<'b> Stage<'b> {
                 })
                 .collect(),
             partly: AtomicU64::new(0),
+            late: AtomicBool::new(false),
             enough,
             queue: Mutex::default(),
             changed: Condvar::new(),
@@ -218,6 +221,9 @@ impl<'b> Stage<'b> {
             }
             self.band(k, job, &mut band, painter);
             band.batches += 1;
+            if painter.is_late() {
+                self.late.store(true, Ordering::Relaxed);
+            }
             self.partly.fetch_add(painter.partly(), Ordering::Relaxed);
             drop(band);
             painted.notify_all();
@@ -233,7 +239,9 @@ impl<'b> Stage<'b> {
 
     fn band(&self, k: usize, job: &Job, band: &mut Band<'b>, painter: &mut Painter) {
         let (items, alpha) = &job.bins[k];
-        if items.is_empty() && !job.last || self.partly.load(Ordering::Relaxed) > self.enough {
+        if items.is_empty() && !job.last || self.partly.load(Ordering::Relaxed) > self.enough
+            || self.late.load(Ordering::Relaxed)
+        {
             return;
         }
         let Band { layers, out, .. } = band;
@@ -377,25 +385,36 @@ impl Document {
             self.pass(page, [width, height], 1, limit, enough, options)
         };
         let mut rgb = std::mem::take(&mut first.rgb);
+        let mut finer = false;
         let pixels = f64::from(width) * f64::from(height);
+        if std::env::var_os("PARTLY").is_some() {
+            eprintln!("PARTLY {:.3} {:?}", first.meetings as f64 / pixels, first.patterns);
+        }
         let spent = begun.elapsed();
         if let Some(more) = options.refine
             && first.complete
             && (first.patterns || first.meetings as f64 > pixels * MEETINGS_MIN)
             && spent < more
         {
-            let fine = if spent < FINEST_AFTER { 8 } else { 4 };
-            let fine = fine.min(SIDE_MAX / width.max(height));
-            if fine >= 2 {
-                let limit = Some(limit.map_or(begun + spent + more, |l| l.min(begun + spent + more)));
-                let samples = self.pass(page, [width, height], fine, limit, u64::MAX, options);
+            let mut fine = if spent < FINEST_AFTER { 8 } else { 4 };
+            fine = fine.min(SIDE_MAX / width.max(height));
+            let end = begun + spent + more;
+            let end = limit.map_or(end, |l| l.min(end));
+            // Half of the time for the first try, the rest for a cheaper one.
+            while fine >= 2 && !finer {
+                let left = end.saturating_duration_since(Instant::now());
+                let limit = Some(if fine > 4 { end - left / 2 } else { end });
+                let t=Instant::now(); let samples = self.pass(page, [width, height], fine, limit, u64::MAX, options); if std::env::var_os("PARTLY").is_some() { eprintln!("spent {spent:?} fine {fine} {:?} {}", t.elapsed(), samples.complete);}
                 if samples.complete {
                     average(&samples.rgb, fine as usize, width as usize, &mut rgb, threads_of(options));
-                    first.useful = true;
+                    finer = true;
+                } else if fine <= 4 {
+                    break;
                 }
+                fine /= 2;
             }
         }
-        if !first.useful {
+        if !first.useful && !finer {
             rgb = self.pass(page, [width, height], 1, limit, u64::MAX, options).rgb;
         }
         Ok(Bitmap { width, height, rgb })
@@ -417,7 +436,7 @@ impl Document {
         // White comes later, from the threads that touch the memory first.
         let mut rgb = vec![0; width as usize * height as usize * 3];
         let stage = Stage::new(width, height, &mut rgb, enough);
-        let painter = || Painter::with(self.glyphs.clone(), enough / 4).sampling(fine > 1);
+        let painter = || Painter::with(self.glyphs.clone(), enough / 4).sampling(fine > 1).until(limit.filter(|_| fine > 1));
         let start = |name: &str| {
             std::thread::Builder::new()
                 .name(name.into())
@@ -426,7 +445,7 @@ impl Document {
         let mut shared = Shared::default();
         shared.deadline = limit;
         shared.threads = threads;
-        shared.fine = fine > 1;
+        shared.fine = if fine > 1 { fine } else { 0 };
         let complete = std::thread::scope(|s| {
             let _closer = Closer(&stage);
             let mut painters = 0;
@@ -450,6 +469,7 @@ impl Document {
                 .spawn_scoped(s, read)
                 .is_ok_and(|reader| reader.join().unwrap_or(false))
         });
+        let complete = complete && !stage.late.load(Ordering::Relaxed);
         let meetings = shared.meetings + stage.partly.load(Ordering::Relaxed);
         drop(stage);
         Pass {

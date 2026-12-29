@@ -113,8 +113,9 @@ pub(crate) struct Shared {
     tapes: Vec<Tape>,
     pub(crate) deadline: Option<Instant>,
     pub(crate) threads: usize,
-    /// The page is painted much larger, to be averaged.
-    pub(crate) fine: bool,
+    /// The page is painted this many times larger, to be averaged; 0 for one
+    /// that is not.
+    pub(crate) fine: u32,
     /// Pixels painted from pictures of what is smaller than they are.
     pub(crate) meetings: u64,
     /// A pattern inside of another is too small to paint its copies.
@@ -1053,7 +1054,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let Obj::Stream(s) = &p else {
             return None;
         };
-        let tile = Tile::read(&doc, s, m, self.shared.fine)?;
+        let tile = Tile::read(&doc, s, m, self.shared.fine > 0)?;
         let color = tile.uncolored.then_some(rgb);
         self.tile(&tile, color)
     }
@@ -1226,7 +1227,12 @@ impl<'a, 'b> Interp<'a, 'b> {
             // Fill and stroke are one object: the stroke replaces the fill.
             let group = both && {
                 let state = self.state.clone();
-                self.push_group(false, true, 1.0, Blend::Normal);
+                let (_, at) = self.push_group(false, true, 1.0, Blend::Normal);
+                // It need not be larger than its path.
+                let b = self.state.ctm.bounds(self.trace.bounds);
+                let r = self.reach();
+                let bounds = self.seen([b[0] - r, b[1] - r, b[2] + r, b[3] + r]);
+                self.batch.items[at].bounds = bounds.unwrap_or([0; 4]);
                 self.state.blend = state.blend;
                 self.state.mask = state.mask;
                 self.state.touch();
@@ -1277,7 +1283,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let s = &self.state.line;
         let (big, _) = self.state.ctm.scales();
         let corner = if s.join == Join::Miter { s.miter.max(1.5) } else { 1.5 };
-        (s.width / 2.0 * big * corner).max(1.0) + 1.0
+        (s.width / 2.0 * big * corner).max(f64::from(self.shared.fine.max(1))) + 1.0
     }
 
     fn stroke_path(&mut self) {
@@ -1305,6 +1311,17 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     fn pen(&mut self) -> Option<u32> {
+        // The thinnest line there is stays one pixel wide.
+        if self.state.line.width == 0.0 && self.shared.fine > 0 {
+            let scale = self.state.ctm.mean_scale();
+            let width = f64::from(self.shared.fine) / scale;
+            if width.is_finite() {
+                self.line(|s| s.width = width);
+                let pen = self.pen();
+                self.line(|s| s.width = 0.0);
+                return pen;
+            }
+        }
         let style = &self.state.line;
         let ink = style.dash_ink(&self.state.ctm);
         if ink == Some(0.0) {

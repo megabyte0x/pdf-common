@@ -38,8 +38,6 @@ pub(crate) struct Raster {
     flat: Vec<f32>,
     slice: Vec<Cross>,
     grid: Vec<i32>,
-    /// Pixels partly covered so far.
-    pub(crate) partly: u64,
     /// Ask only whether the middle of a pixel is inside.
     pub(crate) sampled: bool,
     // Specks of the rows being filled.
@@ -306,15 +304,12 @@ impl Raster {
             // From border areas to coverage.
             let mut sum = 0.0;
             let mut any = false;
-            let mut partly = 0u32;
             for (c, a) in self.cov.iter_mut().zip(&mut self.acc) {
                 sum += *a;
                 *a = 0.0;
                 *c = sum.clamp(0.0, 1.0);
                 any |= *c > 0.000_5;
-                partly += u32::from(*c > 0.01 && *c < 0.99);
             }
-            self.partly += u64::from(partly);
             self.acc[w] = 0.0;
             self.acc[w + 1] = 0.0;
             if !specks.is_empty() {
@@ -389,6 +384,11 @@ impl Raster {
         true
     }
 
+    // Pixels that are to be averaged can do with fewer.
+    const fn cuts(&self) -> usize {
+        if self.sampled { EVEN_CUTS / 4 } else { EVEN_CUTS }
+    }
+
     fn row(&mut self, even_odd: bool, top: f32) {
         let bottom = top + 1.0;
         // Two whole borders: the inside of nearly every simple shape.
@@ -430,8 +430,9 @@ impl Raster {
             busy = self.cuts.len() > CUTS_MAX;
         }
         if busy {
-            let h = 1.0 / EVEN_CUTS as f32;
-            for k in 0..EVEN_CUTS {
+            let cuts = self.cuts();
+            let h = 1.0 / cuts as f32;
+            for k in 0..cuts {
                 let a = top + k as f32 * h;
                 self.slice(even_odd, a, a + h, false);
             }
@@ -529,9 +530,10 @@ impl Raster {
         let cols = w * GRID;
         self.grid.clear();
         self.grid.resize(cols + 1, 0);
-        let h = 1.0 / EVEN_CUTS as f32;
+        let cuts = self.cuts();
+        let h = 1.0 / cuts as f32;
         let unit = h / GRID as f32;
-        for k in 0..EVEN_CUTS {
+        for k in 0..cuts {
             let y = top + (k as f32 + 0.5) * h;
             for e in self.live.iter().chain(&self.pending) {
                 if e.top <= y && e.bottom > y {
