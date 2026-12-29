@@ -227,6 +227,20 @@ impl Case {
         parent.set("K", Object::Array(kids));
     }
 
+    /// Gives an element content on the first page.
+    fn adopt_content(&mut self, id: ObjectId) {
+        let page = self.page(0);
+        let element = self.document.get_dictionary_mut(id).unwrap();
+        element.set("Pg", page);
+        let mut kids = match element.remove(b"K") {
+            Some(Object::Array(kids)) => kids,
+            Some(one) => vec![one],
+            None => Vec::new(),
+        };
+        kids.push(Object::Integer(900));
+        element.set("K", Object::Array(kids));
+    }
+
     /// Takes `kid` from its parent.
     fn detach(&mut self, kid: ObjectId) -> ObjectId {
         let parent = self
@@ -1975,6 +1989,611 @@ pub(crate) const CHANGES: &[(&str, Change)] = &[
         let label = c.tag(id, "Lbl");
         c.set(label, "K", 900);
     }),
+    // What veraPDF tests beyond the clauses above (PDF/UA-2), and fonts in
+    // patterns, glyphs, Type 1 programs and predefined CMaps.
+    ("private-use-bookmark", |c| {
+        let id = bookmark(c);
+        c.set(id, "Title", pdfc_ops::text::text_object("a\u{E001}"));
+    }),
+    ("private-use-contents", |c| {
+        let id = c.annotation("Text", Some("Annot"), Dictionary::new());
+        c.set(id, "Contents", pdfc_ops::text::text_object("a\u{E001}"));
+    }),
+    ("private-use-span", |c| {
+        c.content(0, |ops| {
+            ops.replacen("/P <</MCID", "/P <</ActualText <FEFFE001> /MCID", 1)
+        });
+    }),
+    ("flag-invisible", |c| {
+        let id = c.annotation("Text", Some("Annot"), dict([("Contents", text("abc"))]));
+        c.set(id, "F", 1);
+    }),
+    ("flag-invisible-artifact", |c| {
+        let id = c.annotation("Text", None, dict([("Contents", text("abc"))]));
+        c.set(id, "F", 1);
+    }),
+    ("flag-no-view", |c| {
+        let id = c.annotation("Text", Some("Annot"), dict([("Contents", text("abc"))]));
+        c.set(id, "F", 32);
+    }),
+    ("flag-no-view-toggled", |c| {
+        let id = c.annotation("Text", Some("Annot"), dict([("Contents", text("abc"))]));
+        c.set(id, "F", 288);
+    }),
+    ("rich-contents-same", |c| {
+        c.annotation("Text", Some("Annot"), dict([("Contents", text("abc")), ("RC", text("<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>abc</p></body>"))]));
+    }),
+    ("rich-contents-differs", |c| {
+        c.annotation("Text", Some("Annot"), dict([("Contents", text("abc")), ("RC", text("<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>abd</p></body>"))]));
+    }),
+    ("rich-contents-spaces", |c| {
+        c.annotation("Text", Some("Annot"), dict([("Contents", text("abc")), ("RC", text("<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\"><p> abc </p></body>"))]));
+    }),
+    ("rich-contents-nested", |c| {
+        c.annotation("Text", Some("Annot"), dict([("Contents", text("abc")), ("RC", text("<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>a<b>b</b>c</p></body>"))]));
+    }),
+    ("rich-contents-alone", |c| {
+        c.annotation("Text", Some("Annot"), dict([("RC", text("<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>abc</p></body>"))]));
+    }),
+    ("rich-contents-stream-same", |c| {
+        let rc = c.stream(Dictionary::new(), b"<body><p>abc</p></body>");
+        c.annotation(
+            "Text",
+            Some("Annot"),
+            dict([("Contents", text("abc")), ("RC", rc)]),
+        );
+    }),
+    ("stamp-bare", |c| {
+        c.annotation("Stamp", Some("Annot"), Dictionary::new());
+    }),
+    ("stamp-named", |c| {
+        c.annotation("Stamp", Some("Annot"), dict([("Name", name("Approved"))]));
+    }),
+    ("ink-bare", |c| {
+        c.annotation("Ink", Some("Annot"), Dictionary::new());
+    }),
+    ("ink-bare-artifact", |c| {
+        c.annotation("Ink", None, Dictionary::new());
+    }),
+    ("ink-described", |c| {
+        c.annotation("Ink", Some("Annot"), dict([("Contents", text("abc"))]));
+    }),
+    ("screen-bare", |c| {
+        c.annotation("Screen", Some("Annot"), Dictionary::new());
+    }),
+    ("3d-bare", |c| {
+        c.annotation("3D", Some("Annot"), Dictionary::new());
+    }),
+    ("richmedia-bare", |c| {
+        c.annotation("RichMedia", Some("Annot"), Dictionary::new());
+    }),
+    ("watermark-in-span", |c| {
+        c.annotation("Watermark", Some("Span"), dict([("Contents", text("abc"))]));
+    }),
+    ("watermark-described", |c| {
+        c.annotation(
+            "Watermark",
+            Some("Annot"),
+            dict([("Contents", text("abc"))]),
+        );
+    }),
+    ("attachment-related", |c| {
+        c.annotation(
+            "FileAttachment",
+            Some("Annot"),
+            dict([
+                ("Contents", text("abc")),
+                (
+                    "FS",
+                    Object::Dictionary(dict([
+                        ("Type", name("Filespec")),
+                        ("F", text("a.b")),
+                        ("UF", text("a.b")),
+                        ("AFRelationship", name("Data")),
+                    ])),
+                ),
+            ]),
+        );
+    }),
+    ("attachment-unrelated", |c| {
+        c.annotation(
+            "FileAttachment",
+            Some("Annot"),
+            dict([
+                ("Contents", text("abc")),
+                (
+                    "FS",
+                    Object::Dictionary(dict([
+                        ("Type", name("Filespec")),
+                        ("F", text("a.b")),
+                        ("UF", text("a.b")),
+                    ])),
+                ),
+            ]),
+        );
+    }),
+    ("attachment-plain-name", |c| {
+        c.annotation(
+            "FileAttachment",
+            Some("Annot"),
+            dict([("Contents", text("abc")), ("FS", text("a.b"))]),
+        );
+    }),
+    ("attachment-without-file", |c| {
+        c.annotation(
+            "FileAttachment",
+            Some("Annot"),
+            dict([("Contents", text("abc"))]),
+        );
+    }),
+    ("widget-empty", |c| {
+        let id = widget(
+            c,
+            Some("Form"),
+            dict([("TU", text("Name")), ("Contents", text("Name"))]),
+        );
+        c.set(
+            id,
+            "Rect",
+            Object::Array([10, 10, 10, 10].map(Object::Integer).to_vec()),
+        );
+    }),
+    ("widget-empty-artifact", |c| {
+        let id = widget(
+            c,
+            None,
+            dict([("TU", text("Name")), ("Contents", text("Name"))]),
+        );
+        c.set(
+            id,
+            "Rect",
+            Object::Array([10, 10, 10, 10].map(Object::Integer).to_vec()),
+        );
+    }),
+    ("widget-thin", |c| {
+        let id = widget(
+            c,
+            Some("Form"),
+            dict([("TU", text("Name")), ("Contents", text("Name"))]),
+        );
+        c.set(
+            id,
+            "Rect",
+            Object::Array([10, 10, 10, 30].map(Object::Integer).to_vec()),
+        );
+    }),
+    ("widget-actions", |c| {
+        let id = widget(c, Some("Form"), dict([("TU", text("Name"))]));
+        let label = c.first("Form");
+        let label = c.tag(label, "Lbl");
+        c.set(label, "K", 900);
+        c.set(id, "AA", Dictionary::new());
+    }),
+    ("widget-actions-described", |c| {
+        let id = widget(
+            c,
+            Some("Form"),
+            dict([("TU", text("Name")), ("Contents", text("Name"))]),
+        );
+        c.set(id, "AA", Dictionary::new());
+    }),
+    ("rich-value-same", |c| {
+        let id = widget(
+            c,
+            Some("Form"),
+            dict([("TU", text("Name")), ("Contents", text("Name"))]),
+        );
+        c.set(id, "V", text("abc"));
+        c.set(id, "RV", text("<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>abc</p></body>"));
+    }),
+    ("rich-value-differs", |c| {
+        let id = widget(
+            c,
+            Some("Form"),
+            dict([("TU", text("Name")), ("Contents", text("Name"))]),
+        );
+        c.set(id, "V", text("abc"));
+        c.set(id, "RV", text("<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>abd</p></body>"));
+    }),
+    ("rich-value-alone", |c| {
+        let id = widget(
+            c,
+            Some("Form"),
+            dict([("TU", text("Name")), ("Contents", text("Name"))]),
+        );
+        c.set(id, "RV", text("<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>abc</p></body>"));
+    }),
+    ("link-element-same-targets", |c| {
+        second_link(
+            c,
+            Object::Dictionary(dict([
+                ("S", name("URI")),
+                ("URI", text("https://example.com/")),
+            ])),
+        );
+    }),
+    ("link-element-other-targets", |c| {
+        second_link(
+            c,
+            Object::Dictionary(dict([
+                ("S", name("URI")),
+                ("URI", text("https://example.com/b")),
+            ])),
+        );
+    }),
+    ("standard-type-mapped-away", |c| {
+        let root = c.root();
+        c.set(root, "RoleMap", dict([("P", name("Foo"))]));
+        let id = c.first("Document");
+        let id = c.tag(id, "P");
+        c.remove(id, "NS");
+    }),
+    ("pattern-in-type-3", |c| {
+        let font = type_3(c, b"9 0 d0 /Pattern cs /P1 scn 0 0 9 9 re f");
+        let pattern = tiling(c, b"BT /F1 9 Tf <0000> Tj ET");
+        let font = font.as_reference().unwrap();
+        c.set(
+            font,
+            "Resources",
+            dict([("Pattern", Object::Dictionary(dict([("P1", pattern)])))]),
+        );
+    }),
+    ("type-3-glyph-text", |c| {
+        let (inner, _) = c.fonts();
+        let font = type_3(c, b"9 0 d0 BT /F1 9 Tf <0000> Tj ET");
+        let font = font.as_reference().unwrap();
+        c.set(
+            font,
+            "Resources",
+            dict([(
+                "Font",
+                Object::Dictionary(dict([("F1", Object::Reference(inner))])),
+            )]),
+        );
+    }),
+    ("private-use-span-alt", |c| {
+        c.content(0, |ops| {
+            ops.replacen("/P <</MCID", "/P <</Alt <FEFFE001> /MCID", 1)
+        });
+    }),
+    ("rich-contents-entity", |c| {
+        c.annotation(
+            "Text",
+            Some("Annot"),
+            dict([
+                ("Contents", text("a&b")),
+                ("RC", text("<body><p>a&amp;b</p></body>")),
+            ]),
+        );
+    }),
+    ("rich-contents-broken", |c| {
+        c.annotation(
+            "Text",
+            Some("Annot"),
+            dict([
+                ("Contents", text("abc")),
+                ("RC", text("<body><p>abc</body>")),
+            ]),
+        );
+    }),
+    ("rich-value-choice", |c| {
+        let id = widget(c, Some("Form"), dict([("Contents", text("abc"))]));
+        c.set(id, "FT", name("Ch"));
+        c.set(id, "V", text("abc"));
+        c.set(id, "RV", text("<body><p>abd</p></body>"));
+    }),
+    ("link-element-destination", |c| {
+        let d = {
+            let page = c.page(0);
+            let first = c.first("H1");
+            let _ = page;
+            Object::Array(vec![Object::Reference(first), name("Fit")])
+        };
+        second_link_direct(c, "Dest", d);
+    }),
+    ("link-element-two-destinations", |c| {
+        let d = Object::Array(vec![Object::Reference(c.first("H1")), name("Fit")]);
+        let e = Object::Array(vec![Object::Reference(c.first("H2")), name("Fit")]);
+        second_link_direct(c, "Dest", d);
+        second_link_direct(c, "Dest", e);
+    }),
+    ("link-element-two-jumps", |c| {
+        let d = c.first("H1");
+        let e = c.first("H2");
+        for id in [d, e] {
+            let sd = Object::Array(vec![Object::Reference(id), name("Fit")]);
+            second_link_direct(
+                c,
+                "A",
+                Object::Dictionary(dict([("S", name("GoTo")), ("SD", sd)])),
+            );
+        }
+    }),
+    ("namespace-chain", |c| {
+        custom(c, "P", 2);
+    }),
+    ("namespace-without-roles", |c| {
+        custom(c, "", 0);
+    }),
+    ("pattern-text", |c| {
+        pattern(c, b"BT /F1 9 Tf <0000> Tj ET");
+    }),
+    ("pattern-paint", |c| {
+        pattern(c, b"0 0 5 5 re f");
+    }),
+    ("grouping-link-object", |c| {
+        c.annotation("Link", Some("Link"), dict([("Contents", text("abc"))]));
+        let id = *c.all("Link").last().unwrap();
+        c.tag(id, "P");
+    }),
+    ("grouping-link-division-span", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Link");
+        c.tag(id, "P");
+        let k = c.tag(id, "Div");
+        c.tag(k, "Span");
+    }),
+    ("grouping-link-captions", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Link");
+        c.tag(id, "Caption");
+        c.tag(id, "Caption");
+        c.tag(id, "P");
+    }),
+    ("grouping-link-caption-text", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Link");
+        c.tag(id, "Caption");
+        c.adopt_content(id);
+    }),
+    ("grouping-note-captions", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "FENote");
+        c.tag(id, "Caption");
+        c.tag(id, "Caption");
+        c.tag(id, "P");
+    }),
+    ("grouping-form-table-text", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Form");
+        let k = c.tag(id, "Table");
+        c.set(k, "Alt", text("abc"));
+        c.adopt_content(id);
+    }),
+    ("grouping-form-list-object", |c| {
+        widget(c, Some("Form"), dict([("Contents", text("abc"))]));
+        let id = c.first("Form");
+        let k = c.tag(id, "L");
+        c.set(k, "Alt", text("abc"));
+    }),
+    ("grouping-annot", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Sect");
+        let id = c.tag(id, "Annot");
+        c.tag(id, "P");
+    }),
+    ("grouping-annot-text", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Sect");
+        let id = c.tag(id, "Annot");
+        c.tag(id, "P");
+        c.adopt_content(id);
+    }),
+    ("grouping-link", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Sect");
+        let id = c.tag(id, "Link");
+        c.tag(id, "P");
+    }),
+    ("grouping-link-text", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Sect");
+        let id = c.tag(id, "Link");
+        c.tag(id, "P");
+        c.adopt_content(id);
+    }),
+    ("grouping-reference", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Sect");
+        let id = c.tag(id, "Reference");
+        c.tag(id, "P");
+    }),
+    ("grouping-reference-text", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Sect");
+        let id = c.tag(id, "Reference");
+        c.tag(id, "P");
+        c.adopt_content(id);
+    }),
+    ("grouping-fenote", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Sect");
+        let id = c.tag(id, "FENote");
+        c.tag(id, "DocumentFragment");
+    }),
+    ("grouping-fenote-text", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Sect");
+        let id = c.tag(id, "FENote");
+        c.tag(id, "DocumentFragment");
+        c.adopt_content(id);
+    }),
+    ("grouping-caption", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Sect");
+        let id = c.tag(id, "Caption");
+        c.tag(id, "DocumentFragment");
+    }),
+    ("grouping-caption-text", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Sect");
+        let id = c.tag(id, "Caption");
+        c.tag(id, "DocumentFragment");
+        c.adopt_content(id);
+    }),
+    ("grouping-code", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Sect");
+        let id = c.tag(id, "Code");
+        c.tag(id, "DocumentFragment");
+    }),
+    ("grouping-code-text", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Sect");
+        let id = c.tag(id, "Code");
+        c.tag(id, "DocumentFragment");
+        c.adopt_content(id);
+    }),
+    ("grouping-figure-sub", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Sect");
+        let id = c.tag(id, "Figure");
+        c.tag(id, "Sub");
+    }),
+    ("grouping-link-beside-span", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Link");
+        c.tag(id, "P");
+        let k = c.tag(id, "Span");
+        seven(c, k, "Span");
+    }),
+    ("grouping-link-beside-lbl", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Link");
+        c.tag(id, "P");
+        let k = c.tag(id, "Lbl");
+        seven(c, k, "Lbl");
+    }),
+    ("grouping-link-beside-ruby", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Link");
+        c.tag(id, "P");
+        let k = c.tag(id, "Ruby");
+        seven(c, k, "Ruby");
+    }),
+    ("grouping-link-beside-div", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Link");
+        c.tag(id, "P");
+        let k = c.tag(id, "Div");
+        seven(c, k, "Div");
+    }),
+    ("grouping-link-beside-link", |c| {
+        let id = c.first("Document");
+        let id = c.tag(id, "Link");
+        c.tag(id, "P");
+        let k = c.tag(id, "Link");
+        seven(c, k, "Link");
+    }),
+    ("type-1", |c| {
+        type_1(c, |_, _| {});
+    }),
+    ("type-1-hex", |c| {
+        type_1(c, |_, font| font.hex = true);
+    }),
+    ("type-1-width", |c| {
+        type_1(c, |c, font| {
+            c.set(font.id, "Widths", Object::Array(vec![Object::Integer(777)]));
+        });
+    }),
+    ("type-1-own-encoding", |c| {
+        type_1(c, |c, font| {
+            font.encoding =
+                "256 array 0 1 255 {1 index exch /.notdef put} for\ndup 65 /A put readonly def";
+            c.remove(font.id, "Encoding");
+        });
+    }),
+    ("type-1-own-encoding-other", |c| {
+        type_1(c, |c, font| {
+            font.encoding =
+                "256 array 0 1 255 {1 index exch /.notdef put} for\ndup 66 /A put readonly def";
+            c.remove(font.id, "Encoding");
+        });
+    }),
+    ("type-1-glyph-missing", |c| {
+        type_1(c, |_, font| font.glyph = "B");
+    }),
+    ("type-1-charset-right", |c| {
+        type_1(c, |c, font| {
+            let descriptor = c
+                .document
+                .get_dictionary(font.id)
+                .unwrap()
+                .get(b"FontDescriptor")
+                .unwrap()
+                .as_reference()
+                .unwrap();
+            c.set(font.id, "BaseFont", name("ABCDEF+T"));
+            c.set(descriptor, "FontName", name("ABCDEF+T"));
+            c.set(descriptor, "CharSet", text("/A"));
+        });
+    }),
+    ("type-1-charset-short", |c| {
+        type_1(c, |c, font| {
+            let descriptor = c
+                .document
+                .get_dictionary(font.id)
+                .unwrap()
+                .get(b"FontDescriptor")
+                .unwrap()
+                .as_reference()
+                .unwrap();
+            c.set(font.id, "BaseFont", name("ABCDEF+T"));
+            c.set(descriptor, "FontName", name("ABCDEF+T"));
+            c.set(descriptor, "CharSet", text("/.notdef"));
+        });
+    }),
+    ("type-1-charset-extra", |c| {
+        type_1(c, |c, font| {
+            let descriptor = c
+                .document
+                .get_dictionary(font.id)
+                .unwrap()
+                .get(b"FontDescriptor")
+                .unwrap()
+                .as_reference()
+                .unwrap();
+            c.set(font.id, "BaseFont", name("ABCDEF+T"));
+            c.set(descriptor, "FontName", name("ABCDEF+T"));
+            c.set(descriptor, "CharSet", text("/A/B"));
+        });
+    }),
+    ("type-1-charset-other", |c| {
+        type_1(c, |c, font| {
+            let descriptor = c
+                .document
+                .get_dictionary(font.id)
+                .unwrap()
+                .get(b"FontDescriptor")
+                .unwrap()
+                .as_reference()
+                .unwrap();
+            c.set(font.id, "BaseFont", name("ABCDEF+T"));
+            c.set(descriptor, "FontName", name("ABCDEF+T"));
+            c.set(descriptor, "CharSet", text("/B"));
+        });
+    }),
+    ("predefined-cmap-sjis", |c| {
+        predefined_cmap(c, "90ms-RKSJ-H", "Japan1", "<889F>");
+    }),
+    ("predefined-cmap-sjis-vertical", |c| {
+        predefined_cmap(c, "90ms-RKSJ-V", "Japan1", "<889F>");
+    }),
+    ("predefined-cmap-gb", |c| {
+        predefined_cmap(c, "GB-EUC-H", "GB1", "<B0A1>");
+    }),
+    ("predefined-cmap-mixed", |c| {
+        predefined_cmap(c, "90ms-RKSJ-H", "Japan1", "<41889F42>");
+    }),
+    ("predefined-cmap-beyond", |c| {
+        predefined_cmap(c, "90ms-RKSJ-H", "Japan1", "<FF>");
+    }),
+    ("predefined-cmap-unassigned", |c| {
+        predefined_cmap(c, "90ms-RKSJ-H", "Japan1", "<84BF>");
+    }),
+    ("predefined-cmap-no-table", |c| {
+        predefined_cmap(c, "GBpc-EUC-H", "GB1", "<B0A1>");
+    }),
     // Containment (PDF/UA-2).
     ("paragraph-in-paragraph", |c| {
         let id = c.first("P");
@@ -2015,6 +2634,134 @@ pub(crate) const CHANGES: &[(&str, Change)] = &[
         c.tag(warichu, "WT");
     }),
 ];
+
+/// Uses the PDF 1.7 namespace for types that PDF 2.0 leaves out.
+fn seven(c: &mut Case, id: ObjectId, kind: &str) {
+    if matches!(
+        kind,
+        "NonStruct" | "BibEntry" | "Quote" | "Reference" | "Note" | "Code"
+    ) {
+        c.remove(id, "NS");
+    }
+}
+
+fn custom(c: &mut Case, to: &str, how: u8) {
+    let top = c.first("Document");
+    let modern = c.document.get_dictionary(top).unwrap().get(b"NS").cloned();
+    let mut space = dict([("Type", name("Namespace")), ("NS", text("http://a.b/"))]);
+    let mut roles = Dictionary::new();
+    if !to.is_empty() {
+        let target = match (how, modern) {
+            (0, Ok(modern)) => Object::Array(vec![name(to), modern]),
+            _ => name(to),
+        };
+        roles.set("Foo", target);
+        space.set("RoleMapNS", roles);
+    }
+    let space = c.document.add_object(space);
+    let space = if how == 2 {
+        let outer = Dictionary::from_iter([(
+            "Foo",
+            Object::Array(vec![name("Foo"), Object::Reference(space)]),
+        )]);
+        c.document.add_object(dict([
+            ("Type", name("Namespace")),
+            ("NS", text("http://c.d/")),
+            ("RoleMapNS", Object::Dictionary(outer)),
+        ]))
+    } else {
+        space
+    };
+    let element = c.tag(top, "Foo");
+    c.set(element, "NS", space);
+}
+
+/// Fills a square with a tiling pattern that draws `ops`.
+fn pattern(c: &mut Case, ops: &[u8]) {
+    let pattern = tiling(c, ops);
+    c.resource(0, "Pattern", "P1", pattern);
+    c.content(0, |ops| {
+        format!("{ops}\n/Artifact BMC /Pattern cs /P1 scn 0 0 20 20 re f EMC\n")
+    });
+}
+
+/// A tiling pattern with the font of the document as `F1`.
+fn tiling(c: &mut Case, ops: &[u8]) -> Object<'static> {
+    let (font, _) = c.fonts();
+    let square = || Object::Array([0, 0, 9, 9].map(Object::Integer).to_vec());
+    let fonts = Dictionary::from_iter([("F1", Object::Reference(font))]);
+    let resources = Dictionary::from_iter([("Font", fonts)]);
+    c.stream(
+        dict([
+            ("Type", name("Pattern")),
+            ("PatternType", Object::Integer(1)),
+            ("PaintType", Object::Integer(1)),
+            ("TilingType", Object::Integer(1)),
+            ("BBox", square()),
+            ("XStep", Object::Integer(9)),
+            ("YStep", Object::Integer(9)),
+            ("Resources", Object::Dictionary(resources)),
+        ]),
+        ops,
+    )
+}
+
+fn second_link_direct(c: &mut Case, key: &str, action: Object<'static>) {
+    let id = c.annotation("Link", None, dict([("Contents", text("abc"))]));
+    c.set(id, key, action);
+    let element = c.first("Link");
+    let page = c.page(0);
+    c.point(id, "StructParent", Object::Reference(element));
+    let kid = dict([
+        ("Type", name("OBJR")),
+        ("Obj", Object::Reference(id)),
+        ("Pg", Object::Reference(page)),
+    ]);
+    let element = c.document.get_dictionary_mut(element).unwrap();
+    let mut kids = match element.remove(b"K") {
+        Some(Object::Array(kids)) => kids,
+        Some(one) => vec![one],
+        None => Vec::new(),
+    };
+    kids.push(Object::Dictionary(kid));
+    element.set("K", Object::Array(kids));
+}
+
+/// The first bookmark.
+fn bookmark(c: &Case) -> ObjectId {
+    let catalog = c.document.catalog().unwrap();
+    let outline = catalog.get_deref(b"Outlines", &c.document).unwrap();
+    let first = outline.as_dict().unwrap().get(b"First").unwrap();
+    first.as_reference().unwrap()
+}
+
+/// Declares an optional content group with this name.
+fn layer(c: &mut Case, name_of: Object<'static>) {
+    let group = c.document.add_object(Dictionary::from_iter([
+        ("Type", name("OCG")),
+        ("Name", name_of),
+    ]));
+    let groups = Object::Array(vec![Object::Reference(group)]);
+    let config = dict([("Name", text("abc")), ("Order", groups.clone())]);
+    let catalog = c.catalog();
+    let entries = dict([("OCGs", groups), ("D", Object::Dictionary(config))]);
+    c.set(catalog, "OCProperties", entries);
+}
+
+/// Puts a second link annotation into the first Link element.
+fn second_link(c: &mut Case, action: Object<'static>) {
+    let id = c.annotation("Link", None, dict([("Contents", text("abc"))]));
+    c.set(id, "A", action);
+    let element = c.first("Link");
+    let page = c.page(0);
+    c.point(id, "StructParent", Object::Reference(element));
+    let kid = c.document.add_object(dict([
+        ("Type", name("OBJR")),
+        ("Obj", Object::Reference(id)),
+        ("Pg", Object::Reference(page)),
+    ]));
+    c.adopt(element, kid);
+}
 
 fn annotation_of(c: &Case, page: usize) -> ObjectId {
     c.document
@@ -2118,6 +2865,167 @@ fn compact_font(c: &mut Case, char_set: Option<&str>, encoding: Option<&str>, wi
     c.resource(0, "Font", "Compact", Object::Reference(font));
     c.content(0, |content| {
         content.replacen("EMC", "BT /Compact 8 Tf 200 200 Td (ab) Tj ET EMC", 1)
+    });
+}
+
+/// Shows `a` with a Type 3 font whose one glyph draws `ops`.
+fn type_3(c: &mut Case, ops: &[u8]) -> Object<'static> {
+    let glyph = c.stream(Dictionary::new(), ops);
+    let glyphs = dict([("a", glyph)]);
+    let encoding = dict([(
+        "Differences",
+        Object::Array(vec![Object::Integer(97), name("a")]),
+    )]);
+    let square = [0, 0, 9, 9].map(Object::Integer).to_vec();
+    let matrix = ["0.1", "0", "0", "0.1", "0", "0"].map(|n| Object::Real(n.parse().unwrap()));
+    let font = Object::Reference(c.document.add_object(dict([
+        ("Type", name("Font")),
+        ("Subtype", name("Type3")),
+        ("FontBBox", Object::Array(square)),
+        ("FontMatrix", Object::Array(matrix.to_vec())),
+        ("CharProcs", Object::Dictionary(glyphs)),
+        ("Encoding", Object::Dictionary(encoding)),
+        ("FirstChar", Object::Integer(97)),
+        ("LastChar", Object::Integer(97)),
+        ("Widths", Object::Array(vec![Object::Integer(9)])),
+    ])));
+    c.resource(0, "Font", "Drawn", font.clone());
+    c.content(0, |content| {
+        content.replacen("EMC", "BT /Drawn 1 Tf 200 200 Td (a) Tj ET EMC", 1)
+    });
+    font
+}
+
+/// A Type 1 font that is about to be written.
+struct TypeOne {
+    /// The font dictionary.
+    id: ObjectId,
+    encoding: &'static str,
+    /// The name of the one glyph besides `.notdef`.
+    glyph: &'static str,
+    /// Write the encrypted part as digits.
+    hex: bool,
+}
+
+fn encrypted(plain: &[u8], mut key: u16) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &byte in plain {
+        let secret = byte ^ (key >> 8) as u8;
+        key = key
+            .wrapping_add(u16::from(secret))
+            .wrapping_mul(52_845)
+            .wrapping_add(22_719);
+        out.push(secret);
+    }
+    out
+}
+
+/// Shows `A`, 500 wide, with a Type 1 program.
+fn type_1(c: &mut Case, change: impl Fn(&mut Case, &mut TypeOne)) {
+    let descriptor = c.document.add_object(dict([
+        ("Type", name("FontDescriptor")),
+        ("FontName", name("T")),
+        ("Flags", Object::Integer(32)),
+        (
+            "FontBBox",
+            Object::Array([0, 0, 500, 500].map(Object::Integer).to_vec()),
+        ),
+        ("ItalicAngle", Object::Integer(0)),
+        ("Ascent", Object::Integer(500)),
+        ("Descent", Object::Integer(0)),
+        ("CapHeight", Object::Integer(500)),
+        ("StemV", Object::Integer(80)),
+    ]));
+    let id = c.document.add_object(dict([
+        ("Type", name("Font")),
+        ("Subtype", name("Type1")),
+        ("BaseFont", name("T")),
+        ("FirstChar", Object::Integer(65)),
+        ("LastChar", Object::Integer(65)),
+        ("Widths", Object::Array(vec![Object::Integer(500)])),
+        ("Encoding", name("WinAnsiEncoding")),
+        ("FontDescriptor", Object::Reference(descriptor)),
+    ]));
+    let mut font = TypeOne {
+        id,
+        encoding: "StandardEncoding def",
+        glyph: "A",
+        hex: false,
+    };
+    change(c, &mut font);
+    let clear = format!(
+        "%!PS-AdobeFont-1.0: T 001.000\n11 dict begin\n/FontInfo 1 dict dup begin /version (1) readonly def end readonly def\n/FontName /T def\n/PaintType 0 def\n/FontType 1 def\n/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n/Encoding {}\n/FontBBox {{0 0 500 500}} readonly def\ncurrentdict end\ncurrentfile eexec\n",
+        font.encoding
+    );
+    let mut private = b"0000dup /Private 8 dict dup begin\n/RD {string currentfile exch readstring pop} executeonly def\n/ND {noaccess def} executeonly def\n/NP {noaccess put} executeonly def\n/BlueValues [] def\n/MinFeature {16 16} def\n/password 5839 def\n2 index /CharStrings 2 dict dup begin\n".to_vec();
+    // `0 500 hsbw`, a square 400 high for the letter, `endchar`.
+    let start = [139, 248, 136, 13];
+    let square = [139, 22, 239, 7, 239, 6, 39, 7, 9];
+    for (glyph, body) in [(".notdef", [].as_slice()), (font.glyph, &square)] {
+        let program = [b"0000".as_slice(), &start, body, &[14]].concat();
+        let secret = encrypted(&program, 4_330);
+        private.extend(format!("/{glyph} {} RD ", secret.len()).bytes());
+        private.extend(secret);
+        private.extend(b" ND\n");
+    }
+    private.extend(b"end\nend\nreadonly put\nnoaccess put\ndup /FontName get exch definefont pop\nmark currentfile closefile\n");
+    let mut secret = encrypted(&private, 55_665);
+    if font.hex {
+        secret = secret
+            .iter()
+            .flat_map(|byte| format!("{byte:02X}").into_bytes())
+            .collect();
+    }
+    let tail = format!("\n{}cleartomark\n", "0".repeat(512));
+    let program = [clear.as_bytes(), &secret, tail.as_bytes()].concat();
+    let file = c.stream(
+        dict([
+            ("Length1", Object::Integer(clear.len() as i64)),
+            ("Length2", Object::Integer(secret.len() as i64)),
+            ("Length3", Object::Integer(tail.len() as i64)),
+        ]),
+        &program,
+    );
+    c.set(descriptor, "FontFile", file);
+    c.resource(0, "Font", "One", Object::Reference(id));
+    c.content(0, |content| {
+        content.replacen("EMC", "BT /One 8 Tf 200 200 Td (A) Tj ET EMC", 1)
+    });
+}
+
+/// Shows codes of a predefined `CMap` with a CID font for `ordering`. Each
+/// CID up to 20 000 shows the first letter.
+fn predefined_cmap(c: &mut Case, encoding: &str, ordering: &str, codes: &str) {
+    let (font, descendant) = c.fonts();
+    let mut font = c.document.get_dictionary(font).unwrap().clone();
+    let mut descendant = c.document.get_dictionary(descendant).unwrap().clone();
+    let info = dict([
+        ("Registry", text("Adobe")),
+        ("Ordering", text(ordering)),
+        ("Supplement", Object::Integer(0)),
+    ]);
+    descendant.set("CIDSystemInfo", info);
+    descendant.remove(b"W");
+    descendant.set("DW", Object::Integer(500));
+    let mut glyphs = vec![0, 0];
+    glyphs.extend([0, 1].repeat(20_000));
+    let glyphs = c.stream(Dictionary::new(), &glyphs);
+    descendant.set("CIDToGIDMap", glyphs);
+    let descendant = c.document.add_object(descendant);
+    font.set(
+        "DescendantFonts",
+        Object::Array(vec![Object::Reference(descendant)]),
+    );
+    font.remove(b"ToUnicode");
+    font.set("Encoding", name(encoding));
+    let font = c.document.add_object(font);
+    c.resource(0, "Font", "Wide", Object::Reference(font));
+    c.content(0, |content| {
+        content.replacen(
+            "EMC",
+            &format!("BT /Wide 8 Tf 200 200 Td {codes} Tj ET EMC"),
+            1,
+        )
     });
 }
 

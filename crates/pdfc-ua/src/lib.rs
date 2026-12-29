@@ -27,14 +27,9 @@
 //! # What is checked
 //!
 //! Every rule is a variant of [`Rule`]. Not covered, and not reported either:
-//!
-//! * content inside tiling patterns and Type 3 glyphs;
-//! * of PDF/UA-2: the parts of the ISO/TS 32005 containment table that depend
-//!   on whether a link, annotation, form, caption or note groups blocks, whole
-//!   structure destinations of links in one element, private-use characters
-//!   in strings outside the structure, rich text that differs from its plain
-//!   text, and the descriptions of ink, stamp, screen, 3D and rich media
-//!   annotations.
+//! private-use characters in text strings other than those of the structure,
+//! bookmarks and page content, and, in the appearance of a signature, whether
+//! a picture has a description.
 //!
 //! The structure can also be read without a check:
 //!
@@ -57,12 +52,14 @@ mod rules;
 mod structure;
 mod table;
 mod tree;
+mod type1;
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
+pub use annotations::RICH_TEXT_BYTES_MAX;
 pub use cmap::{CMAP_BYTES_MAX, CMAP_ENTRIES_MAX};
-pub use content::{FONTS_MAX, MARKS_OPEN_MAX};
+pub use content::{FONTS_MAX, INNER_STREAMS_MAX, MARKS_OPEN_MAX};
 pub use document::BOOKMARKS_MAX;
 pub use fonts::FONT_BYTES_MAX;
 pub use kind::Kind;
@@ -73,6 +70,7 @@ pub use tree::{
     ELEMENT_ATTRIBUTES_MAX, Element, Kid, PARENT_TREE_NODES_MAX, ROLE_CHAIN_MAX, StructureTree,
     TreeError,
 };
+pub use type1::TYPE_1_GLYPHS_MAX;
 
 use pdfc_core::{Document, Object, ObjectId};
 use pdfc_ops::nametree::read_name_tree;
@@ -98,6 +96,8 @@ struct Checker<'a> {
     pages: HashMap<ObjectId, u32>,
     /// Named destinations (PDF/UA-2 only).
     destinations: HashMap<Vec<u8>, Object<'a>>,
+    /// Where the first link of each element leads (PDF/UA-2 only).
+    link_targets: HashMap<ObjectId, annotations::Target>,
     has_catalog_language: bool,
     report: Report,
 }
@@ -173,6 +173,7 @@ impl<'a> Checker<'a> {
                 .map(|(&page, number)| (page, number))
                 .collect(),
             destinations,
+            link_targets: HashMap::new(),
             has_catalog_language: catalog
                 .and_then(|catalog| catalog.get_deref(b"Lang", document).ok()?.as_str().ok())
                 .is_some_and(|language| !language.is_empty()),

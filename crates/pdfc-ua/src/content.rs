@@ -1,22 +1,27 @@
 //! Page content: what is tagged, what is an artifact, and which characters
 //! of which fonts are shown.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pdfc_content::{Context, Event, Page, WalkBudget, WalkOptions, walk_stream};
 use pdfc_core::content::Operation;
 use pdfc_core::{Dictionary, Object, ObjectId, Stream};
 use pdfc_raster::Transform;
+use pdfc_text::PredefinedCMap;
 
 use crate::Checker;
 use crate::cmap::{CMap, Code};
 use crate::report::Place;
 use crate::rules::Rule;
+use crate::structure::has_private_use;
 
 /// Most fonts that are looked at.
 pub const FONTS_MAX: usize = 1 << 16;
 /// Most marked-content sections open at once.
 pub const MARKS_OPEN_MAX: usize = 4_096;
+
+/// Most tiling patterns and Type 3 glyphs that are looked into.
+pub const INNER_STREAMS_MAX: usize = 1 << 16;
 
 /// A set of character codes.
 #[derive(Debug, Default)]
@@ -71,6 +76,8 @@ pub(crate) enum Splitting {
     Two,
     Mapped(Box<CMap>),
     /// A predefined `CMap` for a character collection.
+    Predefined(PredefinedCMap),
+    /// Any other name, or a `CMap` that builds on another one.
     Unknown,
 }
 
@@ -119,6 +126,31 @@ pub(crate) struct Usage<'a> {
     pub(crate) fonts: Vec<FontUse<'a>>,
     font_ids: HashMap<*const Dictionary<'a>, usize>,
     forms: HashMap<*const Dictionary<'a>, (FormUse, Place)>,
+    /// Tiling patterns and glyphs of Type 3 fonts still to look into.
+    inner: Vec<Inner<'a>>,
+    inner_seen: HashSet<*const Stream<'a>>,
+}
+
+/// A content stream that is painted from within another one.
+struct Inner<'a> {
+    stream: &'a Stream<'a>,
+    resources: Option<&'a Dictionary<'a>>,
+    page: Option<u32>,
+}
+
+impl<'a> Usage<'a> {
+    /// `false` when there is no room for another stream.
+    fn look_into(&mut self, inner: Inner<'a>) -> bool {
+        if self.inner_seen.contains(&std::ptr::from_ref(inner.stream)) {
+            return true;
+        }
+        if self.inner_seen.len() == INNER_STREAMS_MAX {
+            return false;
+        }
+        self.inner_seen.insert(std::ptr::from_ref(inner.stream));
+        self.inner.push(inner);
+        true
+    }
 }
 
 /// State of one content stream walk.
@@ -218,6 +250,20 @@ impl<'a> Walk<'_, 'a> {
                 checker.check_language(language, place);
             }
             mark.replaced |= replaces(properties);
+            if checker.is_ua2() {
+                for (key, rule) in [
+                    (b"ActualText".as_slice(), Rule::ActualTextPrivateUse),
+                    (b"Alt", Rule::AltPrivateUse),
+                ] {
+                    if properties
+                        .get_deref(key, ctx.doc)
+                        .and_then(Object::as_str)
+                        .is_ok_and(has_private_use)
+                    {
+                        checker.report.add(rule, place);
+                    }
+                }
+            }
             if tag == b"Span" && !mark.language && !checker.has_catalog_language {
                 for (key, rule) in [
                     (b"ActualText".as_slice(), Rule::SpanActualTextLanguage),
@@ -321,6 +367,23 @@ impl<'a> Walk<'_, 'a> {
                     rest = &rest[usize::from(code.0)..];
                 }
             }
+            Splitting::Predefined(map) => {
+                let mut rest = bytes;
+                while !rest.is_empty() {
+                    // Bytes that are no code are passed over as readers do.
+                    let len = match map.next(rest) {
+                        Some(code) => {
+                            shown.others.insert(code);
+                            if real {
+                                font.unreplaced.others.insert(code);
+                            }
+                            code.0
+                        }
+                        None => map.shortest(),
+                    };
+                    rest = rest.get(usize::from(len)..).unwrap_or_default();
+                }
+            }
             Splitting::Unknown => {
                 // The font itself is still in use.
                 shown.others.insert((0, 0));
@@ -375,6 +438,22 @@ impl<'a> Walk<'_, 'a> {
                     .and_then(|name| name.as_name().ok())
                     .and_then(|name| ctx.resource_entry(b"Font", name));
                 self.select_font(font, ctx.doc);
+            }
+            b"scn" | b"SCN" => {
+                if let Some(Object::Name(name)) = op.operands.last()
+                    && let Some(Object::Stream(stream)) = ctx.resource(b"Pattern", name)
+                {
+                    let inner = Inner {
+                        stream,
+                        resources: ctx.resources(),
+                        page: self.page,
+                    };
+                    if !self.usage.look_into(inner) {
+                        self.checker
+                            .report
+                            .skip("more patterns than are checked", self.place());
+                    }
+                }
             }
             b"Tr" => {
                 self.text.invisible = op
@@ -451,6 +530,9 @@ fn splitting(doc: &pdfc_core::Document<'_>, font: &Dictionary<'_>) -> Splitting 
         Ok(Object::Name(name)) if matches!(name.as_slice(), b"Identity-H" | b"Identity-V") => {
             Splitting::Two
         }
+        Ok(Object::Name(name)) => {
+            PredefinedCMap::named(name).map_or(Splitting::Unknown, Splitting::Predefined)
+        }
         Ok(Object::Stream(stream)) => match CMap::read(stream) {
             Ok(map) if map.uses.is_none() => Splitting::Mapped(Box::new(map)),
             _ => Splitting::Unknown,
@@ -474,6 +556,8 @@ impl<'a> Checker<'a> {
             fonts: Vec::new(),
             font_ids: HashMap::new(),
             forms: HashMap::new(),
+            inner: Vec::new(),
+            inner_seen: HashSet::new(),
         };
         for (index, &id) in pages.iter().enumerate() {
             let number = Some(index as u32 + 1);
@@ -516,6 +600,7 @@ impl<'a> Checker<'a> {
             }
             self.walk_appearances(&page, number, &mut usage);
         }
+        self.walk_inner(&mut usage);
         let mut forms: Vec<_> = usage.forms.values().collect();
         forms.sort_by_key(|(_, place)| place.page);
         for (form, place) in forms {
@@ -527,6 +612,119 @@ impl<'a> Checker<'a> {
             }
         }
         usage
+    }
+
+    /// Notes the fonts of a stream that takes its place in the structure from
+    /// where it is painted.
+    fn walk_for_fonts(
+        &mut self,
+        inner: &Inner<'a>,
+        usage: &mut Usage<'a>,
+        budget: &WalkBudget,
+    ) -> pdfc_core::Result<()> {
+        let resources = inner
+            .stream
+            .dict
+            .get_deref(b"Resources", self.document)
+            .and_then(Object::as_dict)
+            .ok()
+            .or(inner.resources);
+        let context = Context::new(self.document, resources, Transform::IDENTITY);
+        let mut walk = Walk {
+            checker: self,
+            usage,
+            page: inner.page,
+            parents: None,
+            marks: Vec::new(),
+            text: TextState::default(),
+            saved: Vec::new(),
+            forms: Vec::new(),
+            whole: false,
+        };
+        walk_stream(
+            context,
+            inner.stream,
+            0,
+            budget,
+            WalkOptions {
+                allow_type3_metrics: true,
+                allow_optional_content: true,
+            },
+            &mut |_| Ok(true),
+            &mut |ctx, event| walk.event(ctx, event),
+        )
+    }
+
+    /// Looks into tiling patterns and the shown glyphs of Type 3 fonts, which
+    /// may hold patterns and Type 3 fonts again.
+    fn walk_inner(&mut self, usage: &mut Usage<'a>) {
+        loop {
+            for index in 0..usage.fonts.len() {
+                self.find_glyph_streams(index, usage);
+            }
+            let found = std::mem::take(&mut usage.inner);
+            if found.is_empty() {
+                return;
+            }
+            for inner in &found {
+                if let Err(error) = self.walk_for_fonts(inner, usage, &WalkBudget::default()) {
+                    self.report.skip(
+                        format!("a pattern or glyph that cannot be read ({error})"),
+                        Place {
+                            page: inner.page,
+                            object: None,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn find_glyph_streams(&mut self, index: usize, usage: &mut Usage<'a>) {
+        let document = self.document;
+        let font = &usage.fonts[index];
+        let (dict, page) = (font.dict, font.page);
+        if !dict
+            .get_deref(b"Subtype", document)
+            .and_then(Object::as_name)
+            .is_ok_and(|kind| kind == b"Type3")
+        {
+            return;
+        }
+        let Ok(glyphs) = dict
+            .get_deref(b"CharProcs", document)
+            .and_then(Object::as_dict)
+        else {
+            return;
+        };
+        let resources = dict
+            .get_deref(b"Resources", document)
+            .and_then(Object::as_dict)
+            .ok();
+        let (encoding, _) = self.simple_encoding(dict);
+        let streams: Vec<&'a Stream<'a>> = font
+            .painted
+            .iter()
+            .filter_map(|(_, code)| encoding.name(code as u8))
+            .filter_map(|name| {
+                glyphs
+                    .get_deref(name.as_bytes(), document)
+                    .and_then(Object::as_stream)
+                    .ok()
+            })
+            .collect();
+        for stream in streams {
+            let inner = Inner {
+                stream,
+                resources,
+                page,
+            };
+            if !usage.look_into(inner) {
+                self.report
+                    .skip("more glyphs than are checked", Place { page, object: None });
+                return;
+            }
+        }
     }
 
     /// Notes the fonts of the normal appearances of a page's annotations.
@@ -559,35 +757,12 @@ impl<'a> Checker<'a> {
                 _ => continue,
             };
             for stream in streams {
-                let resources = stream
-                    .dict
-                    .get_deref(b"Resources", document)
-                    .and_then(Object::as_dict)
-                    .ok()
-                    .or(page.resources());
-                let mut walk = Walk {
-                    checker: self,
-                    usage,
-                    page: number,
-                    parents: None,
-                    marks: Vec::new(),
-                    text: TextState::default(),
-                    saved: Vec::new(),
-                    forms: Vec::new(),
-                    whole: false,
-                };
-                let result = walk_stream(
-                    Context::new(document, resources, Transform::IDENTITY),
+                let inner = Inner {
                     stream,
-                    0,
-                    &budget,
-                    WalkOptions {
-                        allow_optional_content: true,
-                        ..WalkOptions::default()
-                    },
-                    &mut |_| Ok(true),
-                    &mut |ctx, event| walk.event(ctx, event),
-                );
+                    resources: page.resources(),
+                    page: number,
+                };
+                let result = self.walk_for_fonts(&inner, usage, &budget);
                 if let Err(error) = result {
                     self.report.skip(
                         format!("an annotation appearance that cannot be read ({error})"),

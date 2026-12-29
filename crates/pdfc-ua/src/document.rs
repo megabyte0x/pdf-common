@@ -11,6 +11,7 @@ use pdfc_ops::xmp::read_properties;
 use crate::Checker;
 use crate::report::Place;
 use crate::rules::Rule;
+use crate::structure::has_private_use;
 
 const DC_NAMESPACE: &str = "http://purl.org/dc/elements/1.1/";
 /// Most bookmarks looked at.
@@ -317,6 +318,13 @@ impl<'a> Checker<'a> {
             if self.is_ua2() {
                 self.check_destination(item.get_optional(b"Dest"), place);
                 self.check_action(item.get_optional(b"A"), place);
+                if item
+                    .get_deref(b"Title", document)
+                    .and_then(Object::as_str)
+                    .is_ok_and(has_private_use)
+                {
+                    self.report.add(Rule::OutlinePrivateUse, place);
+                }
             }
             for key in [b"Next".as_slice(), b"First"] {
                 pending.extend(item.get(key).and_then(Object::as_reference).ok());

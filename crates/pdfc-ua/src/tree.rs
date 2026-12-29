@@ -80,7 +80,21 @@ pub(crate) struct Role {
     pub(crate) pdf_2: bool,
     pub(crate) circular: bool,
     pub(crate) remapped: bool,
+    /// A standard type that is mapped to one that is not.
+    pub(crate) mapped_away: bool,
     pub(crate) same_namespace: bool,
+}
+
+/// A role, and where a role map leads from the standard type it ends in.
+struct Followed<'a> {
+    of: Role,
+    next: Option<(Option<ObjectId>, &'a [u8])>,
+}
+
+impl From<Role> for Followed<'_> {
+    fn from(of: Role) -> Self {
+        Self { of, next: None }
+    }
 }
 
 /// One structure element.
@@ -186,6 +200,18 @@ impl<'a> Roles<'a> {
     }
 
     fn follow(&self, namespace: Option<ObjectId>, name: &'a [u8]) -> Role {
+        let role = self.follow_from(namespace, name);
+        let Some((space, target)) = role.next else {
+            return role.of;
+        };
+        Role {
+            mapped_away: self.follow_from(space, target).of.kind.is_none(),
+            ..role.of
+        }
+    }
+
+    /// Follows the role maps up to the first standard type.
+    fn follow_from(&self, namespace: Option<ObjectId>, name: &'a [u8]) -> Followed<'a> {
         let mut role = Role::default();
         let (mut namespace, mut name) = (namespace, name);
         let mut chain: Vec<(Option<ObjectId>, &[u8])> = Vec::new();
@@ -213,34 +239,40 @@ impl<'a> Roles<'a> {
                 role.level = level;
                 role.pdf_2 = space == Space::Pdf2;
                 role.remapped = next.is_some() && space != Space::MathMl;
-                return role;
+                return Followed {
+                    of: role,
+                    next: next
+                        .filter(|_| role.remapped)
+                        .and_then(|next| self.target(next)),
+                };
             }
             let Some(next) = next else {
-                return role;
+                return role.into();
             };
             chain.push((namespace, name));
-            let target = match next {
-                Object::Name(target) => (None, target.as_slice()),
-                Object::Array(pair) => {
-                    let target = pair
-                        .first()
-                        .and_then(|name| self.document.dereference(name).as_name().ok());
-                    let space = pair.get(1).and_then(|space| space.as_reference().ok());
-                    match (target, space) {
-                        (Some(target), Some(space)) => (Some(space), target),
-                        _ => return role,
-                    }
-                }
-                _ => return role,
+            let Some(target) = self.target(next) else {
+                return role.into();
             };
             role.same_namespace |= namespace.is_some() && target.0 == namespace;
             if chain.contains(&target) {
                 role.circular = true;
-                return role;
+                return role.into();
             }
             (namespace, name) = target;
         }
-        role
+        role.into()
+    }
+
+    /// The type an entry of a role map names, with its namespace.
+    fn target(&self, entry: &'a Object<'a>) -> Option<(Option<ObjectId>, &'a [u8])> {
+        match entry {
+            Object::Name(target) => Some((None, target.as_slice())),
+            Object::Array(pair) => {
+                let target = self.document.dereference(pair.first()?).as_name().ok()?;
+                Some((Some(pair.get(1)?.as_reference().ok()?), target))
+            }
+            _ => None,
+        }
     }
 }
 
