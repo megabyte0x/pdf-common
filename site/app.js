@@ -70,6 +70,45 @@
   }
   wireCopy(document);
 
+  // ---------- install command ----------
+  // The groups are the features in crates/pdfc/Cargo.toml.
+  const installGroups = {
+    pdf: "Open, repair, decrypt, merge, split, edit and save PDFs",
+    read: "Extract text and outlines, and turn pages into images",
+    create: "Build new PDFs with text, drawings, images and fonts",
+    compress: "Shrink PDFs and convert them to PDF/A",
+    images: "JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles",
+    fonts: "Fonts, text shaping and character encodings",
+    ocr: "Read printed text from images",
+    office: "Convert DOCX, XLSX and PPTX to PDF, and write PowerPoint files",
+    archives: "DEFLATE, zlib and ZIP",
+    web: "Small HTTP server and HTML, SVG and MathML sanitizer",
+  };
+  const chosen = new Set(["pdf"]);
+  function syncInstall() {
+    const picked = Object.keys(installGroups).filter((g) => chosen.has(g));
+    const cmd = `cargo add pdfc --features ${picked.join(",")}`;
+    $("#install-code").textContent = cmd;
+    $("#install-copy").dataset.copy = cmd;
+    $("#install-does").textContent = picked.length === 1 ? installGroups[picked[0]] : `${picked.length} groups`;
+    document.querySelectorAll("#install-groups .chip").forEach((c) =>
+      c.setAttribute("aria-pressed", String(chosen.has(c.dataset.f)))
+    );
+  }
+  $("#install-groups").innerHTML = Object.entries(installGroups)
+    .map(([g, does]) => `<button type="button" class="chip" data-f="${g}" title="${esc(does)}">${g}</button>`)
+    .join("");
+  $("#install-groups").addEventListener("click", (e) => {
+    const b = e.target.closest(".chip");
+    if (!b) return;
+    const g = b.dataset.f;
+    // Nothing is on by default, so at least one group stays picked.
+    if (!chosen.has(g)) chosen.add(g);
+    else if (chosen.size > 1) chosen.delete(g);
+    syncInstall();
+  });
+  syncInstall();
+
   // ---------- tooltip ----------
   const tip = $("#tooltip");
   function showTip(ev, html) {
@@ -515,6 +554,8 @@
         others.map((o) => `<a href="#${encodeURIComponent(o.id)}" class="sib-link${o.id === r.id ? " active" : ""}" data-i="${rows.indexOf(o)}"><span>${esc(o.label)}</span><span>${x2(o.ratio)}</span></a>`).join("") +
         `</div>`;
     }
+    const addCmd = `cargo add ${r.crate}`;
+    html += `<div class="cmd-bar"><code>${esc(addCmd)}</code><button type="button" class="bracket-btn" data-copy="${esc(addCmd)}">[COPY]</button></div>`;
     html += `<div class="cmd-bar"><code>${esc(benchCmd)}</code><button type="button" class="bracket-btn" data-copy="${esc(benchCmd)}">[COPY]</button></div>`;
     html += `</div>`;
 

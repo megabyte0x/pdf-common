@@ -159,6 +159,28 @@ h1 {
   text-transform: uppercase;
 }
 
+/* ---------- install command ---------- */
+.install { margin-bottom: 24px; scroll-margin-top: 72px; }
+.install-cmd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px;
+  font-family: var(--mono);
+  font-size: 15px;
+}
+.install-cmd code { min-width: 0; overflow-wrap: anywhere; }
+.install-cmd code::before { content: "$ "; color: var(--ink-3); }
+.install .chips { width: fit-content; margin: 0 16px; }
+.install-one {
+  margin: 0;
+  padding: 12px 16px 16px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.install-one code { font-family: var(--mono); font-size: 12px; color: var(--ink); }
+
 /* border-collapsed hairline KPI grid */
 .kpi-grid {
   display: grid;
@@ -591,6 +613,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
   font-size: 11px;
 }
 .detail .cmd-bar code { overflow-x: auto; white-space: nowrap; }
+.detail .cmd-bar + .cmd-bar { margin-top: 8px; }
 
 /* ---------- tooltip ---------- */
 .tooltip {

@@ -29,6 +29,7 @@
       <span>PDF-COMMON</span>
     </a>
     <div class="nav-links">
+      <a href="#install">INSTALL</a>
       <a href="#sprint">TIMING</a>
       <a href="#crates">CRATES</a>
       <a href="#benchmarks">RACES</a>
@@ -46,6 +47,19 @@
         <p>22 of 27 zero-dependency crates raced against PDFium, qpdf, Skia, FreeType, HarfBuzz, libjpeg-turbo, libwebp, zlib, OpenSSL, and Tesseract.</p>
         <div class="mono meta-line" id="platform"></div>
       </div>
+    </div>
+
+    <div class="instrument install" id="install">
+      <div class="inst-head">
+        <span>INSTALL</span>
+        <span id="install-does" aria-live="polite">Pick the groups you need</span>
+      </div>
+      <div class="install-cmd">
+        <code id="install-code">cargo add pdfc --features pdf</code>
+        <button type="button" class="bracket-btn" id="install-copy" data-copy="cargo add pdfc --features pdf">[COPY]</button>
+      </div>
+      <div class="chips" id="install-groups" role="group" aria-label="Groups to install"></div>
+      <p class="install-one">Only need one library? Add it by name, like <code>cargo add pdfc-png</code>.</p>
     </div>
 
     <div class="kpi-grid" id="tiles"></div>
