@@ -398,7 +398,12 @@ fn revocation_lists() {
     for at in (0..response.len()).step_by(5) {
         let mut forged = response.clone();
         forged[at] ^= 0x20;
-        let report = verify_with_bytes("ocsp.pdf", &[root_list.clone()], &[forged], NOW + 7200);
+        let report = verify_with_bytes(
+            "ocsp.pdf",
+            std::slice::from_ref(&root_list),
+            &[forged],
+            NOW + 7200,
+        );
         assert_ne!(report.revocation, Some(RevocationStatus::Good), "byte {at}");
     }
     // A list from another issuer with the same serial numbers says nothing.

@@ -92,7 +92,7 @@ second table.
 | The PDF 2.0 tag set, headings beyond H6, MathML | yes | yes | part | 4 |
 | Transparency rules of 2.0, blending colour space | part | yes | n/a | 5 |
 | ICC version 2 and 4 profiles | part | yes | n/a | 5 |
-| CAdES signatures, timestamps, long-term validation data | no | part | no | 6 |
+| CAdES signatures, timestamps, long-term validation data | yes | part | no | 6 |
 | AES-GCM, the integrity check, the Brotli filter (extensions) | no | part | no | 8 |
 
 ## Writing PDF 2.0
