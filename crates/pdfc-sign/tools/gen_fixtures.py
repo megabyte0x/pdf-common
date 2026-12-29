@@ -511,3 +511,27 @@ write("after-note.pdf", revise(certified, add_note))
 write("after-content.pdf", revise(certified, change_content))
 write("after-open-action.pdf", revise(certified, add_open_action))
 write("after-new-field.pdf", revise(certified, add_text_field))
+
+
+# For the signing tests, which sign with a signer of their own: an
+# unsigned file, a form with an empty signature field, and two test
+# identities with the numbers of their RSA keys (modulus, then private
+# exponent, in hex). The keys exist for these tests only.
+def rsa_numbers(key):
+    numbers = key.private_numbers()
+    return f"{numbers.public_numbers.n:x}\n{numbers.d:x}\n".encode()
+
+
+sam_key = rsa.generate_private_key(65537, 2048)
+sam = certificate("Sam Signer", sam_key, inter, inter_key)
+write("signer.der", der(sam))
+write("signer.rsa.txt", rsa_numbers(sam_key))
+write("time-authority.der", der(tsa))
+write("time-authority.rsa.txt", rsa_numbers(tsa_key))
+write("unsigned.pdf", MINIMAL_PDF)
+
+empty_field = IncrementalPdfFileWriter(io.BytesIO(form_pdf()))
+fields.append_signature_field(empty_field, fields.SigFieldSpec("Approval", box=(20, 20, 120, 60)))
+out = io.BytesIO()
+empty_field.write(out)
+write("empty-signature-field.pdf", out.getvalue())

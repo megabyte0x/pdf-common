@@ -12,7 +12,7 @@
 //! | `read` | `core`, `content`, `text`, `render`, `raster` | Extract text and outlines, and turn pages into images |
 //! | `create` | `build` | Build new PDFs with text, drawings, images and fonts, tagged for PDF/UA if wanted |
 //! | `accessibility` | `core`, `ua` | Check PDFs against PDF/UA, the standard for accessible PDF, and read their tags |
-//! | `signatures` | `core`, `sign` | Verify the digital signatures and timestamps of a PDF |
+//! | `signatures` | `core`, `sign` | Verify the digital signatures and timestamps of a PDF, and sign through a signer of your own |
 //! | `compress` | `compress` | Shrink PDFs and convert them to PDF/A |
 //! | `images` | `jpeg`, `png`, `webp`, `jpx`, `jbig2`, `ccitt`, `color` | JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles |
 //! | `fonts` | `font`, `shape`, `encoding` | Fonts, text shaping and character encodings |

@@ -273,7 +273,7 @@ impl<'a> Document<'a> {
         stream_bytes + self.objects.len() * 64 + 1024
     }
 
-    fn trailer_entries(&self) -> impl Iterator<Item = (&[u8], &Object<'a>)> {
+    pub(crate) fn trailer_entries(&self) -> impl Iterator<Item = (&[u8], &Object<'a>)> {
         self.trailer.iter().filter(|(key, _)| {
             !matches!(
                 *key,
@@ -539,7 +539,7 @@ fn pack_objects<'o, 'a>(
 }
 
 /// The fewest bytes (at least one) that hold `value`.
-fn byte_width(value: usize) -> usize {
+pub(crate) fn byte_width(value: usize) -> usize {
     let bits = usize::BITS - value.leading_zeros();
     let width = (bits as usize).div_ceil(8).max(1);
     debug_assert!(width <= size_of::<u64>());
@@ -549,13 +549,13 @@ fn byte_width(value: usize) -> usize {
 /// Appends the low `width` bytes of `value`, most significant first. Higher
 /// bytes are dropped: the generation 65535 of the first free entry is not
 /// counted in the width and is written truncated.
-fn push_be(out: &mut Vec<u8>, value: usize, width: usize) {
+pub(crate) fn push_be(out: &mut Vec<u8>, value: usize, width: usize) {
     debug_assert!(width >= 1 && width <= size_of::<u64>());
     let bytes = (value as u64).to_be_bytes();
     out.extend_from_slice(&bytes[8 - width..]);
 }
 
-fn write_xref_line(out: &mut Vec<u8>, offset: usize, generation: u32, kind: u8) {
+pub(crate) fn write_xref_line(out: &mut Vec<u8>, offset: usize, generation: u32, kind: u8) {
     let mut line = *b"0000000000 00000 n\r\n";
     let mut value = offset;
     for slot in line[..10].iter_mut().rev() {
@@ -571,7 +571,7 @@ fn write_xref_line(out: &mut Vec<u8>, offset: usize, generation: u32, kind: u8) 
     out.extend_from_slice(&line);
 }
 
-fn write_indirect<'o, 'a>(
+pub(crate) fn write_indirect<'o, 'a>(
     out: &mut Vec<u8>,
     id: ObjectId,
     object: &'o Object<'a>,
@@ -596,7 +596,7 @@ fn write_object_header(out: &mut Vec<u8>, (number, generation): ObjectId) {
     out.extend_from_slice(b" obj\n");
 }
 
-fn write_stream_object<'o, 'a>(
+pub(crate) fn write_stream_object<'o, 'a>(
     out: &mut Vec<u8>,
     id: ObjectId,
     dict: &'o Dictionary<'a>,
@@ -628,7 +628,7 @@ fn separate(out: &mut Vec<u8>) {
 }
 
 /// The values still to write of one open container.
-enum Pending<'o, 'a> {
+pub(crate) enum Pending<'o, 'a> {
     Items(std::slice::Iter<'o, Object<'a>>),
     Entries(std::slice::Iter<'o, (Vec<u8>, Object<'a>)>),
 }
@@ -761,14 +761,14 @@ const U64_DIGITS_MAX: usize = 20;
 const _: () = assert!(u64::MAX / 10_u64.pow(U64_DIGITS_MAX as u32 - 1) < 10);
 const _: () = assert!(size_of::<usize>() <= size_of::<u64>());
 
-fn write_usize(out: &mut Vec<u8>, value: usize) {
+pub(crate) fn write_usize(out: &mut Vec<u8>, value: usize) {
     // Lossless: `usize` is at most 64 bits wide (asserted above).
     write_u64(out, value as u64);
 }
 
 /// Writes `value` in decimal. Works on `u64` rather than `usize` so that
 /// integers above `u32::MAX` keep their upper bits on 32-bit targets.
-fn write_u64(out: &mut Vec<u8>, mut value: u64) {
+pub(crate) fn write_u64(out: &mut Vec<u8>, mut value: u64) {
     let mut buffer = [0_u8; U64_DIGITS_MAX];
     let mut start = buffer.len();
     for _ in 0..U64_DIGITS_MAX {
@@ -805,7 +805,7 @@ fn write_real(out: &mut Vec<u8>, value: f64) {
     }
 }
 
-fn write_name(out: &mut Vec<u8>, name: &[u8]) {
+pub(crate) fn write_name(out: &mut Vec<u8>, name: &[u8]) {
     out.push(b'/');
     for &byte in name {
         if byte == b'#' || !(0x21..=0x7E).contains(&byte) || !is_regular(byte) {

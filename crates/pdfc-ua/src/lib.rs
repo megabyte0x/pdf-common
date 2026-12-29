@@ -75,6 +75,7 @@ pub use type1::TYPE_1_GLYPHS_MAX;
 
 use pdfc_core::{Document, Object, ObjectId};
 use pdfc_ops::nametree::read_name_tree;
+use pdfc_ops::structure::STRUCTURE_DEPTH_MAX;
 use tree::ParentTree;
 
 /// What an element or one of its ancestors says about its content.
@@ -99,11 +100,47 @@ struct Checker<'a> {
     destinations: HashMap<Vec<u8>, Object<'a>>,
     /// Where the first link of each element leads (PDF/UA-2 only).
     link_targets: HashMap<ObjectId, annotations::Target>,
+    /// Elements that no `/K` leads to, and whether their parents do lead to
+    /// the root.
+    strays: HashMap<ObjectId, bool>,
     has_catalog_language: bool,
     report: Report,
 }
 
 impl<'a> Checker<'a> {
+    /// Whether an element is in the structure tree, or at least names
+    /// parents that lead to its root.
+    fn belongs_to_tree(&mut self, id: ObjectId) -> bool {
+        if self.tree.position(id).is_some() {
+            return true;
+        }
+        if let Some(&known) = self.strays.get(&id) {
+            return known;
+        }
+        let root = self.document.catalog().ok().and_then(|catalog| {
+            let root = catalog.get(b"StructTreeRoot").ok()?;
+            root.as_reference().ok()
+        });
+        let mut next = id;
+        let mut belongs = false;
+        for _ in 0..STRUCTURE_DEPTH_MAX {
+            let parent = self.document.get_dictionary(next).ok().and_then(|element| {
+                let parent = element.get(b"P").ok()?;
+                parent.as_reference().ok()
+            });
+            let Some(parent) = parent else {
+                break;
+            };
+            if Some(parent) == root || self.tree.position(parent).is_some() {
+                belongs = true;
+                break;
+            }
+            next = parent;
+        }
+        self.strays.insert(id, belongs);
+        belongs
+    }
+
     fn new(document: &'a Document<'a>, standard: Standard, pages: &[ObjectId]) -> Self {
         let mut report = Report::new(standard);
         let whole = Place::default();
@@ -175,6 +212,7 @@ impl<'a> Checker<'a> {
                 .collect(),
             destinations,
             link_targets: HashMap::new(),
+            strays: HashMap::new(),
             has_catalog_language: catalog
                 .and_then(|catalog| catalog.get_deref(b"Lang", document).ok()?.as_str().ok())
                 .is_some_and(|language| !language.is_empty()),

@@ -1,21 +1,23 @@
 //! Carrying tags (ISO 32000-2 §14.7, §14.8) through merges and page
 //! extraction.
 //!
-//! `SourceStructure` reads the structure tree, parent tree, role and class
-//! maps, namespaces and bookmarks of one input and decides which elements
-//! survive a page selection. `StructureOutput` combines several of them:
+//! `SourceStructure` holds the structure tree, parent tree, role and class
+//! maps and namespaces of one input. It is read here for whole documents;
+//! `crate::tag_index` makes one for some of the pages, with the bookmarks
+//! and named destinations that lead there. `StructureOutput` combines them:
 //! parent-tree keys are renumbered, clashing element IDs, roles and classes
 //! are renamed, and equal namespaces are shared. Inputs without tags never
 //! reach this module.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
 use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 
 use crate::merge::MergeError;
-use crate::metadata::xml_escape;
-use crate::nametree::{read_name_tree, read_number_tree};
+use crate::metadata::{read_info, xml_escape};
+use crate::nametree::read_number_tree;
 use crate::xmp::read_properties;
 
 /// Most structure elements read from one input.
@@ -99,26 +101,9 @@ fn unsupported(message: &'static str) -> MergeError {
     MergeError::Unsupported(message)
 }
 
-/// Which pages of an input are copied.
-pub(crate) enum Selection<'s> {
-    /// Every page.
-    All,
-    /// Only these.
-    Some(&'s HashSet<ObjectId>),
-}
-
-impl Selection<'_> {
-    fn has(&self, page: Option<ObjectId>) -> bool {
-        match self {
-            Self::All => true,
-            Self::Some(pages) => page.is_some_and(|id| pages.contains(&id)),
-        }
-    }
-}
-
 /// Document facts that the combined catalog and metadata depend on.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Facts {
+pub(crate) struct Facts {
     language: Option<Vec<u8>>,
     display_title: bool,
     suspects: bool,
@@ -128,34 +113,33 @@ struct Facts {
 }
 
 /// Bookmarks of one input.
-#[derive(Debug, Default)]
-struct SourceOutline {
-    root: Option<ObjectId>,
-    first: Option<ObjectId>,
-    last: Option<ObjectId>,
-    visible: i64,
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SourceOutline {
+    pub(crate) root: Option<ObjectId>,
+    pub(crate) first: Option<ObjectId>,
+    pub(crate) last: Option<ObjectId>,
+    /// Bookmarks shown when the document opens.
+    pub(crate) visible: i64,
 }
 
-/// The tags and bookmarks of one input, reduced to a page selection.
-#[derive(Debug)]
+/// The tags of one input, of the whole document or of some of its pages.
+#[derive(Clone, Debug)]
 pub(crate) struct SourceStructure<'a> {
-    root: ObjectId,
-    top: Vec<ObjectId>,
+    pub(crate) root: ObjectId,
+    /// Kept elements without a parent element.
+    pub(crate) top: Vec<ObjectId>,
     /// Kept structure elements in document order.
     pub(crate) kept: Vec<ObjectId>,
-    /// Elements and bookmarks that must not be copied.
-    pub(crate) dropped: Vec<ObjectId>,
-    /// Replacements for objects whose kids or links changed.
-    overrides: HashMap<ObjectId, Object<'a>>,
-    ids: Vec<(Vec<u8>, ObjectId)>,
-    parents: BTreeMap<i64, Object<'a>>,
-    roles: Vec<(Vec<u8>, Object<'a>)>,
-    classes: Vec<(Vec<u8>, Object<'a>)>,
-    namespaces: Vec<ObjectId>,
-    outline: SourceOutline,
-    /// Named destinations that land on kept pages.
-    destinations: Vec<(Vec<u8>, Object<'a>)>,
-    facts: Facts,
+    pub(crate) ids: Vec<(Vec<u8>, ObjectId)>,
+    pub(crate) parents: BTreeMap<i64, Object<'a>>,
+    pub(crate) roles: Vec<(Vec<u8>, Object<'a>)>,
+    pub(crate) classes: Vec<(Vec<u8>, Object<'a>)>,
+    pub(crate) namespaces: Vec<ObjectId>,
+    /// Bookmarks and named destinations, only for a page selection: those
+    /// of a whole document are carried by `crate::level`.
+    pub(crate) outline: SourceOutline,
+    pub(crate) destinations: Vec<(Vec<u8>, Object<'a>)>,
+    pub(crate) facts: Facts,
 }
 
 /// `true` when the catalog declares a structure tree.
@@ -166,25 +150,26 @@ pub(crate) fn is_tagged(document: &Document<'_>) -> bool {
 }
 
 /// One element of the walk; parents always precede their kids.
-struct Node {
-    id: ObjectId,
-    parent: Option<usize>,
+#[derive(Debug)]
+pub(crate) struct Node {
+    pub(crate) id: ObjectId,
+    pub(crate) parent: Option<usize>,
+    /// Place in the `/K` of the parent or of the tree root.
+    pub(crate) position: usize,
     /// Page used by kids that name none.
-    page: Option<ObjectId>,
+    pub(crate) page: Option<ObjectId>,
     depth: usize,
-    has_content: bool,
-    keep: bool,
 }
 
 /// What one entry of `/K` is.
-enum Kid {
+pub(crate) enum Kid {
     Element(ObjectId),
     /// Marked content or an object, on this page.
     Content(Option<ObjectId>),
     Nothing,
 }
 
-fn classify_kid(
+pub(crate) fn classify_kid(
     document: &Document<'_>,
     kid: &Object<'_>,
     page: Option<ObjectId>,
@@ -207,7 +192,10 @@ fn classify_kid(
 }
 
 /// The entries of `/K`, whether one value or an array.
-fn kids_of<'s, 'a>(document: &'s Document<'a>, dict: &'s Dictionary<'a>) -> &'s [Object<'a>] {
+pub(crate) fn kids_of<'s, 'a>(
+    document: &'s Document<'a>,
+    dict: &'s Dictionary<'a>,
+) -> &'s [Object<'a>] {
     match dict.get(b"K") {
         Ok(value) => match document.dereference(value) {
             Object::Array(items) => items,
@@ -232,168 +220,94 @@ fn read_entries<'a>(
         .unwrap_or_default()
 }
 
+/// The structure tree root of a tagged document, with its id.
+pub(crate) fn tree_root<'s, 'a>(
+    document: &'s Document<'a>,
+) -> Result<(ObjectId, &'s Dictionary<'a>), MergeError> {
+    let root = document
+        .catalog()
+        .map_err(MergeError::from)?
+        .get(b"StructTreeRoot")
+        .and_then(Object::as_reference)
+        .map_err(|_| {
+            unsupported(
+                "a structure tree that is not an indirect object is not supported by the Rust PDF merger",
+            )
+        })?;
+    let tree = document
+        .get_dictionary(root)
+        .map_err(|_| MergeError::Invalid("structure tree root is missing".to_string()))?;
+    Ok((root, tree))
+}
+
+/// The `/ID` of an element.
+pub(crate) fn element_id(document: &Document<'_>, dict: &Dictionary<'_>) -> Option<Vec<u8>> {
+    let id = dict.get_deref(b"ID", document).ok()?.as_str().ok()?;
+    Some(id.to_vec())
+}
+
 impl<'a> SourceStructure<'a> {
     /// The catalog language of the input.
     pub(crate) fn language(&self) -> Option<Vec<u8>> {
         self.facts.language.clone()
     }
 
-    /// Reads the tags of `document` for the pages in `selection`.
-    pub(crate) fn read(
+    /// The parts that don't depend on the choice of pages. `whole` says
+    /// that all of the document is kept.
+    pub(crate) fn base(
         document: &Document<'a>,
-        selection: &Selection<'_>,
+        root: ObjectId,
+        tree: &Dictionary<'a>,
+        whole: bool,
     ) -> Result<Self, MergeError> {
         let catalog = document.catalog().map_err(MergeError::from)?;
-        let root = catalog
-            .get(b"StructTreeRoot")
-            .and_then(Object::as_reference)
-            .map_err(|_| {
-                unsupported(
-                    "a structure tree that is not an indirect object is not supported by the Rust PDF merger",
-                )
-            })?;
-        let tree = document
-            .get_dictionary(root)
-            .map_err(|_| MergeError::Invalid("structure tree root is missing".to_string()))?;
-        let mut nodes = walk_elements(document, tree, selection)?;
-        settle_kept(&mut nodes);
-        let mut source = Self {
+        let namespaces = tree
+            .get_deref(b"Namespaces", document)
+            .and_then(Object::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_reference().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Self {
             root,
             top: Vec::new(),
-            kept: Vec::with_capacity(nodes.len()),
-            dropped: Vec::new(),
-            overrides: HashMap::new(),
+            kept: Vec::new(),
             ids: Vec::new(),
             parents: BTreeMap::new(),
             roles: read_entries(document, tree, b"RoleMap"),
             classes: read_entries(document, tree, b"ClassMap"),
-            namespaces: Vec::new(),
+            namespaces,
             outline: SourceOutline::default(),
             destinations: Vec::new(),
-            facts: read_facts(document, catalog, matches!(selection, Selection::All)),
-        };
+            facts: read_facts(document, catalog, whole),
+        })
+    }
+
+    /// Reads all tags of `document`.
+    pub(crate) fn read(document: &Document<'a>) -> Result<Self, MergeError> {
+        let (root, tree) = tree_root(document)?;
+        let (nodes, _) = walk_elements(document, tree, false, |_, _, _| {})?;
+        let mut source = Self::base(document, root, tree, true)?;
+        source.kept.reserve(nodes.len());
         for node in &nodes {
-            if !node.keep {
-                source.dropped.push(node.id);
-                continue;
-            }
             source.kept.push(node.id);
             if node.parent.is_none() {
                 source.top.push(node.id);
             }
-            let id = document
-                .get_dictionary(node.id)
-                .and_then(|dict| dict.get_deref(b"ID", document)?.as_str());
-            if let Ok(id) = id {
-                source.ids.push((id.to_vec(), node.id));
+            let dict = document.get_dictionary(node.id).ok();
+            if let Some(id) = dict.and_then(|dict| element_id(document, dict)) {
+                source.ids.push((id, node.id));
             }
         }
-        if let Selection::Some(pages) = selection {
-            source.prune_kids(document, &nodes, pages)?;
-        }
-        source.read_parents(document, tree, selection);
-        if let Ok(items) = tree
-            .get_deref(b"Namespaces", document)
-            .and_then(Object::as_array)
-        {
-            source
-                .namespaces
-                .extend(items.iter().filter_map(|item| item.as_reference().ok()));
-        }
-        // Whole documents are merged, and their bookmarks and named
-        // destinations are carried by `crate::level` for tagged and untagged
-        // inputs alike. Only a page selection prunes them here.
-        if matches!(selection, Selection::Some(_)) {
-            source.read_outline(document, catalog, selection)?;
-            source.read_destinations(document, catalog, selection);
+        if let Ok(parents) = tree.get(b"ParentTree") {
+            for (key, value) in read_number_tree(document, parents) {
+                source.parents.entry(key).or_insert(value);
+            }
         }
         Ok(source)
-    }
-
-    /// Rewrites `/K` and `/Pg` of kept elements that lose kids.
-    fn prune_kids(
-        &mut self,
-        document: &Document<'a>,
-        nodes: &[Node],
-        pages: &HashSet<ObjectId>,
-    ) -> Result<(), MergeError> {
-        let kept: HashSet<ObjectId> = self.kept.iter().copied().collect();
-        for node in nodes.iter().filter(|node| node.keep) {
-            let Ok(dict) = document.get_dictionary(node.id) else {
-                continue;
-            };
-            let kids = kids_of(document, dict);
-            let mut left = Vec::with_capacity(kids.len());
-            for kid in kids {
-                let stays = match classify_kid(document, kid, node.page)? {
-                    Kid::Element(id) => kept.contains(&id),
-                    Kid::Content(page) => page.is_some_and(|id| pages.contains(&id)),
-                    Kid::Nothing => false,
-                };
-                if stays {
-                    left.push(kid.clone());
-                }
-            }
-            let page_leaves = dict
-                .get(b"Pg")
-                .and_then(Object::as_reference)
-                .is_ok_and(|id| !pages.contains(&id));
-            if left.len() == kids.len() && !page_leaves {
-                continue;
-            }
-            let mut edited = dict.clone();
-            if page_leaves {
-                edited.remove(b"Pg");
-            }
-            if left.is_empty() {
-                edited.remove(b"K");
-            } else {
-                edited.set("K", Object::Array(left));
-            }
-            self.overrides.insert(node.id, Object::Dictionary(edited));
-        }
-        Ok(())
-    }
-
-    fn read_parents(
-        &mut self,
-        document: &Document<'a>,
-        tree: &Dictionary<'a>,
-        selection: &Selection<'_>,
-    ) {
-        let Ok(root) = tree.get(b"ParentTree") else {
-            return;
-        };
-        for (key, value) in read_number_tree(document, root) {
-            // Part of a document: keep arrays inline so that those of pages
-            // left behind are never copied.
-            let value = match (selection, document.dereference(&value)) {
-                (Selection::Some(_), Object::Array(items)) => Object::Array(items.clone()),
-                _ => value,
-            };
-            self.parents.entry(key).or_insert(value);
-        }
-    }
-
-    fn read_destinations(
-        &mut self,
-        document: &Document<'a>,
-        catalog: &Dictionary<'a>,
-        selection: &Selection<'_>,
-    ) {
-        let Ok(tree) = catalog
-            .get_deref(b"Names", document)
-            .and_then(Object::as_dict)
-            .and_then(|names| names.get(b"Dests"))
-        else {
-            return;
-        };
-        self.destinations = read_name_tree(document, tree);
-        if let Selection::Some(pages) = selection {
-            self.destinations.retain(|(_, value)| {
-                destination_target(document, value).is_some_and(|id| pages.contains(&id))
-            });
-        }
     }
 
     /// Values outside the kept elements whose references must be copied.
@@ -412,142 +326,48 @@ impl<'a> SourceStructure<'a> {
             .chain(&self.outline.first)
             .copied()
     }
-
-    /// The replacement for a copied object, as [`Self::take_override`].
-    pub(crate) fn peek_override(&self, id: ObjectId) -> Option<&Object<'a>> {
-        self.overrides.get(&id)
-    }
-
-    /// The replacement for a copied object, if this module changed it.
-    pub(crate) fn take_override(&mut self, id: ObjectId) -> Option<Object<'a>> {
-        self.overrides.remove(&id)
-    }
-
-    fn read_outline(
-        &mut self,
-        document: &Document<'a>,
-        catalog: &Dictionary<'a>,
-        selection: &Selection<'_>,
-    ) -> Result<(), MergeError> {
-        let Ok(value) = catalog.get(b"Outlines") else {
-            return Ok(());
-        };
-        let root = value.as_reference().map_err(|_| {
-            unsupported("bookmarks that are not an indirect object are not supported by the Rust PDF merger")
-        })?;
-        let Ok(dict) = document.get_dictionary(root) else {
-            return Ok(());
-        };
-        let mut items = walk_outline(document, dict)?;
-        if let Selection::Some(pages) = selection {
-            let kept: HashSet<ObjectId> = self.kept.iter().copied().collect();
-            for item in &mut items {
-                item.keep = item
-                    .target
-                    .is_some_and(|id| pages.contains(&id) || kept.contains(&id));
-                item.lands = item.keep;
-            }
-            for index in (0..items.len()).rev() {
-                if let (true, Some(parent)) = (items[index].keep, items[index].parent) {
-                    debug_assert!(parent < index);
-                    items[parent].keep = true;
-                }
-            }
-            self.dropped
-                .extend(items.iter().filter(|item| !item.keep).map(|item| item.id));
-            self.relink_outline(document, root, &items);
-        }
-        let top: Vec<ObjectId> = items
-            .iter()
-            .filter(|item| item.keep && item.parent.is_none())
-            .map(|item| item.id)
-            .collect();
-        self.outline = SourceOutline {
-            root: Some(root),
-            first: top.first().copied(),
-            last: top.last().copied(),
-            visible: visible_items(&items),
-        };
-        Ok(())
-    }
-
-    /// Rebuilds the sibling and parent links of the bookmarks that stay.
-    fn relink_outline(&mut self, document: &Document<'a>, root: ObjectId, items: &[OutlineItem]) {
-        let mut kids: HashMap<ObjectId, Vec<usize>> = HashMap::new();
-        for (index, item) in items.iter().enumerate().filter(|(_, item)| item.keep) {
-            let parent = item.parent.map_or(root, |parent| items[parent].id);
-            kids.entry(parent).or_default().push(index);
-        }
-        for siblings in kids.values() {
-            for (position, &index) in siblings.iter().enumerate() {
-                let item = &items[index];
-                let Ok(dict) = document.get_dictionary(item.id) else {
-                    continue;
-                };
-                let mut edited = dict.clone();
-                for key in [b"First".as_slice(), b"Last", b"Next", b"Prev", b"Count"] {
-                    edited.remove(key);
-                }
-                if !item.lands {
-                    for key in [b"Dest".as_slice(), b"A", b"SE"] {
-                        edited.remove(key);
-                    }
-                }
-                if position > 0 {
-                    edited.set("Prev", items[siblings[position - 1]].id);
-                }
-                if let Some(&next) = siblings.get(position + 1) {
-                    edited.set("Next", items[next].id);
-                }
-                if let Some(own) = kids.get(&item.id) {
-                    edited.set("First", items[own[0]].id);
-                    edited.set("Last", items[own[own.len() - 1]].id);
-                    let count = own.len() as i64;
-                    edited.set("Count", if item.open { count } else { -count });
-                }
-                self.overrides.insert(item.id, Object::Dictionary(edited));
-            }
-        }
-    }
 }
 
-/// Lists the elements under the root, parents before kids.
-fn walk_elements(
+/// Lists the elements under the root, parents before kids and each element
+/// followed by all it contains. `on_content` gets each piece of content: the
+/// index of its element, its place in `/K` and its page. Returns the
+/// elements and their indices by id.
+///
+/// An element that is listed again (twice under one parent, or under a
+/// second one) counts where it is found first. One inside itself is an error
+/// unless `cut_loops` is set.
+pub(crate) fn walk_elements(
     document: &Document<'_>,
     tree: &Dictionary<'_>,
-    selection: &Selection<'_>,
-) -> Result<Vec<Node>, MergeError> {
+    cut_loops: bool,
+    mut on_content: impl FnMut(usize, usize, Option<ObjectId>),
+) -> Result<(Vec<Node>, HashMap<ObjectId, usize>), MergeError> {
     let mut nodes: Vec<Node> = Vec::new();
-    let mut visited: HashSet<ObjectId> = HashSet::with_capacity(document.objects.len());
-    let mut stack: Vec<(ObjectId, Option<usize>)> = Vec::new();
-    for kid in kids_of(document, tree).iter().rev() {
+    let mut index_of: HashMap<ObjectId, usize> = HashMap::with_capacity(document.objects.len());
+    let mut stack: Vec<(ObjectId, Option<usize>, usize)> = Vec::new();
+    for (position, kid) in kids_of(document, tree).iter().enumerate().rev() {
         if let Kid::Element(id) = classify_kid(document, kid, None)? {
-            stack.push((id, None));
+            stack.push((id, None, position));
         }
     }
     let mut kids_left = STRUCTURE_KIDS_MAX;
-    // Every pass visits a new element or fails, so there are at most as many
-    // passes as objects.
-    while let Some((id, parent)) = stack.pop() {
-        if !visited.insert(id) {
-            // An element that contains itself is a loop. One that is merely
-            // listed again (twice under one parent, or under a second one)
-            // is copied where it was first found when the whole document
-            // is kept; the listings themselves are copied as they are.
-            let mut ancestor = parent;
-            let mut is_loop = false;
+    // Every pass takes one entry of a `/K`, whose number is limited.
+    while let Some((id, parent, position)) = stack.pop() {
+        let index = nodes.len();
+        let Entry::Vacant(slot) = index_of.entry(id) else {
+            let mut ancestor = parent.filter(|_| !cut_loops);
             // The chain of parents is at most `STRUCTURE_DEPTH_MAX` long.
             while let Some(index) = ancestor {
-                is_loop |= nodes[index].id == id;
+                if nodes[index].id == id {
+                    return Err(MergeError::Invalid(
+                        "a structure element contains itself".to_string(),
+                    ));
+                }
                 ancestor = nodes[index].parent;
             }
-            if is_loop || !matches!(selection, Selection::All) {
-                return Err(MergeError::Invalid(
-                    "a structure element has two parents".to_string(),
-                ));
-            }
             continue;
-        }
+        };
+        slot.insert(index);
         let depth = parent.map_or(1, |index| nodes[index].depth + 1);
         if nodes.len() >= STRUCTURE_ELEMENTS_MAX || depth > STRUCTURE_DEPTH_MAX {
             return Err(unsupported(
@@ -560,133 +380,27 @@ fn walk_elements(
             .and_then(Object::as_reference)
             .ok()
             .or(parent.and_then(|index| nodes[index].page));
-        let mut node = Node {
-            id,
-            parent,
-            page,
-            depth,
-            has_content: false,
-            keep: matches!(selection, Selection::All),
-        };
         let kids = kids_of(document, dict);
         kids_left = kids_left
             .checked_sub(kids.len())
             .ok_or_else(|| unsupported("the structure tree exceeds the merger's limits"))?;
-        let index = nodes.len();
-        for kid in kids.iter().rev() {
+        for (position, kid) in kids.iter().enumerate().rev() {
             match classify_kid(document, kid, page)? {
-                Kid::Element(child) => stack.push((child, Some(index))),
-                Kid::Content(on) => {
-                    node.has_content = true;
-                    node.keep |= selection.has(on);
-                }
+                Kid::Element(child) => stack.push((child, Some(index), position)),
+                Kid::Content(on) => on_content(index, position, on),
                 Kid::Nothing => {}
             }
         }
-        nodes.push(node);
-    }
-    debug_assert!(nodes.len() <= document.objects.len());
-    Ok(nodes)
-}
-
-/// Keeps every ancestor of kept content, and empty elements (such as blank
-/// table cells) whose parent stays.
-fn settle_kept(nodes: &mut [Node]) {
-    for index in (0..nodes.len()).rev() {
-        let (has_content, keep) = (nodes[index].has_content, nodes[index].keep);
-        if let Some(parent) = nodes[index].parent {
-            debug_assert!(parent < index);
-            nodes[parent].has_content |= has_content;
-            nodes[parent].keep |= keep;
-        }
-    }
-    for index in 0..nodes.len() {
-        if !nodes[index].has_content {
-            nodes[index].keep = nodes[index].parent.is_none_or(|parent| nodes[parent].keep);
-        }
-    }
-}
-
-/// One bookmark of the walk; parents always precede their kids.
-struct OutlineItem {
-    id: ObjectId,
-    parent: Option<usize>,
-    /// Page or structure element the bookmark points to.
-    target: Option<ObjectId>,
-    open: bool,
-    keep: bool,
-    lands: bool,
-}
-
-fn walk_outline(
-    document: &Document<'_>,
-    root: &Dictionary<'_>,
-) -> Result<Vec<OutlineItem>, MergeError> {
-    let mut items: Vec<OutlineItem> = Vec::new();
-    let mut visited: HashSet<ObjectId> = HashSet::new();
-    let link =
-        |dict: &Dictionary<'_>, key: &[u8]| dict.get(key).and_then(Object::as_reference).ok();
-    let mut stack: Vec<(ObjectId, Option<usize>)> = Vec::new();
-    stack.extend(link(root, b"First").map(|id| (id, None)));
-    // Every pass visits a new bookmark or fails.
-    while let Some((id, parent)) = stack.pop() {
-        if !visited.insert(id) {
-            return Err(MergeError::Invalid(
-                "the bookmarks contain a cycle".to_string(),
-            ));
-        }
-        if items.len() >= TAGGED_OUTLINE_ITEMS_MAX {
-            return Err(unsupported("the bookmarks exceed the merger's limits"));
-        }
-        let dict = document.get_dictionary(id).map_err(MergeError::from)?;
-        stack.extend(link(dict, b"Next").map(|next| (next, parent)));
-        let index = items.len();
-        stack.extend(link(dict, b"First").map(|first| (first, Some(index))));
-        items.push(OutlineItem {
+        nodes.push(Node {
             id,
             parent,
-            target: outline_target(document, dict),
-            open: dict.get(b"Count").and_then(Object::as_i64).unwrap_or(0) > 0,
-            keep: true,
-            lands: true,
+            position,
+            page,
+            depth,
         });
     }
-    Ok(items)
-}
-
-/// The page or element in an item's `/Dest`, or its action's `/SD` or `/D`.
-fn outline_target(document: &Document<'_>, item: &Dictionary<'_>) -> Option<ObjectId> {
-    if let Ok(dest) = item.get(b"Dest") {
-        return destination_target(document, dest);
-    }
-    let action = item.get_deref(b"A", document).ok()?.as_dict().ok()?;
-    [b"SD".as_slice(), b"D"]
-        .iter()
-        .find_map(|key| destination_target(document, action.get(key).ok()?))
-}
-
-/// The first entry of an explicit destination, directly or as `/D` of a
-/// name tree value.
-fn destination_target(document: &Document<'_>, value: &Object<'_>) -> Option<ObjectId> {
-    let mut value = document.dereference(value);
-    if let Object::Dictionary(dict) = value {
-        value = dict.get_deref(b"D", document).ok()?;
-    }
-    value.as_array().ok()?.first()?.as_reference().ok()
-}
-
-/// Bookmarks shown when the document opens.
-fn visible_items(items: &[OutlineItem]) -> i64 {
-    let mut shown = vec![false; items.len()];
-    let mut count = 0;
-    for (index, item) in items.iter().enumerate() {
-        shown[index] = item.keep
-            && item
-                .parent
-                .is_none_or(|parent| shown[parent] && items[parent].open);
-        count += i64::from(shown[index]);
-    }
-    count
+    debug_assert_eq!(nodes.len(), index_of.len());
+    Ok((nodes, index_of))
 }
 
 fn read_facts(document: &Document<'_>, catalog: &Dictionary<'_>, whole: bool) -> Facts {
@@ -706,6 +420,9 @@ fn read_facts(document: &Document<'_>, catalog: &Dictionary<'_>, whole: bool) ->
             .map(<[u8]>::to_vec),
         display_title: flag(b"ViewerPreferences", b"DisplayDocTitle"),
         suspects: flag(b"MarkInfo", b"Suspects"),
+        title: read_info(document)
+            .remove("Title")
+            .filter(|title| !title.is_empty()),
         ..Facts::default()
     };
     let Some(properties) =
@@ -719,7 +436,7 @@ fn read_facts(document: &Document<'_>, catalog: &Dictionary<'_>, whole: bool) ->
             .find(|p| p.namespace == namespace && p.name == name && !p.value.is_empty())
             .map(|p| p.value.clone())
     };
-    facts.title = find(DC_NAMESPACE, "title");
+    facts.title = find(DC_NAMESPACE, "title").or(facts.title);
     if whole {
         facts.identifier =
             find(PDFUA_ID_NAMESPACE, "part").map(|part| (part, find(PDFUA_ID_NAMESPACE, "rev")));

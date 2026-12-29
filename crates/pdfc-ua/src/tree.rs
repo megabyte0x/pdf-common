@@ -205,8 +205,48 @@ impl<'a> Roles<'a> {
             return role.of;
         };
         Role {
+            circular: self.goes_in_a_circle(namespace, name),
             mapped_away: self.follow_from(space, target).of.kind.is_none(),
             ..role.of
+        }
+    }
+
+    /// Whether the mappings from a type come back to one of them, also
+    /// behind a standard type.
+    fn goes_in_a_circle(&self, namespace: Option<ObjectId>, name: &'a [u8]) -> bool {
+        let mut chain = vec![(namespace, name)];
+        for _ in 0..ROLE_CHAIN_MAX {
+            let (namespace, name) = chain[chain.len() - 1];
+            let (_, dict) = self.namespace(namespace);
+            let Some(target) = self
+                .mapping(namespace, dict, name)
+                .and_then(|next| self.target(next))
+            else {
+                return false;
+            };
+            if chain.contains(&target) {
+                return true;
+            }
+            chain.push(target);
+        }
+        false
+    }
+
+    /// What the role map in force maps a type to.
+    fn mapping(
+        &self,
+        namespace: Option<ObjectId>,
+        dict: Option<&'a Dictionary<'a>>,
+        name: &[u8],
+    ) -> Option<&'a Object<'a>> {
+        match dict {
+            None if namespace.is_none() => self.map?.get_deref(name, self.document).ok(),
+            None => None,
+            Some(dict) => dict
+                .get_deref(b"RoleMapNS", self.document)
+                .and_then(Object::as_dict)
+                .and_then(|map| map.get_deref(name, self.document))
+                .ok(),
         }
     }
 
@@ -223,27 +263,17 @@ impl<'a> Roles<'a> {
                 Space::MathMl => Some((Kind::Math, 0)),
                 Space::Other => None,
             };
-            let next = match dict {
-                None if namespace.is_none() => self
-                    .map
-                    .and_then(|map| map.get_deref(name, self.document).ok()),
-                None => None,
-                Some(dict) => dict
-                    .get_deref(b"RoleMapNS", self.document)
-                    .and_then(Object::as_dict)
-                    .and_then(|map| map.get_deref(name, self.document))
-                    .ok(),
-            };
+            let next = self.mapping(namespace, dict, name);
             if let Some((kind, level)) = standard {
                 role.kind = Some(kind);
                 role.level = level;
                 role.pdf_2 = space == Space::Pdf2;
-                role.remapped = next.is_some() && space != Space::MathMl;
+                let next = next.filter(|_| space != Space::MathMl);
+                let target = next.and_then(|next| self.target(next));
+                role.remapped = next.is_some() && target != Some((namespace, name));
                 return Followed {
                     of: role,
-                    next: next
-                        .filter(|_| role.remapped)
-                        .and_then(|next| self.target(next)),
+                    next: target,
                 };
             }
             let Some(next) = next else {
@@ -399,7 +429,8 @@ impl<'a> StructureTree<'a> {
                 },
                 Object::Dictionary(kid) => {
                     let page = kid.get(b"Pg").and_then(Object::as_reference).ok().or(page);
-                    if kid.has(b"S") {
+                    let is_content = kid.has(b"MCID") || kid.has(b"Obj");
+                    if kid.has(b"S") || kid.has(b"K") && !is_content {
                         pending.push(Pending {
                             id: entry.as_reference().ok(),
                             dict: kid,
@@ -583,12 +614,10 @@ impl<'a> ParentTree<'a> {
             }
             if let Ok(kids) = node.get_deref(b"Kids", document).and_then(Object::as_array) {
                 for kid in kids {
-                    let Ok(id) = kid.as_reference() else {
-                        continue;
-                    };
-                    if seen.insert(id)
-                        && let Ok(dict) = document.get_dictionary(id)
-                    {
+                    // Some writers put the nodes in place, where only a
+                    // reference is allowed. Those can't form a loop.
+                    let is_new = kid.as_reference().map_or(true, |id| seen.insert(id));
+                    if is_new && let Ok(dict) = document.dereference(kid).as_dict() {
                         pending.push((dict, depth + 1));
                     }
                 }

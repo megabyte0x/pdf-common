@@ -24,6 +24,9 @@ struct Cell<'t, 'a> {
     element: &'t Element<'a>,
     row: usize,
     column: usize,
+    /// The first row below and the first column after the cell.
+    bottom: usize,
+    end: usize,
 }
 
 impl Cell<'_, '_> {
@@ -116,6 +119,8 @@ fn lay_out<'t, 'a>(
                 element: cell,
                 row,
                 column,
+                bottom,
+                end,
             });
             column = end;
         }
@@ -227,9 +232,15 @@ impl<'a> Checker<'a> {
         let mut in_column = HashMap::new();
         if self.is_ua2() {
             for cell in grid.cells.iter().filter(|cell| cell.is_header()) {
-                in_row[cell.row] = in_row[cell.row].min(cell.column);
-                let first = in_column.entry(cell.column).or_insert(cell.row);
-                *first = cell.row.min(*first);
+                // The cells of a table cover each place of the grid once, or
+                // overlap within its limit.
+                for beside in in_row.iter_mut().take(cell.bottom).skip(cell.row) {
+                    *beside = cell.column.min(*beside);
+                }
+                for column in cell.column..cell.end {
+                    let first = in_column.entry(column).or_insert(cell.row);
+                    *first = cell.row.min(*first);
+                }
             }
         }
         let mut unnamed = false;

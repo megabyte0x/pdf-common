@@ -8,6 +8,10 @@ use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
 use pdfc_ops::merge::{MergeNote, MergeNoteKind, MergeOptions, merge_pdfs_with};
 use pdfc_ops::nametree::{read_name_tree, read_number_tree};
 use pdfc_ops::structure::{PDF2_NAMESPACE, STRUCTURE_DEPTH_MAX, accessibility_xmp};
+use pdfc_ops::subset::{
+    PageSubsetter, extract_range, split_by_bookmarks, split_by_ranges, split_every,
+    split_single_pages,
+};
 use pdfc_ops::{MergeError, extract_pages, merge_pdfs};
 
 fn name(text: &str) -> Object<'static> {
@@ -475,6 +479,13 @@ fn shifted(text: &str, pages: usize) -> String {
     out
 }
 
+fn page_ids(document: &Document<'_>) -> Vec<ObjectId> {
+    let root = document.catalog().unwrap().get_deref(b"Pages", document);
+    let kids = root.unwrap().as_dict().unwrap().get(b"Kids").unwrap();
+    let kids = kids.as_array().unwrap().iter();
+    kids.map(|kid| kid.as_reference().unwrap()).collect()
+}
+
 fn titles(document: &Document<'_>) -> Vec<(String, Option<usize>)> {
     pdfc_ops::outline::read_bookmarks(document)
         .unwrap()
@@ -732,15 +743,279 @@ fn extraction_keeps_the_tags_of_the_chosen_pages() {
     );
     let packet = xmp(&part);
     assert!(packet.contains(">Plain<") && !packet.contains("<pdfuaid:part>"));
-    assert!(matches!(
-        extract_pages(&input, &[1, 1]),
-        Err(MergeError::Unsupported(_))
-    ));
     let source = Document::load(&input).unwrap().objects.len();
     assert!(
         part.objects.len() < source,
         "left-behind pages are not copied"
     );
+}
+
+type Parts = Vec<Vec<u8>>;
+
+#[test]
+fn every_split_keeps_the_same_tags() {
+    for pdf2 in [false, true] {
+        let spec = Spec {
+            pages: 5,
+            pdf2,
+            ..PLAIN
+        };
+        let input = bytes(&spec);
+        let by_bookmarks = split_by_bookmarks(&input, 0).unwrap();
+        let by_bookmarks = by_bookmarks.into_iter().map(|(_, part)| part).collect();
+        let whole: Vec<u32> = (0..5).collect();
+
+        let cases: Vec<(Parts, Vec<Vec<u32>>)> = vec![
+            (
+                split_single_pages(&input).unwrap(),
+                whole.iter().map(|&page| vec![page]).collect(),
+            ),
+            (by_bookmarks, whole.iter().map(|&page| vec![page]).collect()),
+            (
+                split_every(&input, 2).unwrap(),
+                vec![vec![0, 1], vec![2, 3], vec![4]],
+            ),
+            (
+                split_by_ranges(&input, &["2-3", "5,1", "1-end"]).unwrap(),
+                vec![vec![1, 2], vec![4, 0], whole.clone()],
+            ),
+            (
+                vec![extract_range(&input, "4,2").unwrap()],
+                vec![vec![3, 1]],
+            ),
+        ];
+        for (parts, pages) in cases {
+            assert_eq!(parts.len(), pages.len());
+            for (part, pages) in parts.iter().zip(&pages) {
+                let part = Document::load(part).unwrap();
+                let same = extract_pages(&input, pages).unwrap();
+                let same = Document::load(&same).unwrap();
+                assert_eq!(audit(&part), audit(&same), "{pages:?}");
+                let expected: BTreeMap<String, Option<usize>> = pages
+                    .iter()
+                    .enumerate()
+                    .map(|(place, page)| (format!("Plain {page}"), Some(place)))
+                    .collect();
+                assert_eq!(
+                    titles(&part).into_iter().collect::<BTreeMap<_, _>>(),
+                    expected
+                );
+                let catalog = part.catalog().unwrap();
+                assert_eq!(catalog.get(b"Lang").unwrap().as_str().unwrap(), b"en");
+                let packet = xmp(&part);
+                assert!(packet.contains(">Plain<") && !packet.contains("<pdfuaid:part>"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_part_holds_no_more_for_a_longer_document() {
+    let count = |pages: usize| {
+        let input = bytes(&Spec { pages, ..PLAIN });
+        let part = &split_single_pages(&input).unwrap()[3];
+        Document::load(part).unwrap().objects.len()
+    };
+    assert_eq!(count(5), count(40));
+}
+
+#[test]
+fn a_repeated_page_is_copied_without_tags() {
+    let input = bytes(&PLAIN);
+    for part in [
+        extract_pages(&input, &[1, 1]).unwrap(),
+        extract_range(&input, "2,2").unwrap(),
+    ] {
+        let part = Document::load(&part).unwrap();
+        let pages = page_ids(&part);
+        assert_eq!(pages.len(), 2);
+        let has = |page: usize, key: &[u8]| part.get_dictionary(pages[page]).unwrap().has(key);
+        assert!(has(0, b"StructParents") && has(0, b"Annots"));
+        assert!(!has(1, b"StructParents") && !has(1, b"Annots"));
+        let catalog = part.catalog().unwrap();
+        let marks = catalog.get(b"MarkInfo").unwrap().as_dict().unwrap();
+        assert!(!marks.get(b"Marked").unwrap().as_bool().unwrap());
+        assert!(audit(&part).starts_with("Document lang en\n H1\n  page 0\n"));
+    }
+}
+
+/// A table with one row per entry of `rows`, each a list of cells: the
+/// page of the cell's content, or `None` for a blank one.
+fn table(rows: &[&[Option<usize>]]) -> Vec<u8> {
+    let mut doc = tagged(&PLAIN);
+    let tree = doc.catalog().unwrap().get(b"StructTreeRoot").unwrap();
+    let tree = tree.as_reference().unwrap();
+    let pages = page_ids(&doc);
+    let element = |kind: &str, parent: ObjectId| {
+        Dictionary::from_iter([("S", name(kind)), ("P", parent.into())])
+    };
+    let table = doc.new_object_id();
+    let mut kids = Vec::new();
+    for cells in rows {
+        let row = doc.new_object_id();
+        let mut own = Vec::new();
+        for cell in *cells {
+            let mut dict = element("TD", row);
+            if let Some(page) = cell {
+                dict.set("Pg", pages[*page]);
+                dict.set("K", 0);
+            }
+            own.push(doc.add_object(dict).into());
+        }
+        let mut dict = element("TR", table);
+        if !own.is_empty() {
+            dict.set("K", array(own));
+        }
+        doc.objects.insert(row, dict.into());
+        kids.push(row.into());
+    }
+    let mut dict = element("Table", tree);
+    dict.set("K", array(kids));
+    doc.objects.insert(table, dict.into());
+    doc.get_dictionary_mut(tree).unwrap().set("K", table);
+    doc.save()
+}
+
+/// Cells per row of the table that is the only top element.
+fn cells(part: &[u8]) -> Vec<usize> {
+    let document = Document::load(part).unwrap();
+    let kids = |id: ObjectId| -> Vec<ObjectId> {
+        let dict = document.get_dictionary(id).unwrap();
+        let Ok(kids) = dict.get(b"K").and_then(Object::as_array) else {
+            return Vec::new();
+        };
+        kids.iter()
+            .filter_map(|kid| kid.as_reference().ok())
+            .collect()
+    };
+    let tree = document.catalog().unwrap().get(b"StructTreeRoot").unwrap();
+    let top = kids(tree.as_reference().unwrap());
+    let rows = top.first().map(|&table| kids(table)).unwrap_or_default();
+    rows.into_iter().map(|row| kids(row).len()).collect()
+}
+
+#[test]
+fn blank_cells_stay_with_their_neighbours() {
+    let one = Some(0);
+    let two = Some(1);
+    let input = table(&[
+        &[None, None],
+        &[None, one, None],
+        &[None],
+        &[],
+        &[one, None, two, None, None],
+        &[None, None, two],
+        &[None, None],
+    ]);
+    let parts = split_single_pages(&input).unwrap();
+    assert_eq!(cells(&parts[0]), [2, 3, 1, 0, 2]);
+    assert_eq!(cells(&parts[1]), [3, 3, 2]);
+    // A tree without any content belongs to no page: only its top stays.
+    let empty = split_single_pages(&table(&[&[None]])).unwrap();
+    assert_eq!(cells(&empty[0]), []);
+    assert_eq!(audit(&Document::load(&empty[0]).unwrap()), "Table\n");
+}
+
+#[test]
+fn the_title_can_come_from_the_info_dictionary() {
+    let mut doc = tagged(&PLAIN);
+    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    doc.get_dictionary_mut(root).unwrap().remove(b"Metadata");
+    pdfc_ops::metadata::set_info(&mut doc, "Title", Some("From Info"));
+    let part = extract_pages(&doc.save(), &[1]).unwrap();
+    assert!(xmp(&Document::load(&part).unwrap()).contains(">From Info<"));
+}
+
+#[test]
+fn bookmarks_follow_named_destinations() {
+    let mut doc = tagged(&Spec { pages: 3, ..PLAIN });
+    let catalog = doc.catalog().unwrap().clone();
+    let outline = catalog.get(b"Outlines").unwrap().as_reference().unwrap();
+    let first = doc.get_dictionary(outline).unwrap().get(b"First").unwrap();
+    let first = first.as_reference().unwrap();
+    let next = |doc: &Document<'_>, id: ObjectId| {
+        let next = doc.get_dictionary(id).unwrap().get(b"Next").unwrap();
+        next.as_reference().unwrap()
+    };
+    let second = next(&doc, first);
+    let third = next(&doc, second);
+    // The second is a string, the third a name listed in the catalog. The
+    // third also goes below the second.
+    let item = doc.get_dictionary_mut(second).unwrap();
+    item.set("Dest", Object::string_literal("page1"));
+    item.remove(b"Next");
+    item.set("First", third);
+    item.set("Last", third);
+    item.set("Count", 1);
+    let action = Dictionary::from_iter([("S", name("GoTo")), ("D", name("Old"))]);
+    let item = doc.get_dictionary_mut(third).unwrap();
+    item.remove(b"Dest");
+    item.remove(b"Prev");
+    item.set("Parent", second);
+    item.set("A", action);
+    let page = page_ids(&doc)[2];
+    let old = Dictionary::from_iter([("Old", array([page.into(), name("Fit")]))]);
+    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    doc.get_dictionary_mut(root).unwrap().set("Dests", old);
+    let split = split_single_pages(&doc.save()).unwrap();
+    let parts: Vec<Document<'_>> = split
+        .iter()
+        .map(|part| Document::load(part).unwrap())
+        .collect();
+    assert_eq!(titles(&parts[1]), [("Plain 1".to_string(), Some(0))]);
+    // The parent of a bookmark that stays is kept, but leads nowhere.
+    let bookmarks = pdfc_ops::outline::read_bookmarks(&parts[2]).unwrap();
+    assert_eq!(bookmarks.len(), 1);
+    assert_eq!(
+        (&bookmarks[0].title[..], bookmarks[0].page),
+        ("Plain 1", None)
+    );
+    assert_eq!(bookmarks[0].children.len(), 1);
+    assert_eq!(bookmarks[0].children[0].title, "Plain 2");
+    let has_old = |part: &Document<'_>| part.catalog().unwrap().has(b"Dests");
+    assert!(has_old(&parts[2]) && !has_old(&parts[1]));
+    // A chain that comes back to a known bookmark is cut there.
+    doc.get_dictionary_mut(second).unwrap().set("Next", first);
+    let split = split_single_pages(&doc.save()).unwrap();
+    let looped = Document::load(&split[0]).unwrap();
+    assert_eq!(titles(&looped), [("Plain 0".to_string(), Some(0))]);
+}
+
+#[test]
+fn damaged_trees_are_repaired_or_left_out() {
+    let mut doc = tagged(&PLAIN);
+    let tree = doc.catalog().unwrap().get(b"StructTreeRoot").unwrap();
+    let tree = tree.as_reference().unwrap();
+    let top = doc.get_dictionary(tree).unwrap().get(b"K").unwrap();
+    let top = top.as_array().unwrap()[0].as_reference().unwrap();
+    let kids = doc.get_dictionary_mut(top).unwrap().get_mut(b"K").unwrap();
+    kids.as_array_mut().unwrap().push(top.into());
+    // This one names a page as its parent.
+    let mut wrong = doc.clone();
+    let first = wrong.get_dictionary(top).unwrap().get(b"K").unwrap();
+    let first = first.as_array().unwrap()[0].as_reference().unwrap();
+    let page = page_ids(&wrong)[0];
+    wrong.get_dictionary_mut(first).unwrap().set("P", page);
+    let looped = wrong.save();
+    for (number, part) in split_single_pages(&looped).unwrap().iter().enumerate() {
+        let part = Document::load(part).unwrap();
+        let same = extract_pages(&bytes(&PLAIN), &[number as u32]).unwrap();
+        assert_eq!(audit(&part), audit(&Document::load(&same).unwrap()));
+    }
+    // An element written in place is refused by one and ignored by the other.
+    let kids = doc.get_dictionary_mut(top).unwrap().get_mut(b"K").unwrap();
+    let kids = kids.as_array_mut().unwrap();
+    kids.pop();
+    kids.push(Dictionary::from_iter([("S", name("P"))]).into());
+    let direct = doc.save();
+    assert!(matches!(
+        extract_pages(&direct, &[0]),
+        Err(MergeError::Unsupported(_))
+    ));
+    for part in split_single_pages(&direct).unwrap() {
+        let part = Document::load(&part).unwrap();
+        assert!(!part.catalog().unwrap().has(b"StructTreeRoot"));
+    }
 }
 
 fn chain(depth: usize) -> Vec<u8> {
@@ -827,11 +1102,17 @@ fn damaged_tag_objects_never_panic() {
                 for result in [
                     merge_pdfs(&[&damaged, &good]),
                     extract_pages(&damaged, &[1]),
+                    extract_pages(&damaged, &[0, 1, 0]),
                 ]
                 .into_iter()
                 .flatten()
                 {
                     assert!(Document::load(&result).is_ok());
+                }
+                if PageSubsetter::new(&damaged).is_ok() {
+                    for part in split_single_pages(&damaged).unwrap() {
+                        assert!(Document::load(&part).is_ok());
+                    }
                 }
             }
         }

@@ -92,7 +92,7 @@ second table.
 | The PDF 2.0 tag set, headings beyond H6, MathML | yes | yes | part | 4 |
 | Transparency rules of 2.0, blending colour space | part | yes | n/a | 5 |
 | ICC version 2 and 4 profiles | part | yes | n/a | 5 |
-| CAdES signatures, timestamps, long-term validation data | yes | part | no | 6 |
+| CAdES signatures, timestamps, long-term validation data | yes | part | yes | 6 |
 | AES-GCM, the integrity check, the Brotli filter (extensions) | no | part | no | 8 |
 
 ## Writing PDF 2.0
@@ -116,7 +116,7 @@ operation keeps a 2.0 file at 2.0.
 
 ## Signed files
 
-Every save in pdf-common rewrites the whole file, which breaks a digital
+Every save in `pdfc-ops` rewrites the whole file, which breaks a digital
 signature while the signature dictionary stays in the file. So every path
 that rewrites a file refuses a signed document with `Unsupported("signed
 PDF")`: `doc::open`, `pages::edit_bytes`, `PageSubsetter`, rotation and the
@@ -124,8 +124,17 @@ bounded opens. To rewrite one on purpose, remove its signatures first:
 `doc::open_with_signatures(bytes, SignaturePolicy::Remove)`,
 `rotate_pdf_right_angle_with(.., SignaturePolicy::Remove)` or
 `doc::remove_signatures`. `doc::is_signed` tells whether a document carries a
-signature. Verifying signatures and saving without breaking them come with
-stage 6.
+signature.
+
+To change a signed file and keep its signatures, append a revision:
+`pdfc_core::Document::save_incremental(original)` returns the original
+bytes followed by only the objects that differ, with a cross-reference
+section that points back (a table after a table, a stream after a stream).
+The signatures keep verifying because their bytes are untouched; what they
+say about the change is for whoever verifies them, see
+`Signature::later_changes` below. Encrypted files, files with bytes before
+the header and files whose cross-reference data had to be repaired are
+refused. qpdf, MuPDF and pypdf read the result without complaint.
 
 ### Checking signatures: the mathematics
 
@@ -256,7 +265,70 @@ revised five ways after signing; changed bytes, changed signatures, 800
 randomly damaged containers and 900 randomly damaged later revisions. The
 two real signed files of the corpus get the same answers as from pyHanko.
 
-Not checked yet:
+### Signing
+
+`pdfc-sign` holds no private keys and makes no signatures. It prepares
+the file, builds the bytes to be signed, hands them to a signer the
+caller supplies (software, a hardware token, a remote service), and wraps
+what comes back in the container.
+
+```rust
+use pdfc_sign::algorithm::SignatureScheme;
+use pdfc_sign::encode::SignerIdentity;
+use pdfc_sign::signing::{SigningOptions, sign};
+use pdfc_crypto::hash::HashAlgorithm;
+
+let identity = SignerIdentity {
+    certificate: &my_certificate,      // DER
+    chain: &[&issuing_certificate],    // what a verifier needs to reach its root
+    scheme: SignatureScheme::RsaPkcs1(HashAlgorithm::Sha256),
+};
+let options = SigningOptions { reason: Some("Approved"), ..SigningOptions::default() };
+let signed = sign(&file, &options, &identity, &mut |to_be_signed| my_key.sign(to_be_signed), None)?;
+```
+
+| Step | Function | What it appends |
+|---|---|---|
+| Sign (PAdES B-B) | `signing::sign` | A revision with an `ETSI.CAdES.detached` signature |
+| Sign with a timestamp (B-T) | `signing::sign` with a timestamper | The same, with a timestamp over the signature |
+| Keep validation data (B-LT) | `signing::add_validation_data` | Certificates, revocation lists and OCSP responses in `/DSS` |
+| Timestamp the document (B-LTA) | `signing::timestamp_document` | An `ETSI.RFC3161` document timestamp over everything before it |
+| Certify | `SigningOptions::certification` | A first signature that limits later changes (DocMDP) |
+
+Every step appends one revision and leaves the earlier bytes as they are.
+An empty signature field of the given name is filled in; otherwise an
+invisible field is added to the first page. For a signer that answers
+later, the steps are public: `signing::prepare`, `Prepared::digest`,
+`encode::signed_attributes`, `encode::signed_data`, `Prepared::finish`.
+`encode::timestamp_request` and `encode::timestamp_token` build the
+request to a timestamp authority and take the token out of its response;
+sending it is the caller's.
+
+Schemes written: RSA with PKCS #1 v1.5 or PSS padding, ECDSA, Ed25519 and
+Ed448, over SHA-2, SHA-3 or SHAKE256. MD5 and SHA-1 are refused. The
+signed attributes carry the signer's certificate by its SHA-256 hash (ESS
+signing certificate v2), as CAdES requires.
+
+Evidence: eight files signed in the tests by a test-only RSA signer
+verify in pyHanko 0.38 as intact, valid and trusted, with the same level
+of later change as `later_changes` reports; a container verifies with
+`openssl cms -verify`; pyHanko with revocation required accepts the
+security store written here; qpdf and MuPDF read every file without
+repair.
+
+Not built:
+
+- **Visible signatures.** No appearance is drawn; the field is
+  invisible, or keeps the appearance of the empty field it fills.
+- **Signing encrypted files.** A revision cannot be appended to an
+  encrypted file yet.
+- **Field locks, seed values and signature policies** are neither read
+  nor written.
+- **Fetching.** The crate opens no network connection: reaching a
+  timestamp authority, a revocation list or an OCSP responder is the
+  caller's.
+
+Not checked yet when verifying:
 
 - **Delta lists and indirect lists.** A revocation list with a critical
   extension the crate does not process (a delta list, a list from an

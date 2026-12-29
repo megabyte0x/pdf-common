@@ -10,7 +10,6 @@
 //! to the selected pages. Its PDF/UA identifier is dropped, since part of a
 //! conforming document need not conform (a table can lose its header row).
 
-use std::collections::HashSet;
 use std::ops::Range;
 
 use pdfc_core::{Document, ObjectId};
@@ -19,8 +18,10 @@ use crate::copy::OutputBuilder;
 use crate::merge::{
     MergeError, NamedDestinations, load_supported_document, materialize_inherited_attributes,
 };
-use crate::structure::{Selection, SourceStructure, is_tagged};
+use crate::structure::is_tagged;
+use crate::subset::PageSubsetter;
 use crate::support::collect_ordered_pages;
+use crate::tag_index::TagIndex;
 
 /// A loaded source document from which any number of page selections can
 /// be extracted without re-parsing (useful for size-bounded splitting that
@@ -28,9 +29,14 @@ use crate::support::collect_ordered_pages;
 /// the extractor borrows them for `'a`.
 #[derive(Debug)]
 pub struct PageExtractor<'a> {
-    document: Document<'a>,
-    pages: Vec<ObjectId>,
+    source: Source<'a>,
     version: String,
+}
+
+#[derive(Debug)]
+enum Source<'a> {
+    Plain(Box<Document<'a>>, Vec<ObjectId>),
+    Tagged(Box<PageSubsetter<'a>>),
 }
 
 impl<'a> PageExtractor<'a> {
@@ -50,46 +56,60 @@ impl<'a> PageExtractor<'a> {
         } else {
             "1.5".to_string()
         };
-        Ok(Self {
-            document,
-            pages,
-            version,
-        })
+        let source = if is_tagged(&document) {
+            let tags = TagIndex::new(&document)?;
+            let subsetter = PageSubsetter::from_parts(document, pages, Some(tags));
+            Source::Tagged(Box::new(subsetter))
+        } else {
+            Source::Plain(Box::new(document), pages)
+        };
+        Ok(Self { source, version })
     }
 
     /// Number of pages in the source.
     #[must_use]
     pub fn page_count(&self) -> usize {
-        self.pages.len()
+        match &self.source {
+            Source::Plain(_, pages) => pages.len(),
+            Source::Tagged(subsetter) => subsetter.page_count(),
+        }
     }
 
     /// A new PDF containing the pages at `indices` (0-based) in that order.
-    /// An index may repeat; each repetition is a separate page object.
+    /// An index may repeat; each repetition is a separate page object. In a
+    /// tagged source it has no annotations and no tags, and the output is
+    /// not marked as tagged throughout.
     ///
     /// # Errors
     /// [`MergeError::Invalid`] for an empty selection or an index out of
-    /// range; [`MergeError::Unsupported`] if a copied object holds a named
-    /// destination, or if a page of a tagged source is repeated.
+    /// range; [`MergeError::Unsupported`] if a copied object of an untagged
+    /// source holds a named destination.
     pub fn extract(&self, indices: &[u32]) -> Result<Vec<u8>, MergeError> {
         if indices.is_empty() {
             return Err(MergeError::Invalid("no pages selected".to_string()));
         }
-        let selected = indices
-            .iter()
-            .map(|&index| self.pages.get(index as usize).copied())
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| MergeError::Invalid("page index out of range".to_string()))?;
-        if is_tagged(&self.document) {
-            let pages: HashSet<ObjectId> = selected.iter().copied().collect();
-            let structure = SourceStructure::read(&self.document, &Selection::Some(&pages))?;
-            let mut output = OutputBuilder::tagged(&[structure.language()])?;
-            output.append_tagged(&self.document, &self.pages, &selected, structure)?;
-            return Ok(output.finish(self.version.clone()));
+        let count = self.page_count();
+        if indices.iter().any(|&index| index as usize >= count) {
+            return Err(MergeError::Invalid("page index out of range".to_string()));
         }
-        let mut output = OutputBuilder::new();
-        let named = NamedDestinations::Refused;
-        output.append_pages(&self.document, &self.pages, &selected, named)?;
-        Ok(output.finish(self.version.clone()))
+        match &self.source {
+            Source::Plain(document, pages) => {
+                let selected: Vec<ObjectId> =
+                    indices.iter().map(|&index| pages[index as usize]).collect();
+                let mut output = OutputBuilder::new();
+                let named = NamedDestinations::Refused;
+                output.append_pages(document, pages, &selected, named)?;
+                Ok(output.finish(self.version.clone()))
+            }
+            Source::Tagged(subsetter) => {
+                let indices: Vec<usize> = indices.iter().map(|&index| index as usize).collect();
+                let mut output = subsetter
+                    .subset_document(&indices)
+                    .map_err(|error| MergeError::Invalid(error.to_string()))?;
+                output.version.clone_from(&self.version);
+                Ok(output.save_modern())
+            }
+        }
     }
 
     /// A new PDF containing the pages in `range` (0-based, end exclusive).
@@ -99,7 +119,7 @@ impl<'a> PageExtractor<'a> {
     pub fn extract_range(&self, range: Range<u32>) -> Result<Vec<u8>, MergeError> {
         // Check the bound before materialising the indices, so a huge
         // range cannot force a huge allocation.
-        if range.end as usize > self.pages.len() {
+        if range.end as usize > self.page_count() {
             return Err(MergeError::Invalid("page index out of range".to_string()));
         }
         let indices: Vec<u32> = range.collect();

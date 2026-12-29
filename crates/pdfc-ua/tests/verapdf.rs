@@ -17,6 +17,21 @@ use pdfc_ua::{Standard, check};
 /// Where our answer differs on purpose: the case, our codes, and why.
 const DIFFERENCES: &[(&str, &str, &str)] = &[
     (
+        "ua1-content-outside-tree",
+        "7.18.5-1",
+        "no reader finds a link whose element the tree does not list",
+    ),
+    (
+        "ua2-standard-mapped-to-a-circle",
+        "8.2.4-2, Table 5",
+        "a quote stays a quote, whatever it is mapped to; veraPDF drops its type",
+    ),
+    (
+        "ua2-standard-mapped-to-own-circle",
+        "8.2.4-2, 8.2.4-4, Table 5",
+        "as above",
+    ),
+    (
         "ua1-artifact-in-content",
         "7.1-1",
         "one artifact inside content is one mistake; veraPDF also reports content inside an artifact",
