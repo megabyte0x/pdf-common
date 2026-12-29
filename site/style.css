@@ -741,16 +741,6 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
   justify-content: space-between;
   gap: 14px;
 }
-.cmd-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  max-width: 100%;
-  overflow-x: auto;
-}
 .footer-links { display: flex; flex-wrap: wrap; gap: 16px; letter-spacing: 0.05em; }
 .footer-links a { color: var(--ink-2); }
 .footer-links a:hover { color: var(--ink); }
