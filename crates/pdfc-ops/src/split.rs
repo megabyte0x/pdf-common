@@ -16,7 +16,9 @@ use std::ops::Range;
 use pdfc_core::{Document, ObjectId};
 
 use crate::copy::OutputBuilder;
-use crate::merge::{MergeError, load_supported_document, materialize_inherited_attributes};
+use crate::merge::{
+    MergeError, NamedDestinations, load_supported_document, materialize_inherited_attributes,
+};
 use crate::structure::{Selection, SourceStructure, is_tagged};
 use crate::support::collect_ordered_pages;
 
@@ -85,7 +87,8 @@ impl<'a> PageExtractor<'a> {
             return Ok(output.finish(self.version.clone()));
         }
         let mut output = OutputBuilder::new();
-        output.append_pages(&self.document, &self.pages, &selected)?;
+        let named = NamedDestinations::Refused;
+        output.append_pages(&self.document, &self.pages, &selected, named)?;
         Ok(output.finish(self.version.clone()))
     }
 

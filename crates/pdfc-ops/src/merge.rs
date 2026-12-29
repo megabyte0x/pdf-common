@@ -1,38 +1,75 @@
 //! Merging whole PDFs in input order.
 //!
-//! Each input's pages are copied in
-//! page-tree order with every object they reach; inherited page attributes
-//! (`/MediaBox`, `/CropBox`, `/Rotate`, `/Resources`) are materialised on
-//! each page; references between copied objects (annotation `/P`, `/A`,
-//! `/D`, `/Popup`, `/AP`, ...) are remapped and references to objects that
-//! were not copied become `null`. The result uses the highest input
-//! version (at least 1.5) and is written compactly with object streams.
+//! Each input's pages are copied in page-tree order with every object they
+//! reach; inherited page attributes (`/MediaBox`, `/CropBox`, `/Rotate`,
+//! `/Resources`) are materialised on each page; references between copied
+//! objects (annotation `/P`, `/A`, `/D`, `/Popup`, `/AP`, ...) are remapped
+//! and references to objects that were not copied become `null`. The
+//! result uses the highest input version (at least 1.5) and is written
+//! compactly with object streams.
 //!
-//! Inputs whose features would be silently lost or altered are refused
-//! with [`MergeError::Unsupported`] so the caller can fall back to another
-//! engine: encryption, incremental updates and multi-section (linearized)
-//! cross-references, repaired cross-reference data, incomplete object
-//! accounting, optional content, catalog `/URI`, document-level
-//! outlines/forms/name trees/destinations/attachments/output intents, named
-//! destinations on annotations or `GoTo` actions, and page trees whose
-//! `/Count` disagrees with their pages.
+//! ## What is carried from each input
+//! - **Bookmarks** are chained in input order under one outline.
+//! - **Named destinations**, from the `/Names /Dests` tree and from the
+//!   PDF 1.1 `/Dests` dictionary. A name that two inputs define is renamed
+//!   in the later one, together with every link, bookmark and `GoTo`
+//!   action of that input that uses it. A name that an input uses without
+//!   defining it stays undefined.
+//! - **Interactive forms**: the fields of all inputs form one `/AcroForm`.
+//!   A top-level field whose name an earlier input uses is renamed (two
+//!   fields with one name would share their value), the default resources
+//!   are combined (a clashing font name is renamed, with the default
+//!   appearance strings that select it), and the form-wide defaults of a
+//!   later input are written onto its own fields. XFA data is removed: it
+//!   describes one form and cannot describe several.
+//! - **Name trees**: attachments, document scripts and the other trees of
+//!   `/Names`, with clashing keys renamed in the later input.
+//! - **Layers** (optional content): groups, order, initial states, usage
+//!   rules, locks and radio groups of every input in one default
+//!   configuration, and the alternate configurations.
+//! - **Output intents** (the first of each subtype), **associated files**,
+//!   and **page labels**. A base address for relative links (`/URI`) is
+//!   kept when every input declares the same one; otherwise the relative
+//!   links of an input are resolved against its base.
+//!
+//! Document information, XMP metadata of untagged inputs, viewer
+//! preferences, the open action, article threads and portfolio settings
+//! are not carried.
 //!
 //! ## Tagged PDF
-//! When every input is tagged, the tags are merged too. The structure trees
-//! become kids of one new `/Document` element, parent-tree keys are
-//! renumbered, and element IDs, role names and class names that clash
-//! between inputs are renamed. Bookmarks are chained in input order, and the
-//! name trees of destinations are combined, with clashing names renamed.
-//! The catalog gets `/MarkInfo`, a `/Lang` when every input declares one
-//! (inputs in another language carry theirs on their top element),
-//! `/DisplayDocTitle` when every input sets it, and an XMP packet with the
-//! first title. A PDF/UA identifier is kept only when all inputs carry the
-//! same one: it repeats their claim, and nothing here checks it. Other
-//! metadata, such as a PDF/A identifier, is not carried over.
+//! The tags of tagged inputs are merged too. The structure trees become
+//! kids of one new `/Document` element, parent-tree keys are renumbered,
+//! and element IDs, role names and class names that clash between inputs
+//! are renamed. When every input is tagged, the catalog gets `/MarkInfo`,
+//! a `/Lang` when every input declares one (inputs in another language
+//! carry theirs on their top element), `/DisplayDocTitle` when every input
+//! sets it, and an XMP packet with the first title. A PDF/UA identifier is
+//! kept only when all inputs carry the same one: it repeats their claim,
+//! and nothing here checks it. Other metadata, such as a PDF/A identifier,
+//! is not carried over.
 //!
-//! Tagged and untagged inputs together are refused: the result would claim
-//! tags for pages that have none. So are documents marked as tagged without
-//! a structure tree, and trees or bookmarks that are not indirect objects.
+//! When tagged and untagged inputs are merged together, the tags are kept
+//! but the result does not claim to be a Tagged PDF: `/Marked` is `false`
+//! and there is no PDF/UA identifier, because the pages of the untagged
+//! inputs have no tags ([`MergeNoteKind::Untagged`] names those inputs).
+//!
+//! ## Damaged and signed inputs
+//! By default ([`MergeOptions`]) an input whose cross-reference data had
+//! to be repaired is merged as the repair read it, and a page tree with a
+//! wrong count or a loop is walked the way viewers walk it.
+//! [`merge_pdfs_with`] reports each of these as a [`MergeNote`] and can
+//! refuse such inputs instead.
+//!
+//! A signed input is refused by default, like on every other path of this
+//! crate that rewrites a file: no signature of an input can cover the
+//! merged document. With [`SignaturePolicy::Remove`] the signatures are
+//! removed and the input is merged; the signature fields stay, unsigned.
+//!
+//! ## Refused inputs
+//! [`MergeError::Unsupported`]: encrypted inputs, signed inputs unless the
+//! caller lets their signatures go, a tagged input whose page tree lists a
+//! page twice, structure trees beyond the limits of [`crate::structure`],
+//! and structure elements that are not indirect objects.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -41,8 +78,14 @@ use std::fmt;
 use pdfc_core::{Dictionary, Document, Object, ObjectId};
 
 use crate::copy::{OutputBuilder, push_reversed};
+use crate::doc::{SignaturePolicy, catalog_id, is_signed, remove_signatures};
+pub use crate::level::{MERGE_FORM_FIELDS_MAX, MERGE_LAYERS_MAX, MERGE_OUTLINE_ITEMS_MAX};
+use crate::level::{SourceLevel, has_document_level};
 use crate::structure::{Selection, SourceStructure, is_tagged};
-use crate::support::{PageTreeError, StructuralProblem, collect_ordered_pages, resolve};
+use crate::support::{
+    PageTreeError, StructuralProblem, collect_ordered_pages, collect_pages_leniently,
+    object_accounting_is_complete, resolve,
+};
 
 const INHERITABLE_PAGE_KEYS: [&[u8]; 4] = [b"MediaBox", b"CropBox", b"Rotate", b"Resources"];
 
@@ -92,7 +135,70 @@ impl From<PageTreeError> for MergeError {
 /// The merger retains all parsed documents until validation completes.
 pub const MAX_MERGE_INPUTS: usize = 1024;
 
-/// Merges up to [`MAX_MERGE_INPUTS`] files from `inputs` (each a complete PDF file) into one PDF.
+/// What a merge does with inputs that cannot be carried over unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MergeOptions {
+    /// Signed inputs: refuse them (the default), or remove their
+    /// signatures and merge what is left.
+    pub signatures: SignaturePolicy,
+    /// Accept inputs whose cross-reference data had to be rebuilt or
+    /// repaired, or lists objects that cannot be read (default `true`).
+    pub allow_recovered: bool,
+}
+
+impl Default for MergeOptions {
+    fn default() -> Self {
+        Self {
+            signatures: SignaturePolicy::Reject,
+            allow_recovered: true,
+        }
+    }
+}
+
+/// Something a merge changed or repaired in one input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MergeNote {
+    /// Position of the input (0-based).
+    pub input: usize,
+    /// What happened.
+    pub kind: MergeNoteKind,
+}
+
+/// The kinds of [`MergeNote`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MergeNoteKind {
+    /// The cross-reference data was rebuilt or repaired while loading.
+    Recovered,
+    /// The cross-reference data lists objects that could not be read;
+    /// references to them are `null` in the result.
+    MissingObjects,
+    /// The page tree had a wrong count, a loop or untyped nodes, and was
+    /// walked leniently.
+    PageTreeRepaired,
+    /// This many signature values were removed.
+    SignaturesRemoved(usize),
+    /// XFA form data was removed; the fields themselves are kept.
+    XfaRemoved,
+    /// This many top-level form fields were renamed, because an earlier
+    /// input uses their names.
+    FieldsRenamed(usize),
+    /// The input has no tags while another input has: the result keeps
+    /// the tags but is not marked as a Tagged PDF.
+    Untagged,
+}
+
+/// A merged document with what happened on the way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merged {
+    /// The merged PDF.
+    pub bytes: Vec<u8>,
+    /// What was changed or repaired, ordered by input.
+    pub notes: Vec<MergeNote>,
+}
+
+/// Merges up to [`MAX_MERGE_INPUTS`] files from `inputs` (each a complete PDF file) into one PDF,
+/// with the default [`MergeOptions`].
 ///
 /// # Errors
 /// [`MergeError::Invalid`] for an empty or oversized input list or unreadable input;
@@ -104,6 +210,23 @@ pub const MAX_MERGE_INPUTS: usize = 1024;
 /// assert!(matches!(merge_pdfs(&[]), Err(MergeError::Invalid(_))));
 /// ```
 pub fn merge_pdfs(inputs: &[&[u8]]) -> Result<Vec<u8>, MergeError> {
+    merge_pdfs_with(inputs, &MergeOptions::default()).map(|merged| merged.bytes)
+}
+
+/// As [`merge_pdfs`], with a choice of what happens to signed and damaged
+/// inputs, and with notes on what was changed.
+///
+/// # Errors
+/// As [`merge_pdfs`]; [`MergeError::Unsupported`] also for a signed or
+/// damaged input that `options` refuses.
+///
+/// # Examples
+/// ```
+/// use pdfc_ops::merge::{MergeError, MergeOptions, merge_pdfs_with};
+/// let options = MergeOptions { allow_recovered: false, ..MergeOptions::default() };
+/// assert!(matches!(merge_pdfs_with(&[], &options), Err(MergeError::Invalid(_))));
+/// ```
+pub fn merge_pdfs_with(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merged, MergeError> {
     if inputs.is_empty() {
         return Err(MergeError::Invalid(
             "at least one input PDF is required".to_string(),
@@ -112,58 +235,195 @@ pub fn merge_pdfs(inputs: &[&[u8]]) -> Result<Vec<u8>, MergeError> {
     if inputs.len() > MAX_MERGE_INPUTS {
         return Err(MergeError::Invalid("too many merge inputs".to_string()));
     }
+    let mut notes = Vec::new();
     let mut documents = Vec::with_capacity(inputs.len());
     let mut max_version = "1.5".to_string();
-    let mut tagged = 0_usize;
-    for bytes in inputs {
-        let document = load_supported_document(bytes)?;
+    for (input, bytes) in inputs.iter().enumerate() {
+        let document = load_for_merge(bytes, input, *options, &mut notes)?;
         let version = document.effective_version();
         if compare_versions(version, &max_version) == Ordering::Greater {
             max_version = version.to_string();
         }
-        tagged += usize::from(is_tagged(&document));
         documents.push(document);
     }
     debug_assert_eq!(documents.len(), inputs.len());
-    if tagged > 0 {
-        if tagged < documents.len() {
+    if documents.iter().any(has_document_level) {
+        return merge_documents(documents, max_version, notes);
+    }
+
+    // Pages only: nothing in any catalog needs carrying.
+    let mut output = OutputBuilder::new();
+    for (input, mut document) in documents.into_iter().enumerate() {
+        let pages = pages_for_merge(&mut document, input, &mut notes)?;
+        output.append_pages_owned(document, &pages, &pages, NamedDestinations::Ignored)?;
+    }
+    let bytes = output.finish(max_version);
+    Ok(Merged { bytes, notes })
+}
+
+/// Merges documents of which at least one has tags or document-level data.
+fn merge_documents(
+    documents: Vec<Document<'_>>,
+    version: String,
+    mut notes: Vec<MergeNote>,
+) -> Result<Merged, MergeError> {
+    let mut structures = Vec::with_capacity(documents.len());
+    for document in &documents {
+        let tagged = is_tagged(document);
+        let structure = tagged.then(|| SourceStructure::read(document, &Selection::All));
+        structures.push(structure.transpose()?);
+    }
+    let languages: Vec<_> = structures
+        .iter()
+        .flatten()
+        .map(SourceStructure::language)
+        .collect();
+    let untagged = languages.len() < documents.len();
+    if !languages.is_empty() {
+        let untagged = structures
+            .iter()
+            .enumerate()
+            .filter(|(_, tags)| tags.is_none());
+        notes.extend(untagged.map(|(input, _)| MergeNote {
+            input,
+            kind: MergeNoteKind::Untagged,
+        }));
+    }
+    let inputs = documents.len();
+    let levels: Vec<SourceLevel<'_>> = documents.iter().map(SourceLevel::read).collect();
+    // One base address for the result only when all inputs agree on it.
+    let common_base = levels
+        .first()
+        .and_then(SourceLevel::base)
+        .filter(|&base| levels.iter().all(|level| level.base() == Some(base)));
+    let common_base = common_base.map(<[u8]>::to_vec);
+    let mut output = OutputBuilder::documents(&languages, untagged, common_base)?;
+    let sources = documents.into_iter().zip(structures).zip(levels);
+    for (input, ((mut document, structure), level)) in sources.enumerate() {
+        let pages = pages_for_merge(&mut document, input, &mut notes)?;
+        output.append_document(document, &pages, &pages, structure, level)?;
+    }
+    let finished = output.finish_with_notes(version);
+    let found = finished.notes.into_iter();
+    notes.extend(found.map(|(input, kind)| MergeNote { input, kind }));
+    let notes = by_input(&notes, inputs);
+    Ok(Merged {
+        bytes: finished.bytes,
+        notes,
+    })
+}
+
+/// The notes ordered by input, keeping the order they were made in for
+/// each input. There are few notes, so no sort is needed.
+fn by_input(notes: &[MergeNote], inputs: usize) -> Vec<MergeNote> {
+    if notes.is_sorted_by_key(|note| note.input) {
+        return notes.to_vec();
+    }
+    let mut ordered = Vec::with_capacity(notes.len());
+    // At most `MAX_MERGE_INPUTS` passes over the notes.
+    for input in 0..inputs {
+        ordered.extend(notes.iter().filter(|note| note.input == input));
+    }
+    debug_assert_eq!(ordered.len(), notes.len());
+    ordered
+}
+
+/// The pages of a merge input in order, with inherited attributes written
+/// onto each. A page tree that the strict walk refuses is walked leniently.
+fn pages_for_merge(
+    document: &mut Document<'_>,
+    input: usize,
+    notes: &mut Vec<MergeNote>,
+) -> Result<Vec<ObjectId>, MergeError> {
+    let pages = if let Ok(pages) = collect_ordered_pages(document) {
+        pages
+    } else {
+        let pages = collect_pages_leniently(document)?;
+        notes.push(MergeNote {
+            input,
+            kind: MergeNoteKind::PageTreeRepaired,
+        });
+        pages
+    };
+    for &page_id in &pages {
+        materialize_inherited_attributes(document, page_id)?;
+    }
+    Ok(pages)
+}
+
+/// Loads one merge input and applies `options` to damage and signatures.
+fn load_for_merge<'b>(
+    bytes: &'b [u8],
+    input: usize,
+    options: MergeOptions,
+    notes: &mut Vec<MergeNote>,
+) -> Result<Document<'b>, MergeError> {
+    let mut document = Document::load(bytes)?;
+    let mut note = |kind: MergeNoteKind| notes.push(MergeNote { input, kind });
+    if document.is_encrypted() || document.was_encrypted() || document.trailer.has(b"Encrypt") {
+        return Err(MergeError::Unsupported(
+            "encrypted PDFs are not supported by the Rust PDF merger",
+        ));
+    }
+    if document.xref_section_count == 0 || document.xref_recovery.is_some() {
+        if !options.allow_recovered {
             return Err(MergeError::Unsupported(
-                "tagged and untagged PDFs cannot be merged by the Rust PDF merger without losing accessibility tags",
+                "PDFs whose cross-reference data had to be repaired are not supported by the Rust PDF merger",
             ));
         }
-        return merge_tagged(documents, max_version);
+        note(MergeNoteKind::Recovered);
     }
-
-    let mut output = OutputBuilder::new();
-    for mut document in documents {
-        let pages = collect_ordered_pages(&document)?;
-        for &page_id in &pages {
-            materialize_inherited_attributes(&mut document, page_id)?;
+    if !object_accounting_is_complete(&document) {
+        if !options.allow_recovered {
+            return Err(MergeError::Unsupported(
+                "cross-reference entries do not match the loaded objects",
+            ));
         }
-        output.append_pages_owned(document, &pages, &pages)?;
+        note(MergeNoteKind::MissingObjects);
     }
-    Ok(output.finish(max_version))
+    if is_signed(&document) {
+        if options.signatures == SignaturePolicy::Reject {
+            return Err(MergeError::Unsupported(
+                "signed PDFs are merged only when their signatures may be removed",
+            ));
+        }
+        let removed = remove_signatures(&mut document).map_err(|_| {
+            MergeError::Unsupported("the PDF has more signatures than the Rust PDF merger removes")
+        })?;
+        note(MergeNoteKind::SignaturesRemoved(removed));
+    }
+    settle_structure_root(&mut document);
+    Ok(document)
 }
 
-/// Merges documents that are all tagged.
-fn merge_tagged(documents: Vec<Document<'_>>, version: String) -> Result<Vec<u8>, MergeError> {
-    let structures = documents
-        .iter()
-        .map(|document| SourceStructure::read(document, &Selection::All))
-        .collect::<Result<Vec<_>, _>>()?;
-    let languages: Vec<_> = structures.iter().map(SourceStructure::language).collect();
-    let mut output = OutputBuilder::tagged(&languages)?;
-    for (mut document, structure) in documents.into_iter().zip(structures) {
-        let pages = collect_ordered_pages(&document)?;
-        for &page_id in &pages {
-            materialize_inherited_attributes(&mut document, page_id)?;
+/// Makes the structure tree root an indirect object, which the tag merger
+/// needs, and drops a root that is not a dictionary: such a document has
+/// no tags to keep.
+fn settle_structure_root(document: &mut Document<'_>) {
+    let Ok(catalog) = document.catalog() else {
+        return;
+    };
+    let root = match catalog.get_optional(b"StructTreeRoot") {
+        None => return,
+        Some(Object::Reference(id)) if document.get_dictionary(*id).is_ok() => return,
+        Some(Object::Dictionary(root)) => Some(root.clone()),
+        Some(_) => None,
+    };
+    let root = root.map(|root| document.add_object(root));
+    if let Ok(catalog_id) = catalog_id(document)
+        && let Ok(catalog) = document.get_dictionary_mut(catalog_id)
+    {
+        match root {
+            Some(root) => catalog.set("StructTreeRoot", root),
+            None => {
+                catalog.remove(b"StructTreeRoot");
+            }
         }
-        output.append_tagged_owned(document, &pages, structure)?;
     }
-    Ok(output.finish(version))
 }
 
-/// Loads `bytes` and applies every rejection rule of the merger.
+/// Loads `bytes` and applies every rejection rule of the page extractor
+/// ([`crate::split::PageExtractor`]), which copies pages only.
 pub(crate) fn load_supported_document(bytes: &[u8]) -> Result<Document<'_>, MergeError> {
     let document = Document::load(bytes)?;
     match crate::support::structural_rejection(&document) {
@@ -235,6 +495,9 @@ pub(crate) enum NamedDestinations {
     Refused,
     /// The name tree is copied along (tagged documents).
     Carried,
+    /// Nothing is checked: a merge carries the destinations, or no input
+    /// defines any.
+    Ignored,
 }
 
 /// Refuses named destinations (`/Dest` names or strings, and `/GoTo`
@@ -287,7 +550,7 @@ fn validate_destination(
     named: NamedDestinations,
 ) -> Result<(), MergeError> {
     let refused = |dest: &Object<'_>| match resolve(document, dest) {
-        Object::Name(_) => true,
+        Object::Name(_) => named != NamedDestinations::Ignored,
         Object::String(..) => named == NamedDestinations::Refused,
         _ => false,
     };

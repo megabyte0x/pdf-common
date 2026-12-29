@@ -107,6 +107,59 @@ pub(crate) fn collect_ordered_pages(
     Ok(ordered)
 }
 
+/// Walks the page tree the way viewers do when it is not well formed: a
+/// node without a usable `/Type` is a page unless it has `/Kids`, a
+/// `/Pages` node met a second time is skipped (which ends a loop), kids
+/// that are not references are skipped, and `/Count` is ignored. A page
+/// listed twice is returned twice.
+pub(crate) fn collect_pages_leniently(
+    document: &Document<'_>,
+) -> Result<Vec<ObjectId>, PageTreeError> {
+    let root = document
+        .catalog()
+        .map_err(|_| PageTreeError::Invalid("input PDF is missing a valid catalog"))?
+        .get(b"Pages")
+        .and_then(Object::as_reference)
+        .map_err(|_| PageTreeError::Invalid("input PDF catalog is missing /Pages"))?;
+    let mut ordered = Vec::new();
+    let mut expanded = HashSet::new();
+    let mut stack = vec![root];
+    // Each `/Pages` node is expanded once, so the passes are bounded by the
+    // number of `/Kids` entries in the document.
+    while let Some(node_id) = stack.pop() {
+        let Some(dict) = document
+            .objects
+            .get(&node_id)
+            .and_then(|o| o.as_dict().ok())
+        else {
+            continue;
+        };
+        let kids = dict
+            .get(b"Kids")
+            .ok()
+            .and_then(|o| resolve(document, o).as_array().ok());
+        let node_type = dict
+            .get(b"Type")
+            .ok()
+            .and_then(|o| resolve(document, o).as_name().ok());
+        let is_page = match node_type {
+            Some(b"Page") => true,
+            Some(b"Pages") => false,
+            _ => kids.is_none(),
+        };
+        if is_page {
+            ordered.push(node_id);
+        } else if expanded.insert(node_id) {
+            let kids = kids.into_iter().flatten();
+            stack.extend(kids.rev().filter_map(|kid| kid.as_reference().ok()));
+        }
+    }
+    if ordered.is_empty() {
+        return Err(PageTreeError::Invalid("input PDF has no pages"));
+    }
+    Ok(ordered)
+}
+
 /// The root `/Pages` node of the catalog and its positive `/Count`.
 fn root_pages(document: &Document<'_>) -> Result<(ObjectId, usize), PageTreeError> {
     let catalog = document
