@@ -301,7 +301,27 @@ impl<'a> Lexer<'a> {
         Name::new(&out)
     }
 
-    fn literal(&mut self) -> Arc<[u8]> {
+    /// The rest of a string that holds neither escapes nor line ends.
+    pub(crate) fn plain_literal(&mut self) -> Option<&'a [u8]> {
+        let mut depth = 0u32;
+        let mut p = self.pos;
+        loop {
+            match *self.buf.get(p)? {
+                b')' if depth == 0 => {
+                    let s = &self.buf[self.pos..p];
+                    self.pos = p + 1;
+                    return Some(s);
+                }
+                b')' => depth -= 1,
+                b'(' => depth += 1,
+                b'\\' | b'\r' => return None,
+                _ => {}
+            }
+            p += 1;
+        }
+    }
+
+    pub(crate) fn literal(&mut self) -> Arc<[u8]> {
         let start = self.pos;
         let mut depth = 0u32;
         // Most strings have neither escapes nor line ends: copy them whole.
@@ -380,7 +400,7 @@ impl<'a> Lexer<'a> {
         Arc::from(out)
     }
 
-    fn hex_string(&mut self) -> Arc<[u8]> {
+    pub(crate) fn hex_string(&mut self) -> Arc<[u8]> {
         let mut out = Vec::new();
         let mut high = None;
         while let Some(&b) = self.buf.get(self.pos) {

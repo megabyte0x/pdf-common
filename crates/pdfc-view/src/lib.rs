@@ -9,6 +9,7 @@ mod color;
 mod crypt;
 mod doc;
 mod edges;
+mod feed;
 mod filter;
 mod font;
 mod func;
@@ -29,6 +30,7 @@ mod shade;
 mod stamp;
 mod store;
 mod sync;
+mod tape;
 mod tile;
 
 pub use doc::{Document, Error, Page};

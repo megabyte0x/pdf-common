@@ -584,6 +584,43 @@ pub(crate) fn collect(mut pipe: Pipe<'_>, max: usize) -> Vec<u8> {
     out
 }
 
+// The data of a stream with one plain Flate filter and nothing else.
+fn only_flate<'a>(doc: &'a Document, s: &Stream) -> Option<&'a [u8]> {
+    let Data::File(a, b) = s.data else {
+        return None;
+    };
+    let single = match s.dict.raw(b"Filter") {
+        Some(Obj::Name(n)) => n.bytes() == b"FlateDecode",
+        Some(Obj::Arr(v)) => v.len() == 1 && v[0].name() == Some(b"FlateDecode"),
+        _ => false,
+    };
+    let plain = s.dict.raw(b"DecodeParms").is_none_or(Obj::is_null);
+    if doc.crypt.is_none() && single && plain { doc.data.get(a..b) } else { None }
+}
+
+/// Decodes like [`decode_plain`], handing over the bytes as they come.
+pub(crate) fn decode_parts(doc: &Document, s: &Stream, max: usize, out: &mut dyn FnMut(&[u8])) {
+    let mut done = 0;
+    if let Some(data) = only_flate(doc, s) {
+        let options = pdfc_flate::InflateOptions {
+            max_output: max,
+            verify_checksum: false,
+            allow_truncated: true,
+        };
+        let r = pdfc_flate::zlib_decompress_with_progress(data, &options, &mut |settled, _| {
+            out(&settled[done..]);
+            done = settled.len();
+        });
+        if let Ok(v) = r {
+            out(&v[done..]);
+            return;
+        }
+    }
+    // What came before the damage is the same however it is decoded.
+    let all = decode_plain(doc, s, max);
+    out(all.get(done..).unwrap_or(&[]));
+}
+
 /// The whole decoded data of a stream, cut at `max` bytes. What an image
 /// codec would decode comes out still encoded.
 pub(crate) fn decode_plain(doc: &Document, s: &Stream, max: usize) -> Vec<u8> {

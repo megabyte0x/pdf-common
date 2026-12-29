@@ -282,6 +282,14 @@ impl Press<'_, '_> {
     }
 }
 
+fn threads_of(options: &RenderOptions) -> usize {
+    match options.threads {
+        0 => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
+        n => n,
+    }
+    .min(THREADS_MAX)
+}
+
 impl Document {
     /// Draws a page stretched over `width` by `height` pixels.
     ///
@@ -299,11 +307,7 @@ impl Document {
         if width == 0 || height == 0 || width > SIDE_MAX || height > SIDE_MAX {
             return Err(Error::PageSize);
         }
-        let threads = match options.threads {
-            0 => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
-            n => n,
-        }
-        .min(THREADS_MAX);
+        let threads = threads_of(options);
         // White comes later, from the threads that touch the memory first.
         let mut rgb = vec![0; width as usize * height as usize * 3];
         let stage = Stage::new(width, height, &mut rgb);
@@ -347,6 +351,7 @@ impl Document {
         press: Press<'_, '_>,
     ) {
         let mut shared = Shared::default();
+        shared.threads = threads_of(options);
         shared.deadline = options.time_limit.map(|t| Instant::now() + t);
         let b = page.bounds;
         let (w, h) = (b[2] - b[0], b[3] - b[1]);

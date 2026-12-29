@@ -168,6 +168,16 @@ pub enum Data {
     Own(Arc<[u8]>),
 }
 
+impl Data {
+    /// How many bytes it is.
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::File(a, b) => b.saturating_sub(*a),
+            Self::Own(d) => d.len(),
+        }
+    }
+}
+
 /// A stream object.
 #[derive(Debug)]
 pub struct Stream {

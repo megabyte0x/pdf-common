@@ -2,6 +2,7 @@
 use crate::color::{BLACK, COMPONENTS_MAX, Rgb, Space};
 use crate::doc::Document;
 use crate::edges::{Cap, Join, Speck, StrokeStyle};
+use crate::feed::{self, Feed};
 use crate::filter;
 use crate::font::{Char, Font};
 use crate::func::Function;
@@ -18,8 +19,11 @@ use crate::path::{EMPTY, Matrix, Path, Verb, grow, intersect, is_empty};
 use crate::render::Press;
 use crate::shade::Shading;
 use crate::stamp;
+use crate::tape::{End, Op, Part, Tape, Tracer};
 use crate::tile::{self, Tile};
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -32,6 +36,9 @@ const STATES_MAX: usize = 1 << 20;
 const CONTENT_BYTES_MAX: usize = 2 << 30;
 /// Decoded contents of forms kept for reuse.
 const KEPT_BYTES_MAX: usize = 64 << 20;
+/// Contents with at least this many bytes in the file are read by several
+/// threads.
+const FEED_BYTES_MIN: usize = 256 << 10;
 /// Operands of one operator.
 const OPERANDS_MAX: usize = 1 << 16;
 /// A batch is painted when it has this many path points or items.
@@ -101,7 +108,9 @@ pub(crate) struct Shared {
     pub(crate) tiles: tile::Memo,
     stamps: stamp::Book,
     shadings: HashMap<(usize, [u64; 6], Box4), Paint>,
+    tapes: Vec<Tape>,
     pub(crate) deadline: Option<Instant>,
+    pub(crate) threads: usize,
 }
 
 /// Where finished batches go.
@@ -122,10 +131,9 @@ pub(crate) struct Interp<'a, 'b> {
     saved: Vec<State>,
     // The matrix patterns start from.
     base: Matrix,
-    path: Path,
-    path_box: [f64; 4],
-    path_is_rect: bool,
-    start: [f64; 2],
+    trace: Tracer,
+    // Operands whose operator is still to come.
+    rest: (Vec<f64>, Vec<Obj>),
     clip_next: Option<bool>,
     tm: Matrix,
     tlm: Matrix,
@@ -216,10 +224,8 @@ impl<'a, 'b> Interp<'a, 'b> {
             },
             saved: Vec::new(),
             base: ctm,
-            path: Path::default(),
-            path_box: EMPTY,
-            path_is_rect: false,
-            start: [0.0; 2],
+            trace: Tracer::default(),
+            rest: Default::default(),
             clip_next: None,
             tm: Matrix::IDENTITY,
             tlm: Matrix::IDENTITY,
@@ -307,11 +313,20 @@ impl<'a, 'b> Interp<'a, 'b> {
         let doc = self.doc.clone();
         let keep = self.state.clone();
         match doc.resolve(contents) {
+            Obj::Stream(s) if self.large(&[s.clone()]) => self.run_large(vec![s], res),
             Obj::Stream(s) => {
                 let d = filter::decode_plain(&doc, &s, CONTENT_BYTES_MAX);
                 self.run(&d, res);
             }
             Obj::Arr(a) => {
+                let list: Vec<_> = a.iter().filter_map(|o| doc.resolve(o).stream().cloned()).collect();
+                if self.large(&list) {
+                    self.run_large(list, res);
+                    self.state = keep;
+                    self.marks.clear();
+                    self.hidden = 0;
+                    return;
+                }
                 let mut all = Vec::new();
                 for o in a.iter() {
                     if let Obj::Stream(s) = doc.resolve(o) {
@@ -330,65 +345,189 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.hidden = 0;
     }
 
+    // Whether contents are worth several threads.
+    fn large(&self, streams: &[Arc<Stream>]) -> bool {
+        let bytes: usize = streams.iter().map(|s| s.data.len()).sum();
+        self.shared.threads > 1 && bytes >= FEED_BYTES_MIN
+    }
+
+    fn run_large(&mut self, streams: Vec<Arc<Stream>>, res: &Res) {
+        let feed = Feed::new(streams);
+        let doc = self.doc.clone();
+        std::thread::scope(|s| {
+            let _closer = feed::Closer(&feed);
+            let start = |name: &str| std::thread::Builder::new().name(name.into());
+            let mut decoders = 0;
+            for _ in 0..feed.decoders() {
+                let decode = || feed.decode(&doc, CONTENT_BYTES_MAX);
+                decoders += usize::from(start("decode").spawn_scoped(s, decode).is_ok());
+            }
+            for _ in 1..self.shared.threads {
+                let _ = start("lex").spawn_scoped(s, || feed.serve());
+            }
+            if decoders > 0 {
+                self.run_feed(&feed, res);
+            }
+        });
+    }
+
     /// Runs one content stream. States it saved and did not restore go.
     pub(crate) fn run(&mut self, data: &[u8], res: &Res) {
         let floor = self.saved.len();
-        let mut lex = Lexer { buf: data, pos: 0 };
-        let mut nums: Vec<f64> = Vec::new();
-        let mut objs: Vec<Obj> = Vec::new();
-        loop {
-            lex.skip_space();
-            let Some(&b) = data.get(lex.pos) else {
-                break;
-            };
-            match b {
-                b'0'..=b'9' | b'+' | b'-' | b'.' => {
-                    if let Some((v, _, _, n)) = number(&data[lex.pos..]) {
-                        lex.pos += n;
-                        if nums.len() < OPERANDS_MAX {
-                            nums.push(v);
-                        }
-                        continue;
-                    }
-                    lex.pos += 1;
-                    continue;
-                }
-                b'/' | b'(' | b'<' | b'[' => {
-                    let before = lex.pos;
-                    if let Some(o) = lex.object(false)
-                        && objs.len() < OPERANDS_MAX
-                    {
-                        objs.push(o);
-                    }
-                    if lex.pos == before {
-                        lex.pos += 1;
-                    }
-                    continue;
-                }
-                _ if !is_regular(b) => {
-                    lex.pos += 1;
-                    continue;
-                }
-                _ => {}
+        let rest = std::mem::take(&mut self.rest);
+        let mut tape = self.shared.tapes.pop().unwrap_or_default();
+        self.follow(Cow::Borrowed(data), 0, None, &mut tape, res, floor);
+        self.shared.tapes.push(tape);
+        self.rest = rest;
+        while self.saved.len() > floor {
+            self.restore();
+        }
+    }
+
+    // Runs what the feed brings, read ahead by other threads.
+    fn run_feed(&mut self, feed: &Feed, res: &Res) {
+        let floor = self.saved.len();
+        let mut own = Tape::default();
+        while !self.stopped
+            && let Some(mut piece) = feed.next()
+        {
+            self.play(&piece.tape, res, floor);
+            if let End::Open(at) | End::Image(at) = piece.end {
+                let data = std::mem::take(&mut piece.data);
+                let image = matches!(piece.end, End::Image(_));
+                self.go_on(Cow::Owned(data), at, image, Some(feed), &mut own, res, floor);
             }
-            let at = lex.pos;
-            while data.get(lex.pos).is_some_and(|c| is_regular(*c)) {
-                lex.pos += 1;
-            }
-            let word = &data[at..lex.pos];
-            if self.out_of_time() {
-                break;
-            }
-            if word == b"BI" {
-                self.inline_image(&mut lex, res);
-            } else {
-                self.operator(word, &nums, &objs, res, floor);
-            }
-            nums.clear();
-            objs.clear();
+            feed.give_back(piece);
         }
         while self.saved.len() > floor {
             self.restore();
+        }
+    }
+
+    // Reads and runs from `at`; the feed brings what follows.
+    fn follow(
+        &mut self,
+        data: Cow<'_, [u8]>,
+        at: usize,
+        feed: Option<&Feed>,
+        tape: &mut Tape,
+        res: &Res,
+        floor: usize,
+    ) {
+        self.go_on(data, at, false, feed, tape, res, floor);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn go_on(
+        &mut self,
+        mut data: Cow<'_, [u8]>,
+        mut at: usize,
+        mut image: bool,
+        mut feed: Option<&Feed>,
+        tape: &mut Tape,
+        res: &Res,
+        floor: usize,
+    ) {
+        // Pieces added to what does not end: more each time.
+        let mut more = 1;
+        while !self.stopped {
+            if image {
+                let mut lex = Lexer::new(&data, at);
+                let found = self.inline_image(&mut lex, res);
+                let end = lex.pos;
+                // It may go on in the next piece.
+                if end >= data.len()
+                    && let Some(f) = feed
+                {
+                    if !f.join(&mut data, more) {
+                        feed = None;
+                    }
+                    more *= 2;
+                    continue;
+                }
+                if let Some((dict, bytes)) = found {
+                    let stream = Arc::new(Stream {
+                        dict: Arc::new(dict),
+                        data: Data::Own(Arc::from(&data[bytes])),
+                        id: (0, 0),
+                    });
+                    if let Some(i) = Image::load(&self.doc.clone(), &stream, res.as_deref(), true) {
+                        self.image(i);
+                    }
+                }
+                image = false;
+                at = end;
+                continue;
+            }
+            tape.clear();
+            let end = tape.read(&data, at, false, feed.is_none());
+            self.play(tape, res, floor);
+            match end {
+                End::Done => return,
+                End::More(p) => at = p,
+                End::Open(p) => {
+                    at = p;
+                    if !feed.is_some_and(|f| f.join(&mut data, more)) {
+                        feed = None;
+                    }
+                    more *= 2;
+                }
+                End::Image(p) => {
+                    at = p;
+                    image = true;
+                }
+            }
+        }
+    }
+
+    // Runs operators that were read.
+    fn play(&mut self, tape: &Tape, res: &Res, floor: usize) {
+        for (i, op) in tape.ops.iter().enumerate() {
+            if self.out_of_time() {
+                return;
+            }
+            match op {
+                Op::Path(r) => self.trace.append(&tape.runs[*r as usize], &tape.tracer.path),
+                Op::Show(r) => {
+                    self.show(tape.text_of(*r), res);
+                    self.full();
+                }
+                Op::ShowParts(r) => {
+                    for p in &tape.parts[r[0] as usize..r[1] as usize] {
+                        match p {
+                            Part::Shift(v) => self.shift_text(*v),
+                            Part::Text(r) => self.show(tape.text_of(*r), res),
+                        }
+                    }
+                    self.full();
+                }
+                Op::Word {
+                    word,
+                    len,
+                    nums,
+                    objs,
+                } => {
+                    let Some(word) = word.get(..usize::from(*len)) else {
+                        self.rest.0.clear();
+                        self.rest.1.clear();
+                        continue;
+                    };
+                    let nums = &tape.nums[nums[0] as usize..nums[1] as usize];
+                    let objs = &tape.objs[objs[0] as usize..objs[1] as usize];
+                    if i == 0 && !(self.rest.0.is_empty() && self.rest.1.is_empty()) {
+                        let (mut n, mut o) = std::mem::take(&mut self.rest);
+                        n.extend_from_slice(nums);
+                        o.extend_from_slice(objs);
+                        self.operator(word, &n, &o, res, floor);
+                    } else {
+                        self.operator(word, nums, objs, res, floor);
+                    }
+                }
+            }
+        }
+        if self.rest.0.len() + self.rest.1.len() < OPERANDS_MAX {
+            self.rest.0.extend_from_slice(&tape.nums[tape.rest[0]..]);
+            self.rest.1.extend_from_slice(&tape.objs[tape.rest[1]..]);
         }
     }
 
@@ -400,86 +539,28 @@ impl<'a, 'b> Interp<'a, 'b> {
 
     #[allow(clippy::cognitive_complexity)]
     fn operator(&mut self, word: &[u8], n: &[f64], o: &[Obj], res: &Res, floor: usize) {
+        if self.trace.follow(word, n) {
+            return;
+        }
         let k = n.len();
         // The last operands count when there are too many.
         let tail = |want: usize| (k >= want).then(|| &n[k - want..]);
         match word {
-            // Paths.
-            b"m" => {
-                if let Some(&[x, y]) = tail(2) {
-                    self.path_is_rect = false;
-                    // A move after a move replaces it.
-                    if self.path.verbs.last() == Some(&Verb::Move) {
-                        self.path.verbs.pop();
-                        self.path.pts.pop();
-                    }
-                    self.path.move_to(x, y);
-                    self.start = [x, y];
-                    grow(&mut self.path_box, [x, y]);
-                }
-            }
-            b"l" => {
-                if let Some(&[x, y]) = tail(2) {
-                    self.path_is_rect = false;
-                    if self.path.is_empty() {
-                        self.path.move_to(x, y);
-                        self.start = [x, y];
-                    } else {
-                        self.reopen();
-                        self.path.line_to(x, y);
-                    }
-                    grow(&mut self.path_box, [x, y]);
-                }
-            }
-            b"c" => {
-                if let Some(&[a, b, c, d, e, f]) = tail(6) {
-                    self.curve([a, b], [c, d], [e, f]);
-                }
-            }
-            b"v" => {
-                if let Some(&[c, d, e, f]) = tail(4) {
-                    let p = self.path.pts.last().copied().unwrap_or([c, d]);
-                    self.curve(p, [c, d], [e, f]);
-                }
-            }
-            b"y" => {
-                if let Some(&[a, b, e, f]) = tail(4) {
-                    self.curve([a, b], [e, f], [e, f]);
-                }
-            }
-            b"h" => {
-                if !self.path.is_empty() && self.path.verbs.last() != Some(&Verb::Close) {
-                    self.path.close();
-                }
-            }
-            b"re" => {
-                if let Some(&[x, y, w, h]) = tail(4) {
-                    self.path_is_rect = self.path.is_empty();
-                    if self.path.verbs.last() == Some(&Verb::Move) {
-                        self.path.verbs.pop();
-                        self.path.pts.pop();
-                    }
-                    self.path.rect(x, y, w, h);
-                    self.start = [x, y];
-                    grow(&mut self.path_box, [x, y]);
-                    grow(&mut self.path_box, [x + w, y + h]);
-                }
-            }
             b"f" | b"F" => self.paint_path(Some(false), false),
             b"f*" => self.paint_path(Some(true), false),
             b"S" => self.paint_path(None, true),
             b"s" => {
-                self.close();
+                self.trace.close();
                 self.paint_path(None, true);
             }
             b"B" => self.paint_path(Some(false), true),
             b"B*" => self.paint_path(Some(true), true),
             b"b" => {
-                self.close();
+                self.trace.close();
                 self.paint_path(Some(false), true);
             }
             b"b*" => {
-                self.close();
+                self.trace.close();
                 self.paint_path(Some(true), true);
             }
             b"n" => self.paint_path(None, false),
@@ -647,14 +728,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                         if let Obj::Str(s) = v {
                             self.show(s, res);
                         } else if let Some(v) = v.num() {
-                            let d = -v / 1000.0 * self.state.size;
-                            let vertical = self.state.font.as_ref().is_some_and(|f| f.vertical);
-                            let m = if vertical {
-                                Matrix::translate(0.0, d)
-                            } else {
-                                Matrix::translate(d * self.state.stretch, 0.0)
-                            };
-                            self.tm = m.then(&self.tm);
+                            self.shift_text(v);
                         }
                     }
                 }
@@ -687,6 +761,12 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
             _ => {}
         }
+        self.full();
+    }
+
+    // Has a batch painted once it is large enough.
+    #[inline]
+    fn full(&mut self) {
         if self.batch.pts.len() > BATCH_POINTS_MAX
             || self.batch.items.len() > BATCH_ITEMS_MAX
             || self.batch.glyphs.len() > BATCH_POINTS_MAX
@@ -721,33 +801,6 @@ impl<'a, 'b> Interp<'a, 'b> {
             s.dash = if fine { v.to_vec() } else { Vec::new() };
             s.phase = if phase.is_finite() { phase } else { 0.0 };
         });
-    }
-
-    fn curve(&mut self, a: [f64; 2], b: [f64; 2], c: [f64; 2]) {
-        self.path_is_rect = false;
-        if self.path.is_empty() {
-            self.path.move_to(a[0], a[1]);
-            self.start = a;
-        }
-        self.reopen();
-        self.path.curve_to(a, b, c);
-        for p in [a, b, c] {
-            grow(&mut self.path_box, p);
-        }
-    }
-
-    // After a close, drawing goes on from where the subpath began.
-    fn reopen(&mut self) {
-        if self.path.verbs.last() == Some(&Verb::Close) {
-            let [x, y] = self.start;
-            self.path.move_to(x, y);
-        }
-    }
-
-    fn close(&mut self) {
-        if !self.path.is_empty() && self.path.verbs.last() != Some(&Verb::Close) {
-            self.path.close();
-        }
     }
 
     // ---------------------------------------------------------- colors
@@ -1103,8 +1156,8 @@ impl<'a, 'b> Interp<'a, 'b> {
     fn geom(&mut self) -> Geom {
         let b = &mut self.batch;
         let (v0, p0) = (b.verbs.len() as u32, b.pts.len() as u32);
-        b.verbs.extend_from_slice(&self.path.verbs);
-        b.pts.extend_from_slice(&self.path.pts);
+        b.verbs.extend_from_slice(&self.trace.path.verbs);
+        b.pts.extend_from_slice(&self.trace.path.pts);
         let (v1, p1) = (b.verbs.len() as u32, b.pts.len() as u32);
         let matrix = self.matrix(self.state.ctm);
         Geom {
@@ -1119,9 +1172,9 @@ impl<'a, 'b> Interp<'a, 'b> {
         if !self.state.ctm.is_rectilinear() {
             return None;
         }
-        if !self.path_is_rect {
-            let v = &self.path.verbs;
-            let p = &self.path.pts;
+        if !self.trace.rect {
+            let v = &self.trace.path.verbs;
+            let p = &self.trace.path.pts;
             let n = p.len();
             let closed = matches!(v.last(), Some(Verb::Close));
             if !(n == 4 || (n == 5 && p[0] == p[4]))
@@ -1138,11 +1191,11 @@ impl<'a, 'b> Interp<'a, 'b> {
                 return None;
             }
         }
-        Some(self.state.ctm.bounds(self.path_box))
+        Some(self.state.ctm.bounds(self.trace.bounds))
     }
 
     fn paint_path(&mut self, fill: Option<bool>, stroke: bool) {
-        if !self.path.is_empty() {
+        if !self.trace.path.is_empty() {
             let both = fill.is_some()
                 && stroke
                 && self.hidden == 0
@@ -1175,13 +1228,13 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
         }
         self.clip_next = None;
-        self.path.clear();
-        self.path_box = EMPTY;
-        self.path_is_rect = false;
+        self.trace.path.clear();
+        self.trace.bounds = EMPTY;
+        self.trace.rect = false;
     }
 
     fn fill_path(&mut self, even_odd: bool) {
-        let b = self.state.ctm.bounds(self.path_box);
+        let b = self.state.ctm.bounds(self.trace.bounds);
         let Some(bounds) = self.seen(b) else {
             return;
         };
@@ -1208,7 +1261,7 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     fn stroke_path(&mut self) {
-        let b = self.state.ctm.bounds(self.path_box);
+        let b = self.state.ctm.bounds(self.trace.bounds);
         let r = self.reach();
         let Some(bounds) = self.seen([b[0] - r, b[1] - r, b[2] + r, b[3] + r]) else {
             return;
@@ -1261,10 +1314,10 @@ impl<'a, 'b> Interp<'a, 'b> {
             return;
         }
         let m = self.state.ctm;
-        let b = m.bounds(self.path_box);
+        let b = m.bounds(self.trace.bounds);
         self.add_clip(
             ClipShape::Path {
-                path: self.path.clone(),
+                path: self.trace.path.clone(),
                 matrix: m,
                 even_odd,
             },
@@ -1516,8 +1569,8 @@ impl<'a, 'b> Interp<'a, 'b> {
         let d = &s.dict;
         let keep = self.state.clone();
         let base = self.base;
-        let old_path = std::mem::take(&mut self.path);
-        let old_box = std::mem::replace(&mut self.path_box, EMPTY);
+        let old_path = std::mem::take(&mut self.trace.path);
+        let old_box = std::mem::replace(&mut self.trace.bounds, EMPTY);
         let (tm, tlm) = (self.tm, self.tlm);
         let marks = std::mem::take(&mut self.marks);
         let hidden = self.hidden;
@@ -1592,8 +1645,8 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         self.state = keep;
         self.base = base;
-        self.path = old_path;
-        self.path_box = old_box;
+        self.trace.path = old_path;
+        self.trace.bounds = old_box;
         self.tm = tm;
         self.tlm = tlm;
         self.marks = marks;
@@ -1622,9 +1675,9 @@ impl<'a, 'b> Interp<'a, 'b> {
         } else {
             let mut path = Path::default();
             path.rect(0.0, 0.0, 1.0, 1.0);
-            let old = std::mem::replace(&mut self.path, path);
+            let old = std::mem::replace(&mut self.trace.path, path);
             let geom = self.geom();
-            self.path = old;
+            self.trace.path = old;
             Shape::Fill {
                 geom,
                 even_odd: false,
@@ -1634,7 +1687,8 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.item(bounds, look, shape);
     }
 
-    fn inline_image(&mut self, lex: &mut Lexer<'_>, res: &Res) {
+    // Reads an inline image: its dictionary and where its data lies.
+    fn inline_image(&self, lex: &mut Lexer<'_>, res: &Res) -> Option<(Dict, Range<usize>)> {
         let mut entries = Vec::new();
         loop {
             lex.skip_space();
@@ -1643,13 +1697,10 @@ impl<'a, 'b> Interp<'a, 'b> {
                 break;
             }
             let Some(Obj::Name(k)) = lex.object(false) else {
-                return;
+                return None;
             };
-            let Some(v) = lex.object(false) else {
-                // A keyword such as true was read as nothing.
-                return;
-            };
-            entries.push((k, v));
+            // A keyword such as true is read as nothing.
+            entries.push((k, lex.object(false)?));
         }
         // One white space byte ends the keyword.
         if lex.buf.get(lex.pos).is_some_and(|b| crate::lex::is_space(*b)) {
@@ -1659,21 +1710,25 @@ impl<'a, 'b> Interp<'a, 'b> {
             lex.pos += 1;
         }
         let dict = Dict::new(entries);
-        let doc = self.doc.clone();
-        let rest = &lex.buf[lex.pos.min(lex.buf.len())..];
-        let (len, skip) = inline_length(&doc, &dict, rest, res.as_deref());
-        let stream = Arc::new(Stream {
-            dict: Arc::new(dict),
-            data: Data::Own(Arc::from(&rest[..len])),
-            id: (0, 0),
-        });
-        lex.pos += skip;
-        if let Some(i) = Image::load(&doc, &stream, res.as_deref(), true) {
-            self.image(i);
-        }
+        let from = lex.pos.min(lex.buf.len());
+        let (len, skip) = inline_length(&self.doc, &dict, &lex.buf[from..], res.as_deref());
+        lex.pos = from + skip;
+        Some((dict, from..from + len))
     }
 
     // ------------------------------------------------------------- text
+
+    // Moves the next letter by thousandths of an em.
+    fn shift_text(&mut self, v: f64) {
+        let d = -v / 1000.0 * self.state.size;
+        let vertical = self.state.font.as_ref().is_some_and(|f| f.vertical);
+        let m = if vertical {
+            Matrix::translate(0.0, d)
+        } else {
+            Matrix::translate(d * self.state.stretch, 0.0)
+        };
+        self.tm = m.then(&self.tm);
+    }
 
     fn next_line(&mut self, x: f64, y: f64) {
         self.tlm = Matrix::translate(x, y).then(&self.tlm);
@@ -1887,11 +1942,11 @@ impl<'a, 'b> Interp<'a, 'b> {
         let mut p = o.clone();
         p.transform(&m);
         let b = p.bounds();
-        let old = std::mem::replace(&mut self.path, p);
-        let old_box = std::mem::replace(&mut self.path_box, b);
+        let old = std::mem::replace(&mut self.trace.path, p);
+        let old_box = std::mem::replace(&mut self.trace.bounds, b);
         self.stroke_path();
-        self.path = old;
-        self.path_box = old_box;
+        self.trace.path = old;
+        self.trace.bounds = old_box;
     }
 
     fn type3(&mut self, t3: &crate::font::Type3, c: &Char, at: &Matrix, res: &Res) {
@@ -1903,8 +1958,8 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         let keep = self.state.clone();
         let (tm, tlm) = (self.tm, self.tlm);
-        let old_path = std::mem::take(&mut self.path);
-        let old_box = std::mem::replace(&mut self.path_box, EMPTY);
+        let old_path = std::mem::take(&mut self.trace.path);
+        let old_box = std::mem::replace(&mut self.trace.bounds, EMPTY);
         let marks = std::mem::take(&mut self.marks);
         let hidden = self.hidden;
         self.state.ctm = t3.matrix.then(at);
@@ -1921,8 +1976,8 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.state = keep;
         self.tm = tm;
         self.tlm = tlm;
-        self.path = old_path;
-        self.path_box = old_box;
+        self.trace.path = old_path;
+        self.trace.bounds = old_box;
         self.marks = marks;
         self.hidden = hidden;
     }
