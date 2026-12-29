@@ -14,13 +14,13 @@ const _: () = assert!(size_of::<Cell>() == 4);
 // Each neighbor contributes once, when its sign first becomes known.
 // Counts fit without carries: two horizontal, two vertical, four diagonal,
 // two negative horizontal and two negative vertical neighbors at most.
-const H: u16 = 1;
-const V: u16 = 1 << 2;
-const D: u16 = 1 << 4;
-const NEG_H: u16 = 1 << 7;
-const NEG_V: u16 = 1 << 9;
+pub(super) const H: u16 = 1;
+pub(super) const V: u16 = 1 << 2;
+pub(super) const D: u16 = 1 << 4;
+pub(super) const NEG_H: u16 = 1 << 7;
+pub(super) const NEG_V: u16 = 1 << 9;
 const REFINED: u16 = 1 << 11;
-const COUNTS: u16 = NEG_H - 1;
+pub(super) const COUNTS: u16 = NEG_H - 1;
 
 const fn contexts(band: usize) -> [u8; 128] {
     let mut table = [0; 128];
@@ -35,7 +35,7 @@ const fn contexts(band: usize) -> [u8; 128] {
     table
 }
 
-static CONTEXTS: [[u8; 128]; 4] = [contexts(0), contexts(1), contexts(2), contexts(3)];
+pub(super) static CONTEXTS: [[u8; 128]; 4] = [contexts(0), contexts(1), contexts(2), contexts(3)];
 
 const fn context(h: u8, v: u8, d: u8, band: usize) -> u8 {
     if band == 3 {
@@ -87,14 +87,24 @@ static SIGNS: [(u8, bool); 256] = {
     table
 };
 
+/// Context and prediction for the sign of a sample with these neighbors.
+#[expect(
+    clippy::inline_always,
+    reason = "An outlined call would spill the MQ interval on every sign"
+)]
+#[inline(always)]
+pub(super) fn sign_context(flags: u16) -> (u8, bool) {
+    let key = (flags & 15) | ((flags >> 3) & 0xf0);
+    SIGNS[usize::from(key)]
+}
+
 #[expect(
     clippy::inline_always,
     reason = "An outlined call would spill the MQ interval on every sign"
 )]
 #[inline(always)]
 fn signed(flags: u16, mq: &mut Coder<'_, '_>, unit: i16) -> i16 {
-    let key = (flags & 15) | ((flags >> 3) & 0xf0);
-    let (ctx, predict) = SIGNS[usize::from(key)];
+    let (ctx, predict) = sign_context(flags);
     if mq.bit(usize::from(ctx)) ^ predict {
         -unit
     } else {
@@ -249,9 +259,9 @@ impl Block<'_> {
 
 // A group is sixteen columns of a four-row stripe, one bit per sample in scan
 // order: the row is the low two bits of the index, the column the rest.
-const GROUP_COLUMNS: usize = 16;
-const STRIPE_ROWS: usize = 4;
-const TOP_ROW: u64 = 0x1111_1111_1111_1111;
+pub(super) const GROUP_COLUMNS: usize = 16;
+pub(super) const STRIPE_ROWS: usize = 4;
+pub(super) const TOP_ROW: u64 = 0x1111_1111_1111_1111;
 const BOTTOM_ROW: u64 = TOP_ROW << 3;
 
 // The header caps the nominal block at 4096 cells with sides of at least
@@ -328,10 +338,10 @@ impl Iterator for Groups {
     }
 }
 
-const fn widen(left: u64, center: u64, right: u64) -> u64 {
+pub(super) const fn widen(left: u64, center: u64, right: u64) -> u64 {
     center | center << 4 | center >> 4 | left >> 60 | right << 60
 }
-const fn heighten(above: u64, center: u64, below: u64) -> u64 {
+pub(super) const fn heighten(above: u64, center: u64, below: u64) -> u64 {
     center
         | (center << 1 & !TOP_ROW)
         | (center >> 1 & !BOTTOM_ROW)
@@ -340,7 +350,7 @@ const fn heighten(above: u64, center: u64, below: u64) -> u64 {
 }
 
 // Neighbors of each sample within its group that come later in scan order.
-static AHEAD: [u64; 64] = {
+pub(super) static AHEAD: [u64; 64] = {
     let mut table = [0; 64];
     let mut bit = 0;
     while bit < 64 {
