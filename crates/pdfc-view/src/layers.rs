@@ -5,6 +5,9 @@ use std::collections::HashSet;
 
 /// Visibility expressions nested deeper than this count as visible.
 const EXPRESSION_DEPTH_MAX: u32 = 32;
+/// Parts of one visibility expression looked at; an expression can hold
+/// itself many times over.
+const EXPRESSION_PARTS_MAX: u32 = 1 << 16;
 
 /// The layers the default configuration turns off.
 #[derive(Debug, Default)]
@@ -71,7 +74,8 @@ impl Layers {
 
     fn membership(&self, doc: &Document, d: &Dict) -> bool {
         if let Obj::Arr(e) = doc.get(d, b"VE") {
-            return self.expression(doc, &Obj::Arr(e), 0);
+            let mut left = EXPRESSION_PARTS_MAX;
+            return self.expression(doc, &Obj::Arr(e), 0, &mut left);
         }
         let list: Vec<Obj> = match d.raw(b"OCGs") {
             Some(o @ Obj::Ref(_)) => match doc.resolve(o) {
@@ -98,16 +102,17 @@ impl Layers {
         }
     }
 
-    fn expression(&self, doc: &Document, o: &Obj, depth: u32) -> bool {
+    fn expression(&self, doc: &Document, o: &Obj, depth: u32, left: &mut u32) -> bool {
         let r = doc.resolve(o);
         let Obj::Arr(a) = &r else {
             return self.group(o);
         };
-        if depth > EXPRESSION_DEPTH_MAX || a.is_empty() {
+        if depth > EXPRESSION_DEPTH_MAX || a.is_empty() || *left == 0 {
             return true;
         }
+        *left -= 1;
         let op = doc.resolve(&a[0]);
-        let mut rest = a[1..].iter().map(|e| self.expression(doc, e, depth + 1));
+        let mut rest = a[1..].iter().map(|e| self.expression(doc, e, depth + 1, left));
         match op.name() {
             Some(b"And") => rest.all(|v| v),
             Some(b"Or") => rest.any(|v| v),

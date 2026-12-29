@@ -221,9 +221,24 @@ impl Tile {
     /// The cell painted wherever it shows.
     pub(crate) fn copies(&self, list: Arc<List>, view: Box4) -> Copied {
         let n = ((view[3] - view[1]).max(0) + STRIP_ROWS - 1) / STRIP_ROWS;
+        // Look only for the cells whose marks show.
+        let ink = inked(&list, [i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
+        let mut bbox = self.bbox;
+        if let Some(inv) = self.matrix.invert()
+            && !hollow(ink)
+        {
+            let r = inv.bounds(ink.map(f64::from));
+            bbox = [
+                bbox[0].max(r[0]),
+                bbox[1].max(r[1]),
+                bbox[2].min(r[2]),
+                bbox[3].min(r[3]),
+            ];
+        }
         Copied {
             tile: Self {
                 stream: self.stream.clone(),
+                bbox,
                 ..*self
             },
             list,
@@ -233,11 +248,26 @@ impl Tile {
     }
 }
 
+/// The box a list leaves marks in.
+fn inked(list: &List, within: Box4) -> Box4 {
+    let mut b = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+    for i in list.batches.iter().flat_map(|b| &b.items) {
+        let r = i.bounds;
+        if !hollow(r) {
+            b = [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])];
+        }
+    }
+    meet(b, within)
+}
+
 impl Sheet {
     fn paint(&self, list: &List, painter: &mut Painter) -> Vec<Px> {
-        let v = self.view;
+        let v = inked(list, self.view);
         let [w, h] = self.size;
         let mut at = Vec::new();
+        if hollow(v) {
+            return painter.canvas([0, 0, w, h], list, &at);
+        }
         // Neighbours that reach into this cell.
         for j in (0 - v[3]).div_euclid(h)..=(h - v[1]).div_euclid(h) {
             for i in (0 - v[2]).div_euclid(w)..=(w - v[0]).div_euclid(w) {

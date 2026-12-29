@@ -532,8 +532,17 @@ impl<'a> Lexer<'a> {
         let mut p = self.pos;
         let spaces = |p: &mut usize| {
             let s = *p;
-            while b.get(*p).is_some_and(|&c| is_space(c)) {
-                *p += 1;
+            while let Some(&c) = b.get(*p) {
+                if c == b'%' {
+                    // Even here a comment counts as white space.
+                    while b.get(*p).is_some_and(|c| !matches!(c, b'\n' | b'\r')) {
+                        *p += 1;
+                    }
+                } else if is_space(c) {
+                    *p += 1;
+                } else {
+                    break;
+                }
             }
             *p > s
         };

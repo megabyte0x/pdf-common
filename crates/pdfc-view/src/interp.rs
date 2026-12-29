@@ -1588,7 +1588,6 @@ impl<'a, 'b> Interp<'a, 'b> {
         let Some(font) = self.state.font.clone() else {
             return;
         };
-
         let mut chars = std::mem::take(&mut self.chars);
         font.decode(text, &mut chars);
         let s = &self.state;
@@ -1646,7 +1645,8 @@ impl<'a, 'b> Interp<'a, 'b> {
             };
             self.tm = step.then(&self.tm);
         }
-        if fills && !strokes {
+        // The glyphs of a Type 3 font may show text themselves.
+        if fills && !strokes && font.type3.is_none() {
             let m = glyph_matrix.then(&self.tm).then(&self.state.ctm);
             self.glyph_run(first, bounds, &m);
         }

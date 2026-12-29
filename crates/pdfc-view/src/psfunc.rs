@@ -310,6 +310,10 @@ enum M {
     // Jump over the next `k` operations when no lane, or every lane, is set.
     SkipNone,
     SkipAll,
+    // d = (a * k1 + k2 + b) mod m and d = (a * a + k2 + b) mod m, with the
+    // constants in `rounds[k]`; `fuse` makes them out of four operations.
+    RoundK,
+    RoundSq,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1171,6 +1175,7 @@ struct Ins {
 
 struct Compiled {
     ins: Vec<Ins>,
+    rounds: Vec<[i32; 3]>,
     regs: usize,
     ins_n: usize,
     // Register of each output, and whether it is an integer one.
@@ -1369,9 +1374,12 @@ fn compile(code: &[Code], domain: &[[f64; 2]], outs: usize) -> Option<Compiled> 
     if regs > 4096 {
         return None;
     }
+    let ops_per_point = ins.len();
+    let (ins, rounds) = fuse(ins);
     Some(Compiled {
-        ops_per_point: ins.len(),
+        ops_per_point,
         ins,
+        rounds,
         regs,
         ins_n: domain.len(),
         outs: results
@@ -1379,6 +1387,81 @@ fn compile(code: &[Code], domain: &[[f64; 2]], outs: usize) -> Option<Compiled> 
             .map(|&r| (reg[r as usize], nodes[r as usize].int))
             .collect(),
     })
+}
+
+// The smallest modulus whose quotients single precision finds to within one.
+const FAST_MODULUS_MIN: i32 = 1024;
+
+/// Joins multiply, add, add and modulo in a row into one operation: hash-like
+/// functions are made of thousands of them.
+fn fuse(ins: Vec<Ins>) -> (Vec<Ins>, Vec<[i32; 3]>) {
+    let skip = |i: &Ins| matches!(i.m, M::SkipNone | M::SkipAll);
+    let mut target = vec![false; ins.len() + 1];
+    for (at, i) in ins.iter().enumerate().filter(|(_, i)| skip(i)) {
+        target[(at + 1 + i.k as usize).min(ins.len())] = true;
+    }
+    let mut out: Vec<Ins> = Vec::with_capacity(ins.len());
+    let mut rounds = Vec::new();
+    let mut moved = vec![0usize; ins.len() + 1];
+    let mut at = 0;
+    while at < ins.len() {
+        moved[at] = out.len();
+        if let [p, q, r, t, ..] = &ins[at..]
+            && (p.m == M::MulIK || (p.m == M::MulI && p.a == p.b))
+            && (q.m, r.m, t.m) == (M::AddIK, M::AddI, M::ModIK)
+            && q.a == p.d
+            && q.d == p.d
+            && r.d == p.d
+            && (r.a == p.d) != (r.b == p.d)
+            && t.a == p.d
+            && t.d == p.d
+            && t.b == 1
+            && t.k as i32 >= FAST_MODULUS_MIN
+            && !target[at + 1]
+            && !target[at + 2]
+            && !target[at + 3]
+        {
+            let k1 = if p.m == M::MulIK { p.k as i32 } else { 0 };
+            moved[at + 1..at + 4].fill(out.len());
+            out.push(Ins {
+                m: if p.m == M::MulIK { M::RoundK } else { M::RoundSq },
+                d: p.d,
+                a: p.a,
+                b: if r.a == p.d { r.b } else { r.a },
+                c: 0,
+                k: rounds.len() as f64,
+            });
+            rounds.push([k1, q.k as i32, t.k as i32]);
+            at += 4;
+        } else {
+            out.push(ins[at]);
+            at += 1;
+        }
+    }
+    moved[ins.len()] = out.len();
+    for (at, i) in ins.iter().enumerate().filter(|(_, i)| skip(i)) {
+        let end = moved[(at + 1 + i.k as usize).min(ins.len())];
+        out[moved[at]].k = (end - moved[at] - 1) as f64;
+    }
+    (out, rounds)
+}
+
+/// `a mod m` for `a >= 0`, in a form compilers vectorize; `inv` is `1 / m`.
+#[inline(always)]
+fn fast_mod(a: i32, m: i32, inv: f32) -> i32 {
+    // Adding 1.5 * 2^23 leaves the nearest whole number in the low bits.
+    let t = (a as f32) * inv + 12_582_912.0;
+    let q = (t.to_bits() as i32).wrapping_sub(0x4B40_0000);
+    let r = a.wrapping_sub(q.wrapping_mul(m));
+    let r = r + (m & (r >> 31));
+    r - (m & !((r - m) >> 31))
+}
+
+/// Whole part of `a` for values an integer can hold, others clamped.
+#[inline(always)]
+fn whole(a: f64) -> i32 {
+    let a = a.trunc().clamp(-2_147_483_648.0, 2_147_483_647.0);
+    (a + 6_755_399_441_055_744.0).to_bits() as i32
 }
 
 // The operands of a node that are other nodes.
@@ -1447,45 +1530,41 @@ impl Compiled {
         // The result goes to a spare register that then trades places, so
         // operands and result never overlap.
         macro_rules! ff {
-            ($i:expr, |$a:ident $(, $b:ident)?| $e:expr) => {{
-                let i = $i;
+            ($i:expr, |$a:ident| $e:expr) => {{
                 let (d, s) = split(f, spare);
-                let a = &s[i.a as usize];
-                $(let $b = &s[i.b as usize];)?
-                for l in 0..LANES {
-                    let $a = a[l];
-                    $(let $b = $b[l];)?
-                    d[l] = $e;
-                }
-                f.swap(i.d as usize, spare);
+                each1(d, &s[$i.a as usize], |$a| $e);
+                f.swap($i.d as usize, spare);
+            }};
+            ($i:expr, |$a:ident, $b:ident| $e:expr) => {{
+                let (d, s) = split(f, spare);
+                each2(d, &s[$i.a as usize], &s[$i.b as usize], |$a, $b| $e);
+                f.swap($i.d as usize, spare);
             }};
         }
         macro_rules! ii {
-            ($i:expr, |$a:ident $(, $b:ident)?| $e:expr) => {{
-                let i = $i;
+            ($i:expr, |$a:ident| $e:expr) => {{
                 let (d, s) = split(r, spare);
-                let a = &s[i.a as usize];
-                $(let $b = &s[i.b as usize];)?
-                for l in 0..LANES {
-                    let $a = a[l];
-                    $(let $b = $b[l];)?
-                    d[l] = $e;
-                }
-                r.swap(i.d as usize, spare);
+                each1(d, &s[$i.a as usize], |$a| $e);
+                r.swap($i.d as usize, spare);
+            }};
+            ($i:expr, |$a:ident, $b:ident| $e:expr) => {{
+                let (d, s) = split(r, spare);
+                each2(d, &s[$i.a as usize], &s[$i.b as usize], |$a, $b| $e);
+                r.swap($i.d as usize, spare);
             }};
         }
         macro_rules! fi {
-            ($i:expr, |$a:ident $(, $b:ident)?| $e:expr) => {{
-                let i = $i;
-                let a = &f[i.a as usize];
-                $(let $b = &f[i.b as usize];)?
-                let d = &mut r[i.d as usize];
-                for l in 0..LANES {
-                    let $a = a[l];
-                    $(let $b = $b[l];)?
-                    d[l] = $e;
-                }
-            }};
+            ($i:expr, |$a:ident| $e:expr) => {
+                each1(&mut r[$i.d as usize], &f[$i.a as usize], |$a| $e)
+            };
+            ($i:expr, |$a:ident, $b:ident| $e:expr) => {
+                each2(
+                    &mut r[$i.d as usize],
+                    &f[$i.a as usize],
+                    &f[$i.b as usize],
+                    |$a, $b| $e,
+                )
+            };
         }
         let mut pc = 0;
         while let Some(i) = self.ins.get(pc) {
@@ -1565,16 +1644,9 @@ impl Compiled {
                 M::NotI => ii!(i, |a| !a),
                 M::ModIK => {
                     let m = k as i32;
-                    if i.b == 1 && m >= 256 {
-                        // The quotient by single precision is off by one at
-                        // most: its error is below 2^31 / 2^8 / 2^24.
+                    if i.b == 1 && m >= FAST_MODULUS_MIN {
                         let inv = 1.0 / m as f32;
-                        ii!(i, |a| {
-                            let q = (a as f32 * inv) as i32;
-                            let t = a.wrapping_sub(q.wrapping_mul(m));
-                            let t = if t < 0 { t + m } else { t };
-                            if t >= m { t - m } else { t }
-                        });
+                        ii!(i, |a| fast_mod(a, m, inv));
                     } else {
                         ii!(i, |a| a.wrapping_rem(m));
                     }
@@ -1598,29 +1670,35 @@ impl Compiled {
                     ii!(i, |a| i32::from(a == k));
                 }
                 M::IToF => {
-                    let d = &mut f[i.d as usize];
-                    for (d, a) in d.iter_mut().zip(r[i.a as usize].iter()) {
-                        *d = f64::from(*a);
-                    }
+                    each1(&mut f[i.d as usize], &r[i.a as usize], f64::from);
                 }
-                M::FToI => fi!(i, |a| a as i32),
+                M::FToI => fi!(i, |a| whole(a)),
                 M::SelF => {
                     let c = &r[i.c as usize];
                     let (d, s) = split(f, spare);
-                    let (a, b) = (&s[i.a as usize], &s[i.b as usize]);
-                    for l in 0..LANES {
-                        d[l] = if c[l] != 0 { a[l] } else { b[l] };
-                    }
+                    choose(d, c, &s[i.a as usize], &s[i.b as usize]);
                     f.swap(i.d as usize, spare);
                 }
                 M::SelI => {
                     let (d, s) = split(r, spare);
-                    let c = &s[i.c as usize];
-                    let (a, b) = (&s[i.a as usize], &s[i.b as usize]);
-                    for l in 0..LANES {
-                        d[l] = if c[l] != 0 { a[l] } else { b[l] };
-                    }
+                    choose(d, &s[i.c as usize], &s[i.a as usize], &s[i.b as usize]);
                     r.swap(i.d as usize, spare);
+                }
+                M::RoundK => {
+                    let [k1, k2, m] = self.rounds[k as usize];
+                    let inv = 1.0 / m as f32;
+                    ii!(i, |a, b| {
+                        let t = a.wrapping_mul(k1).wrapping_add(k2).wrapping_add(b);
+                        fast_mod(t, m, inv)
+                    });
+                }
+                M::RoundSq => {
+                    let [_, k2, m] = self.rounds[k as usize];
+                    let inv = 1.0 / m as f32;
+                    ii!(i, |a, b| {
+                        let t = a.wrapping_mul(a).wrapping_add(k2).wrapping_add(b);
+                        fast_mod(t, m, inv)
+                    });
                 }
                 M::SkipNone => {
                     if r[i.a as usize][..n].iter().fold(0, |x, y| x | y) == 0 {
@@ -1634,6 +1712,32 @@ impl Compiled {
                 }
             }
         }
+    }
+}
+
+// The loops over the lanes. They take plain arrays, so that the compiler
+// knows the operands and the result apart and works on many lanes at once.
+#[inline(always)]
+fn each1<A: Copy, D>(d: &mut [D; LANES], a: &[A; LANES], f: impl Fn(A) -> D) {
+    for l in 0..LANES {
+        d[l] = f(a[l]);
+    }
+}
+#[inline(always)]
+fn each2<A: Copy, D>(
+    d: &mut [D; LANES],
+    a: &[A; LANES],
+    b: &[A; LANES],
+    f: impl Fn(A, A) -> D,
+) {
+    for l in 0..LANES {
+        d[l] = f(a[l], b[l]);
+    }
+}
+#[inline(always)]
+fn choose<T: Copy>(d: &mut [T; LANES], c: &[i32; LANES], a: &[T; LANES], b: &[T; LANES]) {
+    for l in 0..LANES {
+        d[l] = if c[l] != 0 { a[l] } else { b[l] };
     }
 }
 
@@ -1980,6 +2084,41 @@ mod tests {
         assert!(Program::compile(&src, &[[0.0, 1.0]], 1).is_some());
         for bad in [&b"{ { 1 } }"[..], b"{ 1 { 2 } ifelse }", b"{ foo }", b"", b"{ 1 2 { if }"] {
             assert!(Program::compile(bad, &[[0.0, 1.0]], 1).is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod probe {
+    use super::*;
+    #[test]
+    #[ignore = "looks at local files"]
+    fn probe() {
+        let Ok(path) = std::env::var("PROBE") else { return };
+        let doc = crate::Document::open(std::fs::read(path).unwrap()).unwrap();
+        for n in 1..60 {
+            let o = doc.load(n);
+            let Some(s) = o.stream() else { continue };
+            if doc.int(&s.dict, b"FunctionType") != Some(4) { continue }
+            let src = crate::filter::decode_plain(&doc, s, 1 << 30);
+            let d = doc.nums(&doc.get(&s.dict, b"Domain"), 64).unwrap();
+            let r = doc.nums(&doc.get(&s.dict, b"Range"), 64).unwrap();
+            let d: Vec<[f64; 2]> = d.chunks(2).map(|p| [p[0], p[1]]).collect();
+            let t = std::time::Instant::now();
+            let p = Program::compile(&src, &d, r.len() / 2);
+            eprintln!("{n} {d:?} bytes {} {p:?} {:?}", src.len(), t.elapsed());
+            let Some(p) = p else { continue };
+            if let Some(f) = &p.fast {
+                eprintln!("ins {} regs {}", f.ins.len(), f.regs);
+                for i in f.ins.iter().skip(40).take(60) { eprintln!("{i:?}"); }
+                let x: Vec<[f64; LANES]> = d.iter().map(|d| [f64::midpoint(d[0], d[1]); LANES]).collect();
+                let xs: Vec<&[f64; LANES]> = x.iter().collect();
+                let mut o = vec![[0.0; LANES]; r.len() / 2];
+                let mut m = Machine::default();
+                let t = std::time::Instant::now();
+                for _ in 0..100 { p.eval_many(&mut m, &xs, LANES, &mut o); }
+                eprintln!("100 batches {:?}", t.elapsed());
+            }
         }
     }
 }

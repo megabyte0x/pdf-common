@@ -525,9 +525,10 @@ fn jpeg(
         ..Limits::default()
     };
     let mut meta = pdfc_jpeg::read_metadata(&data, &limits).ok()?;
-    if let Some(t) = transform
-        && pdfc_jpeg::read_info(&data).is_ok_and(|i| i.adobe_transform.is_none())
-    {
+    // A JFIF header settles the colors: its images are YCC.
+    let jfif = data[..data.len().min(32)].windows(5).any(|w| w == b"JFIF\0");
+    let mut adobe = pdfc_jpeg::read_info(&data).ok()?.adobe_transform;
+    if let (Some(t), None, false) = (transform, adobe, jfif) {
         // Say it the way the file itself could have.
         let t = match (t, meta.components) {
             (0, _) => 0,
@@ -538,9 +539,12 @@ fn jpeg(
             0xff, 0xee, 0, 14, b'A', b'd', b'o', b'b', b'e', 0, 100, 0, 0, 0, 0, t,
         ];
         data.splice(2..2, mark);
-        if t == 0 && meta.components == 3 {
-            name_rgb(&mut data);
-        }
+        adobe = Some(t);
+    }
+    if adobe == Some(0) && !jfif && meta.components == 3 {
+        name_rgb(&mut data);
+    }
+    if adobe.is_some() {
         meta = pdfc_jpeg::read_metadata(&data, &limits).ok()?;
     }
     let format = match meta.color_space {

@@ -7,6 +7,8 @@ const FLATNESS: f64 = 0.04;
 const CURVE_SEGMENTS_MAX: f64 = 1024.0;
 /// Dashes drawn one by one along one path; more are drawn by their mean ink.
 const DASHES_MAX: f64 = 2_000_000.0;
+/// Dash patterns shorter than this, in pixels, are drawn by their mean ink.
+const FINE_DASH_MAX: f64 = 0.25;
 /// Segments made from one path.
 const SEGMENTS_MAX: usize = 40_000_000;
 
@@ -287,7 +289,7 @@ impl StrokeStyle {
         // A pattern of odd length swaps ink and gap each time: half and half.
         let odd = !self.dash.len().is_multiple_of(2);
         let period = if odd { sum * 2.0 } else { sum };
-        if period * big > 0.02 && period * small > 0.0 {
+        if period * big > FINE_DASH_MAX && period * small > 0.0 {
             return None;
         }
         let mut on: f64 = self.dash.iter().step_by(2).sum();
