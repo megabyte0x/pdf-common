@@ -398,10 +398,13 @@ impl<'a> Page<'a> {
         for o in streams {
             let stream = self.doc.dereference(o).as_stream()?;
             budget.consume(stream)?;
-            let decoded = budget.decode(stream, (8 << 20) - bytes.len())?;
+            let decoded = budget.decode(stream, (8_usize << 20).saturating_sub(bytes.len()))?;
             if bytes.is_empty() {
                 bytes = decoded;
             } else {
+                if pdfc_core::content::needs_space(&bytes, &decoded) {
+                    bytes.push(b'\n');
+                }
                 bytes.extend(decoded);
             }
         }

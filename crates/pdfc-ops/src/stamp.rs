@@ -18,8 +18,9 @@ use crate::doc::{add_content_stream, add_resource, crop_box, rotation, wrap_cont
 use crate::error::{OpsResult, invalid};
 use crate::geom::{Matrix, push_number};
 use crate::labels::page_labels;
+use crate::layers::carry_layers;
 use crate::std14::StandardFont;
-use crate::xobject::{display_matrix, import_page, page_to_form};
+use crate::xobject::{display_matrix, draw_as_one, import_page_mapped, page_to_form};
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
@@ -417,7 +418,8 @@ fn text_content(
     if stamp.placement.underneath {
         out
     } else {
-        let mut closed = b"Q\n".to_vec();
+        // The page content may end without white space.
+        let mut closed = b"\nQ\n".to_vec();
         closed.extend_from_slice(&out);
         closed
     }
@@ -505,8 +507,12 @@ pub fn stamp_page(
         return Err(invalid("stamp scale must be positive and finite"));
     }
     let pages = target_pages(document, indices)?;
-    let imported = import_page(document, source, stamp_page)?;
+    let (imported, copies) = import_page_mapped(document, source, stamp_page)?;
+    carry_layers(document, source, &copies)?;
     let form = page_to_form(document, imported)?;
+    if options.placement.opacity < 1.0 {
+        draw_as_one(document, form.id);
+    }
     document.objects.remove(&imported);
     let mut shared = Shared::new(
         document,
@@ -540,7 +546,7 @@ pub fn stamp_page(
         let mut content = if options.placement.underneath {
             b"q ".to_vec()
         } else {
-            b"Q\nq ".to_vec()
+            b"\nQ\nq ".to_vec()
         };
         matrix.push_cm(&mut content);
         if let Some(state) = state {

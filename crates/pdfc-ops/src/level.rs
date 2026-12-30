@@ -123,13 +123,13 @@ struct SourceForm<'a> {
 
 /// The layers of one input.
 #[derive(Debug, Default)]
-struct SourceLayers<'a> {
-    groups: Vec<Object<'a>>,
-    order: Vec<Object<'a>>,
-    off: Vec<Object<'a>>,
-    usage: Vec<Object<'a>>,
-    locked: Vec<Object<'a>>,
-    radio: Vec<Object<'a>>,
+pub(crate) struct SourceLayers<'a> {
+    pub(crate) groups: Vec<Object<'a>>,
+    pub(crate) order: Vec<Object<'a>>,
+    pub(crate) off: Vec<Object<'a>>,
+    pub(crate) usage: Vec<Object<'a>>,
+    pub(crate) locked: Vec<Object<'a>>,
+    pub(crate) radio: Vec<Object<'a>>,
     intents: Vec<Vec<u8>>,
     list_mode: Option<Object<'a>>,
     /// Alternate configurations, as dictionaries.
@@ -481,7 +481,10 @@ fn read_form<'a>(document: &Document<'a>, catalog: &Dictionary<'a>) -> Option<So
     Some(form)
 }
 
-fn read_layers<'a>(document: &Document<'a>, catalog: &Dictionary<'a>) -> Option<SourceLayers<'a>> {
+pub(crate) fn read_layers<'a>(
+    document: &Document<'a>,
+    catalog: &Dictionary<'a>,
+) -> Option<SourceLayers<'a>> {
     let properties = catalog
         .get_deref(b"OCProperties", document)
         .and_then(Object::as_dict)
