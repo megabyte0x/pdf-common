@@ -21,6 +21,7 @@
 //! | Info dictionary, XMP | [`metadata`], [`xmp`] |
 //! | PDF 2.0: upgrading a document, developer extensions | [`pdf20`] |
 //! | PDF 2.0 document-level objects: associated files, document parts, collections, requirements, viewer preferences | [`associated`], [`parts`], [`collection`], [`requirements`], [`viewer`] |
+//! | forms: listing fields, filling them in, drawing them | [`forms`] |
 //! | tags kept by merge and extraction | [`structure`] |
 //! | fonts, images, removing annotations | [`inventory`] |
 //!
@@ -62,6 +63,7 @@ pub mod collection;
 mod copy;
 pub mod doc;
 mod error;
+pub mod forms;
 pub mod geom;
 mod glyphs;
 pub mod impose;
