@@ -7,6 +7,8 @@ Usage:
   scripts/try-pdf-arena.py --all      all 16 heavy pages, and how close each
                                       drawing is to its computed answer (needs
                                       about 6 GB, and far longer)
+  scripts/try-pdf-arena.py --score    all of that, the times on 140 real PDFs
+                                      too, and what the score comes to
   scripts/try-pdf-arena.py --new-seed draws a new set of test files
 
 Needs Git, Cargo and Python 3.9 or later. Everything it downloads or writes
@@ -15,12 +17,13 @@ stays in target/pdf-arena, so deleting that folder undoes it:
   1. the arena's repository, at the commit named below, from GitHub;
   2. a private Python environment with numpy, from PyPI;
   3. crates/pdfc-arena, built from this checkout for this processor;
-  4. the arena's test files, which its generators write from a seed.
+  4. the arena's test files, which its generators write from a seed;
+  5. with --score, the 140 real PDFs that the arena takes its times on: 200 MB
+     from a public collection of PDFs off the web, at digitalcorpora.org.
 
-No other reader is downloaded or built, and nothing is sent anywhere. The
-arena's score has two more parts that need three other readers as judges, and
-are not measured here: real PDFs, and most of interactivity. So this prints
-the parts, not a final score.
+No other reader is downloaded or built, and nothing is sent anywhere. Whether
+real PDFs are drawn right is not measured here, as it takes four other readers
+as judges. The score that --score prints counts them all as right.
 """
 
 import argparse
@@ -53,6 +56,7 @@ ENGLISH = {
     "portada": "first page", "aleatoria": "random page", "honda": "deep page", "zoom": "zoomed in",
     "scroll": "next page", "salto": "first page", "gigante": "giant plan",
 }  # fmt: skip
+REAL = {"pasar": "page after page", "abrir": "opening", "ampliar": "zoomed in"}
 
 
 def say(text):
@@ -182,7 +186,7 @@ def older_python():
     tempfile.TemporaryDirectory, hashlib.file_digest = Folder, file_digest
 
 
-def measure(seed, monsters):
+def measure(seed, monsters, score):
     if sys.version_info < (3, 11):
         older_python()
     sys.path[:0] = [os.path.join(ARENA, "medir"), ARENA]
@@ -210,6 +214,9 @@ def measure(seed, monsters):
     result["pages"] = heavy_pages(arena, side, monsters)
     if set(HEAVY) <= set(monsters):
         result["interactivity"] = big_documents(arena)
+    if score:
+        result["real_pdfs"] = real_pdfs(arena)
+        result["score"] = whole_score(arena, result)
     path = os.path.join(WORK, "result.json")
     with open(path, "w") as f:
         json.dump(result, f, ensure_ascii=False, indent=1)
@@ -331,20 +338,95 @@ def big_documents(arena):
     return {"milliseconds": took, "marks": marks, "wrong": sorted(wrong)}
 
 
+def fetch(url, start=None, end=None, metodo="GET"):
+    """The arena's own download, by curl: Python on macOS may know no certificates."""
+    assert metodo == "GET" and start is not None
+    done = subprocess.run(["curl", "-fsS", "--retry", "3", "--max-time", "300", "-r", "%d-%d" % (start, end), url], capture_output=True)
+    if done.returncode:
+        raise SystemExit("could not download a test PDF: " + done.stderr.decode(errors="replace").strip())
+    return done.stdout
+
+
+def real_pdfs(arena):
+    """The other three quarters of interactivity: the times on real PDFs, against those of the fastest judge."""
+    import internet
+
+    corpus, listed = internet.corpus(), {d["id"]: d for d in internet.lista()}
+    names = sorted({name for test in corpus["sesiones"].values() for name, _ in test})
+    os.makedirs(internet.DIR, exist_ok=True)
+    internet._pedir = fetch
+
+    def one(name):
+        path = internet.ruta(name)
+        if os.path.exists(path):
+            return
+        data = internet._sacar(listed[name])
+        if hashlib.sha256(data).hexdigest() != listed[name]["sha256"]:
+            raise SystemExit("%s is not the PDF that the arena lists" % name)
+        with open(path + ".new", "wb") as f:
+            f.write(data)
+        os.replace(path + ".new", path)
+
+    if not all(os.path.exists(internet.ruta(n)) for n in names):
+        say("\nFetching %d real PDFs ..." % len(names))
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(one, names))
+    took, _, _ = internet.reloj(READER, corpus["sesiones"])
+    marks = {}
+    for test, reference in corpus["velocidad"].items():
+        pages = [internet.nota_pagina(took[test][q], v) if q in took[test] else 0.0 for q, v in reference.items()]
+        marks[test] = internet.nota_prueba(pages)
+    theirs = published_interactivity(arena)["notas"]
+    say("%-28s %.2f%%  (%s)" % ("Interactivity, real PDFs", 100 * sum(marks.values()) / len(marks),
+        ", ".join("%s %.1f, emiPDF %.1f" % (REAL[k], 100 * v, 100 * theirs[k]) for k, v in marks.items())))
+    return {"milliseconds": took, "marks": marks}
+
+
+def published_interactivity(arena):
+    with open(os.path.join(arena.DOCS, "interactividad.js")) as f:
+        text = f.read()
+    return json.loads(text[text.index("{") : text.rindex("}") + 1])["resultados"]["emipdf"]
+
+
+def whole_score(arena, result):
+    """The mean of five parts, times the mean of everyday pages and real PDFs, as the arena's site adds them up."""
+    import interactividad as it
+
+    mean = lambda values: sum(values) / len(values)
+    share = lambda part: result[part][0] / result[part][1]
+    mark = lambda rows: mean([max(0, 1 - d / 16) for d in rows])
+    scored = [r for r in result["pages"] if r["distance"] is not None]
+    leader, inter = published(arena), published_interactivity(arena)["inter"]
+    ours = [
+        mean([r["right"] for r in result["pages"]]),
+        it.PESO_INTERNET * mean(result["real_pdfs"]["marks"].values()) + (1 - it.PESO_INTERNET) * mean(result["interactivity"]["marks"].values()),
+        mark([r["distance"] if r["right"] else 16 for r in scored]),
+        share("damaged"),
+        share("features"),
+    ]
+    # Every other part of emiPDF's was whole.
+    theirs = [1, inter, mark([leader[r["page"]]["dif"] for r in scored]), 1, 1]
+    ours, theirs = 100 * mean(ours) * mean([share("everyday"), 1]), 100 * mean(theirs)
+    say("%-28s %.2f%% on this machine, if real PDFs are all drawn right; emiPDF, as published: %.2f%%" % ("Score", ours, theirs))
+    return {"ours": ours, "emipdf": theirs}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--all", action="store_true", help="every heavy page, and the computed answers")
+    ap.add_argument("--score", action="store_true", help="--all, the times on real PDFs, and the score")
     ap.add_argument("--new-seed", action="store_true", help="a new set of test files")
     ap.add_argument("--seed", type=int, help="this set of test files")
     ap.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    args.all = args.all or args.score
     monsters = QUICK + (HEAVY if args.all else [])
     python = os.path.join(WORK, "venv", "bin", "python")
     if args.inside:
-        return measure(args.seed, monsters)
+        return measure(args.seed, monsters, args.score)
     if sys.version_info < (3, 9):
         raise SystemExit("needs Python 3.9 or later; this is %s" % platform.python_version())
-    for tool, hint in (("git", "xcode-select --install"), ("cargo", "https://rustup.rs")):
+    for tool, hint in (("git", "xcode-select --install"), ("cargo", "https://rustup.rs"), ("curl", "https://curl.se")):
         if not shutil.which(tool):
             raise SystemExit("needs %s: %s" % (tool, hint))
     free, need = shutil.disk_usage(ROOT).free / 1e9, ALL_FREE_GB if args.all else QUICK_FREE_GB
@@ -354,7 +436,7 @@ def main():
     set_up(python)
     seed = pick_seed(args.seed, args.new_seed)
     write_files(python, seed, monsters, args.all)
-    inside = [python, os.path.abspath(__file__), "--inside", "--seed", str(seed)] + (["--all"] if args.all else [])
+    inside = [python, os.path.abspath(__file__), "--inside", "--seed", str(seed)] + [f for f, on in (("--all", args.all), ("--score", args.score)) if on]
     if shutil.which("caffeinate"):  # macOS: no sleep while it measures
         inside = ["caffeinate", "-i", *inside]
     code = subprocess.run(inside).returncode
