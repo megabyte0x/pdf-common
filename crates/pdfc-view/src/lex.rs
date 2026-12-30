@@ -4,6 +4,10 @@ use std::sync::Arc;
 
 /// Arrays and dictionaries nested deeper than this read as null.
 const NESTING_DEPTH_MAX: u32 = 192;
+/// Parts of one object, where a container counts as several: what comes after
+/// them is left out.
+const OBJECT_PARTS_MAX: usize = 1 << 24;
+const CONTAINER_PARTS: usize = 5;
 
 const fn class(b: u8) -> u8 {
     match b {
@@ -546,9 +550,15 @@ impl<'a> Lexer<'a> {
         }
         let mut stack: Vec<Open> = Vec::new();
         let mut skipped = 0u64;
+        let mut parts = 0;
         loop {
             let before = self.pos;
             let tok = self.token();
+            parts += if matches!(tok, Tok::ArrOpen | Tok::DictOpen) {
+                CONTAINER_PARTS
+            } else {
+                1
+            };
             let mut value = match tok {
                 Tok::Int(v) => {
                     if refs && (0..=i64::from(u32::MAX)).contains(&v) {
@@ -650,6 +660,7 @@ impl<'a> Lexer<'a> {
             };
             match stack.last_mut() {
                 None => return Some(value),
+                Some(_) if parts > OBJECT_PARTS_MAX => {}
                 Some(Open::Arr(v)) => v.push(std::mem::take(&mut value)),
                 Some(Open::Dict(v, key)) => {
                     // A value without a key is dropped.

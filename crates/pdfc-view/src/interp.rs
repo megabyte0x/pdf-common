@@ -179,6 +179,8 @@ pub(crate) struct Interp<'a, 'b> {
     tm: Matrix,
     tlm: Matrix,
     text_clip: Vec<(Arc<Path>, Matrix)>,
+    // The last shading painted as it is, and where that was.
+    shaded: Option<(Arc<Shading>, ([u64; 6], [u64; 6], Box4), Paint)>,
     // Within a text object, where its items start: batch and index.
     text_from: Option<(u64, usize)>,
     // Marked content that is hidden: how deep it began, and the depth now.
@@ -362,6 +364,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             tlm: Matrix::IDENTITY,
             text_clip: Vec::new(),
             text_from: None,
+            shaded: None,
             marks: Vec::new(),
             hidden: 0,
             depth,
@@ -413,6 +416,8 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.marked |= !batch.items.is_empty();
         self.batch_id = fresh_id();
         self.state.touch();
+        // Painting may have taken long: look at the clock soon.
+        self.steps = CLOCK_STEPS;
         match &mut self.output {
             Output::Press(s) => s.paint(batch, last),
             Output::List(l) => {
@@ -1885,11 +1890,20 @@ impl<'a, 'b> Interp<'a, 'b> {
         let Some(bounds) = self.seen(b) else {
             return;
         };
-        let back = self.back.map(|b| Back {
-            then: self.state.user,
-            ..b
-        });
-        let paint = Paint::Shader(Arc::new(s.placed(m, bounds, false).found_by(back)));
+        // Painted again in the same place it is the same picture.
+        let at = (bits(&m), bits(&self.state.user), bounds);
+        let kept = self.shaded.as_ref();
+        let paint = if let Some((_, _, p)) = kept.filter(|k| Arc::ptr_eq(&k.0, &s) && k.1 == at) {
+            p.clone()
+        } else {
+            let back = self.back.map(|b| Back {
+                then: self.state.user,
+                ..b
+            });
+            let p = Paint::Shader(Arc::new(s.placed(m, bounds, false).found_by(back)));
+            self.shaded = Some((s, at, p.clone()));
+            p
+        };
         let look = self.add_look(paint, self.state.fill_alpha);
         self.item(bounds, look, Shape::All);
     }
@@ -2122,6 +2136,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                     // it were not there.
                     self.batch.items[at].shape = Shape::Copies(Box::new(crate::list::Copies {
                         list: Arc::default(),
+                        work: 0,
                         at: Vec::new(),
                         bounds: [0.0; 4],
                     }));
