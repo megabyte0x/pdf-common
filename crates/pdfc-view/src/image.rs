@@ -858,6 +858,25 @@ impl Converter {
             }
             return;
         }
+        // Any other matte under plain colors.
+        if let (Some((m, a)), Convert::Rgb, 8, true) =
+            (matte, &self.kind, self.bits, self.key.is_empty())
+            && m.len() >= 3
+        {
+            let m = [m[0], m[1], m[2]].map(|v| (v * 255.0) as f32);
+            for (p, a) in row[..w * 3].chunks_exact(3).zip(a) {
+                if *a == 255 || *a == 0 {
+                    out.extend_from_slice(p);
+                    continue;
+                }
+                let k = 255.0 / f32::from(*a);
+                let c = [0, 1, 2].map(|i| {
+                    (m[i] + (f32::from(p[i]) - m[i]) * k + 0.5).clamp(0.0, 255.0) as u8
+                });
+                out.extend_from_slice(&c);
+            }
+            return;
+        }
         let n = w * self.comps;
         self.unpack(row, n);
         if !self.key.is_empty() {
