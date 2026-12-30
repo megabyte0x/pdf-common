@@ -32,6 +32,7 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - **Forms.** `pdfc_ops::forms` lists the fields of a form, sets their values and draws what each field shows.
 - **The document-level objects of PDF 2.0.** Associated files, document parts, collections with folders, requirements and viewer preferences can be read and written, and they stay with their pages through merge, split and page edits. XFA data can be removed from a form.
 - **3D models, rich media and map data** can be listed, taken out and created as data. Nothing is drawn or played.
+- **How annotations and graphics states are painted in PDF 2.0**, and output intents of a document or a single page, can be read and written as data: blend mode and opacities of an annotation, black point compensation, what a stamp is. Nothing draws with them yet.
 - **Brotli streams** in PDFs can be read and written with the `brotli` feature.
 - **Images.** `pdfc-jbig2` and `pdfc-jpx` decode every kind of JBIG2 and JPEG 2000 image that PDFs hold.
 
