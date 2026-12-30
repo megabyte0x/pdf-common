@@ -462,7 +462,7 @@ mod tests {
     #[test]
     fn running_apart_changes_nothing() {
         for seed in 1..=24 {
-            let mut rng = Rng(seed * 0x9E37_79B9_7F4A_7C15);
+            let mut rng = Rng(0x9E37_79B9_7F4A_7C15u64.wrapping_mul(seed));
             let mut content = String::new();
             // Stretches of each kind, so that both ways of running follow
             // each other.
