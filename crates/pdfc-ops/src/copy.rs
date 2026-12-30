@@ -6,12 +6,15 @@ use std::io::Write;
 
 use pdfc_core::{Dictionary, Document, Object, ObjectId, ObjectWriter};
 
+use crate::about::{AboutOutput, opening_destination};
 use crate::level::{LevelOutput, NamedUses, SourceLevel, collect_named_uses};
 use crate::merge::{MergeError, MergeNoteKind, NamedDestinations};
 use crate::part_pages::{self, PartFilter, PartNodes, Rebuilt};
 use crate::pdf20::{DeveloperExtension, add_extension, carried_extensions};
+use crate::portfolio::Portfolio;
 use crate::requirements::{Requirement, add_requirement, read_requirements};
 use crate::structure::{SourceEdits, SourceStructure, StructureOutput};
+use crate::text::encode_text;
 
 const CATALOG_ID: ObjectId = (1, 0);
 const PAGES_ID: ObjectId = (2, 0);
@@ -71,6 +74,12 @@ pub(crate) struct OutputBuilder<'a> {
     level: Option<LevelOutput<'a>>,
     /// What every source declares about itself, kept for the output.
     declared: Declared,
+    /// Metadata and settings for the output as a whole.
+    pub(crate) about: AboutOutput<'a>,
+    /// The page an extract opens at.
+    opening: Option<Object<'a>>,
+    /// The collections of several inputs in one.
+    portfolio: Option<Portfolio>,
 }
 
 /// Declarations of the sources that hold for the pages copied from them:
@@ -133,6 +142,9 @@ impl<'a> OutputBuilder<'a> {
             structure: None,
             level: None,
             declared: Declared::default(),
+            about: AboutOutput::default(),
+            opening: None,
+            portfolio: None,
         }
     }
 
@@ -157,6 +169,19 @@ impl<'a> OutputBuilder<'a> {
         let outline = builder.alloc_id()?;
         builder.level = Some(LevelOutput::new(outline, common_base));
         Ok(builder)
+    }
+
+    /// Takes over the combined collections of the inputs.
+    pub(crate) fn start_portfolio(&mut self, portfolio: Portfolio) {
+        if let Some((input, name)) = portfolio.initial() {
+            self.level().initial = Some((input, encode_text(&name)));
+        }
+        self.portfolio = Some(portfolio);
+    }
+
+    /// The combined collections of the inputs, if there are several.
+    pub(crate) const fn portfolio(&self) -> Option<&Portfolio> {
+        self.portfolio.as_ref()
     }
 
     /// A builder that combines the tags of `languages.len()` tagged inputs,
@@ -198,6 +223,11 @@ impl<'a> OutputBuilder<'a> {
         self.declared.note(document, parts.is_some());
         let source = Source::of(all_pages, selected, parts);
         let plan = self.plan(document, &source, None, named, None)?;
+        self.opening = opening_destination(document, |page| {
+            let copied = plan.selected.contains(&page);
+            copied.then(|| plan.id_map.get(&page).copied()).flatten()
+        })
+        .map(Object::into_owned);
         let copied = plan.id_map.iter().map(|(&o, &n)| (o, n));
         let mut objects = Vec::with_capacity(plan.id_map.len() + plan.repeats.len());
         for (old_id, new_id) in copied.chain(plan.repeats.iter().copied()) {
@@ -402,6 +432,11 @@ impl<'a> OutputBuilder<'a> {
                 &mut queue,
             )?;
         }
+        if let Some((source, uses)) = &mut level {
+            for event in source.events() {
+                collect_named_uses(document, event, uses, &mut pending);
+            }
+        }
         // Each id is queued at most once (on its first insertion into
         // `id_map`), so the loop runs at most once per source object.
         while let Some(old_id) = queue.pop_front() {
@@ -487,9 +522,10 @@ impl<'a> OutputBuilder<'a> {
     /// Streams are written in full and the other objects are packed into
     /// object streams, as [`Document::save_modern`] does.
     ///
-    /// The objects that the end of the output still changes are kept: the
+    /// The objects that the end of the output still looks at are kept: the
     /// first and last bookmark of every input, which are chained when all
-    /// inputs are known, and with `keep_plain` every object that is not a
+    /// inputs are known, what the document does when it opens, and with
+    /// `keep_plain` every object that is not a
     /// stream (the document parts are written again at the end from the
     /// pages and parts of all inputs).
     pub(crate) fn write_copied<W: Write>(
@@ -506,8 +542,9 @@ impl<'a> OutputBuilder<'a> {
             .structure
             .iter()
             .flat_map(StructureOutput::last_chain_ends);
-        let ends: Vec<ObjectId> = chains.chain(tagged).collect();
-        debug_assert!(ends.len() <= 4);
+        let events = self.level.iter().flat_map(LevelOutput::event_ids);
+        let ends: Vec<ObjectId> = chains.chain(tagged).chain(events).collect();
+        debug_assert!(ends.len() <= 6);
         for (id, object) in copied {
             let is_stream = matches!(object, Object::Stream(_));
             if !is_stream && (keep_plain || id.1 != 0 || ends.contains(&id)) {
@@ -557,8 +594,9 @@ impl<'a> OutputBuilder<'a> {
         let container = self.alloc_id()?;
         writer.flush_packed(container.0).map_err(write_error)?;
         let xref = self.alloc_id()?;
-        let trailer = Dictionary::from_iter([("Root", Object::Reference(CATALOG_ID))]);
-        writer.finish(&trailer, xref.0).map_err(write_error)?;
+        writer
+            .finish(&merged.trailer, xref.0)
+            .map_err(write_error)?;
         Ok(notes)
     }
 
@@ -597,13 +635,24 @@ impl<'a> OutputBuilder<'a> {
         let mut catalog = Dictionary::with_capacity(2);
         catalog.set("Type", Object::name("Catalog"));
         catalog.set("Pages", Object::Reference(PAGES_ID));
+        let identifier = self
+            .structure
+            .as_ref()
+            .and_then(StructureOutput::identifier);
         if let Some(structure) = self.structure {
             structure.write(&mut merged, &mut catalog);
         }
+        let mut initial = None;
         let mut notes = match self.level {
-            Some(level) => level.write(&mut merged, &mut catalog),
+            Some(mut level) => {
+                initial = level.initial.take();
+                level.write(&mut merged, &mut catalog)
+            }
             None => Vec::new(),
         };
+        if let Some(opening) = self.opening {
+            catalog.set("OpenAction", opening);
+        }
         merged
             .objects
             .insert(CATALOG_ID, Object::Dictionary(catalog));
@@ -611,6 +660,13 @@ impl<'a> OutputBuilder<'a> {
         let without_parts = self.declared.write(&mut merged, &self.page_ids);
         let removed = MergeNoteKind::DocumentPartsRemoved;
         notes.extend(without_parts.into_iter().map(|input| (input, removed)));
+        if let Some(portfolio) = self.portfolio {
+            let initial = initial.map(|(_, name)| name);
+            let lost = portfolio.write(&mut merged, initial.as_deref());
+            let removed = MergeNoteKind::CollectionRemoved;
+            notes.extend(lost.into_iter().map(|input| (input, removed)));
+        }
+        self.about.write(&mut merged, identifier.as_ref());
         (merged, notes)
     }
 }

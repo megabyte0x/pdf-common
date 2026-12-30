@@ -7,21 +7,22 @@
 //! the output (links, `/P` back-pointers) set to `null`. Document-level
 //! structures (outlines, forms, names) are not carried over, except from a
 //! tagged document: its outputs keep the structure elements, bookmarks and
-//! named destinations that belong to their pages, the language and the
-//! title. They drop the PDF/UA identifier, since part of a conforming
+//! named destinations that belong to their pages. They drop the PDF/UA identifier, since part of a conforming
 //! document need not conform. A document whose structure tree is damaged is
 //! split as if it had no tags. Unlike
 //! [`crate::split`], which mirrors a stricter copier and refuses such
 //! documents, this accepts any readable, unencrypted PDF.
 //!
-//! Developer extensions, requirements and document parts are kept as
-//! [`crate::split`] describes.
+//! Developer extensions, requirements, document parts, and what the source
+//! says about itself (information, metadata, viewer preferences) are kept
+//! as [`crate::split`] describes.
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use pdfc_core::{Dictionary, Document, Object, ObjectId};
 
+use crate::about::{About, opening_destination};
 use crate::doc::{self, page_list};
 use crate::error::{OpsError, OpsResult, invalid};
 use crate::merge::settle_structure_root;
@@ -58,6 +59,8 @@ pub struct PageSubsetter<'a> {
     /// The document parts, when the document has them. Every page then
     /// names its part.
     parts: Option<PartNodes>,
+    /// What the document says about itself as a whole.
+    about: About<'a>,
 }
 
 impl<'a> PageSubsetter<'a> {
@@ -112,6 +115,7 @@ impl<'a> PageSubsetter<'a> {
             }
         }
         Self {
+            about: About::read(&document, pages.len()).settled(),
             document,
             pages,
             page_set,
@@ -155,12 +159,12 @@ impl<'a> PageSubsetter<'a> {
         }
         let Some(tags) = &self.tags else {
             let plan = self.plan(indices, None);
-            return Ok(self.build(plan, None));
+            return Ok(self.build(plan, None, indices));
         };
         let chosen: HashSet<ObjectId> = indices.iter().map(|&index| self.pages[index]).collect();
         let selection = tags.select(&self.document, &chosen);
         let plan = self.plan(indices, Some((tags, &selection)));
-        Ok(self.build(plan, Some(selection)))
+        Ok(self.build(plan, Some(selection), indices))
     }
 
     /// [`PageSubsetter::subset_document`], saved compactly.
@@ -301,7 +305,12 @@ impl<'a> PageSubsetter<'a> {
         }
     }
 
-    fn build(&self, mut plan: Plan<'a>, tags: Option<TagSelection<'a>>) -> Document<'a> {
+    fn build(
+        &self,
+        mut plan: Plan<'a>,
+        tags: Option<TagSelection<'a>>,
+        indices: &[usize],
+    ) -> Document<'a> {
         // The header alone can understate the version: the catalog may
         // raise it, and the output has a new catalog.
         let mut output = Document::with_version(self.document.effective_version());
@@ -351,6 +360,13 @@ impl<'a> PageSubsetter<'a> {
             output.max_id = output.max_id.max(plan.tag_roots[1].0);
             tags.write(&plan, &mut output, &mut catalog);
         }
+        let new_page = |page: ObjectId| {
+            let copied = self.page_set.contains(&page);
+            copied.then(|| plan.id_map.get(&page).copied()).flatten()
+        };
+        if let Some(opening) = opening_destination(&self.document, new_page) {
+            catalog.set("OpenAction", opening);
+        }
         output
             .objects
             .insert(CATALOG_ID, Object::Dictionary(catalog));
@@ -366,6 +382,8 @@ impl<'a> PageSubsetter<'a> {
         if self.parts.is_some() {
             part_pages::rebuild(&mut output, &plan.kids);
         }
+        let about = self.about.of_pages(indices.iter().copied());
+        about.write(&mut output, None);
         output
     }
 

@@ -13,10 +13,10 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
+use pdfc_core::{Dictionary, Document, Object, ObjectId, StringFormat};
 
 use crate::merge::MergeError;
-use crate::metadata::{read_info, xml_escape};
+use crate::metadata::xml_escape;
 use crate::nametree::read_number_tree;
 use crate::xmp::read_properties;
 
@@ -35,7 +35,7 @@ const PARENT_TREE_LEAF_ENTRIES: usize = 256;
 pub const PDF2_NAMESPACE: &str = "http://iso.org/pdf2/ssn";
 /// Namespace of the PDF/UA identification schema.
 pub const PDFUA_ID_NAMESPACE: &str = "http://www.aiim.org/pdfua/ns/id/";
-const DC_NAMESPACE: &str = "http://purl.org/dc/elements/1.1/";
+pub(crate) const DC_NAMESPACE: &str = "http://purl.org/dc/elements/1.1/";
 
 /// Standard structure types of PDF 1.7 (ISO 32000-1 §14.8.4), sorted.
 #[rustfmt::skip]
@@ -105,9 +105,7 @@ fn unsupported(message: &'static str) -> MergeError {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Facts {
     language: Option<Vec<u8>>,
-    display_title: bool,
     suspects: bool,
-    title: Option<String>,
     /// `pdfuaid:part` and `pdfuaid:rev`, for whole documents only.
     identifier: Option<(String, Option<String>)>,
 }
@@ -426,13 +424,12 @@ fn read_facts(document: &Document<'_>, catalog: &Dictionary<'_>, whole: bool) ->
     };
     let mut facts = Facts {
         language: catalog_language(document, catalog),
-        display_title: flag(b"ViewerPreferences", b"DisplayDocTitle"),
         suspects: flag(b"MarkInfo", b"Suspects"),
-        title: read_info(document)
-            .remove("Title")
-            .filter(|title| !title.is_empty()),
         ..Facts::default()
     };
+    if !whole {
+        return facts;
+    }
     let Some(properties) =
         crate::metadata::read_xmp(document).and_then(|packet| read_properties(&packet).ok())
     else {
@@ -444,11 +441,8 @@ fn read_facts(document: &Document<'_>, catalog: &Dictionary<'_>, whole: bool) ->
             .find(|p| p.namespace == namespace && p.name == name && !p.value.is_empty())
             .map(|p| p.value.clone())
     };
-    facts.title = find(DC_NAMESPACE, "title").or(facts.title);
-    if whole {
-        facts.identifier =
-            find(PDFUA_ID_NAMESPACE, "part").map(|part| (part, find(PDFUA_ID_NAMESPACE, "rev")));
-    }
+    facts.identifier =
+        find(PDFUA_ID_NAMESPACE, "part").map(|part| (part, find(PDFUA_ID_NAMESPACE, "rev")));
     facts
 }
 
@@ -915,7 +909,7 @@ impl<'a> StructureOutput<'a> {
             catalog.set("Names", Dictionary::from_iter([("Dests", tree)]));
         }
         self.write_outline(document, catalog);
-        self.write_facts(document, catalog);
+        self.write_facts(catalog);
     }
 
     /// The first and last bookmark of the input added last, if it has any
@@ -952,7 +946,7 @@ impl<'a> StructureOutput<'a> {
         catalog.set("Outlines", self.outline);
     }
 
-    fn write_facts(&self, document: &mut Document<'a>, catalog: &mut Dictionary<'a>) {
+    fn write_facts(&self, catalog: &mut Dictionary<'a>) {
         let mut marked = Dictionary::from_iter([("Marked", Object::Boolean(!self.partial))]);
         if self.facts.iter().any(|facts| facts.suspects) {
             marked.set("Suspects", true);
@@ -961,30 +955,15 @@ impl<'a> StructureOutput<'a> {
         if let Some(language) = &self.common_language {
             catalog.set("Lang", Object::string_literal(language.clone()));
         }
-        if !self.partial && self.facts.iter().all(|facts| facts.display_title) {
-            let shown = Dictionary::from_iter([("DisplayDocTitle", Object::Boolean(true))]);
-            catalog.set("ViewerPreferences", shown);
-        }
-        let title = self.facts.iter().find_map(|facts| facts.title.as_deref());
-        let identifier = self.facts.first().and_then(|facts| {
-            let same = |other: &Facts| other.identifier == facts.identifier;
-            (!self.partial && self.facts.iter().all(same))
-                .then_some(&facts.identifier)?
-                .as_ref()
-        });
-        if title.is_none() && identifier.is_none() {
-            return;
-        }
-        let packet = accessibility_xmp(
-            title,
-            identifier.map(|(part, rev)| (part.as_str(), rev.as_deref())),
-        );
-        let header = Dictionary::from_iter([
-            ("Type", Object::name("Metadata")),
-            ("Subtype", Object::name("XML")),
-        ]);
-        let stream = document.add_object(Stream::new(header, packet));
-        catalog.set("Metadata", stream);
+    }
+
+    /// The part and revision of PDF/UA that the output may claim: the one
+    /// that every input states, when nothing in the output is untagged.
+    pub(crate) fn identifier(&self) -> Option<(String, Option<String>)> {
+        let first = self.facts.first()?;
+        let same = |other: &Facts| other.identifier == first.identifier;
+        let holds = !self.partial && self.facts.iter().all(same);
+        holds.then(|| first.identifier.clone()).flatten()
     }
 }
 

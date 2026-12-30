@@ -45,9 +45,26 @@
 //!   is malformed, the parts concerned are left out and
 //!   [`MergeNoteKind::DocumentPartsRemoved`] names the input.
 //!
-//! Document information, XMP metadata of untagged inputs, viewer
-//! preferences, the open action, article threads and portfolio settings
-//! are not carried.
+//! - **Document information and XMP metadata** of one input, so that the
+//!   author of one document never stands beside the title of another: the
+//!   first input with a title, or else the first that says anything. What
+//!   its metadata claims about its own file is left out: that it conforms
+//!   to a standard, and which document and version it is; with several
+//!   inputs also whether it is trapped. In a PDF 2.0 result, information
+//!   that PDF 2.0 states as metadata moves there.
+//! - **Viewer preferences, page mode, page layout and language**, each
+//!   where every input states the same. The page range offered for
+//!   printing is put together from all inputs: one that names none prints
+//!   whole.
+//! - **The open action and the document's own events** (`/OpenAction`,
+//!   `/AA`) of the first input: the result opens as that one does.
+//! - **Article threads** of every input.
+//! - **Collections** (portfolios). The only one is kept as it is; several
+//!   become one, with the columns and folders of all and the look of the
+//!   first. When the first input is not a collection, the list of files is
+//!   hidden at first, so that the result opens with its pages. When the
+//!   collections cannot be made into one, the files are kept without them
+//!   and [`MergeNoteKind::CollectionRemoved`] names the inputs.
 //!
 //! ## Memory
 //! Inputs are loaded, copied and written out one after another, so a merge
@@ -68,11 +85,10 @@
 //! and element IDs, role names and class names that clash between inputs
 //! are renamed. When every input is tagged, the catalog gets `/MarkInfo`,
 //! a `/Lang` when every input declares one (inputs in another language
-//! carry theirs on their top element), `/DisplayDocTitle` when every input
-//! sets it, and an XMP packet with the first title. A PDF/UA identifier is
-//! kept only when all inputs carry the same one: it repeats their claim,
-//! and nothing here checks it. Other metadata, such as a PDF/A identifier,
-//! is not carried over.
+//! carry theirs on their top element), and the title also as metadata,
+//! where PDF/UA looks for it. A PDF/UA identifier is kept only when all
+//! inputs carry the same one: it repeats their claim, and nothing here
+//! checks it. Every other claim, such as a PDF/A identifier, is left out.
 //!
 //! When tagged and untagged inputs are merged together, the tags are kept
 //! but the result does not claim to be a Tagged PDF: `/Marked` is `false`
@@ -105,11 +121,13 @@ use std::path::Path;
 
 use pdfc_core::{Dictionary, Document, Object, ObjectId, ObjectWriter};
 
+use crate::about::About;
 use crate::copy::{OutputBuilder, push_reversed};
 use crate::doc::{SignaturePolicy, catalog_id, is_signed, remove_signatures};
 pub use crate::level::{MERGE_FORM_FIELDS_MAX, MERGE_LAYERS_MAX, MERGE_OUTLINE_ITEMS_MAX};
 use crate::level::{SourceLevel, base_of, has_document_level};
 use crate::part_pages::{self, PartNodes, declares_parts};
+use crate::portfolio::{CollectionOf, Portfolio};
 use crate::structure::{SourceStructure, catalog_language, is_tagged};
 use crate::support::{
     PageTreeError, StructuralProblem, collect_ordered_pages, collect_pages_leniently,
@@ -218,6 +236,10 @@ pub enum MergeNoteKind {
     /// The document parts of this input are not in the result: its part
     /// tree is malformed, or the trees of the inputs do not fit together.
     DocumentPartsRemoved,
+    /// This input is a collection (a portfolio), and its folders, columns
+    /// and view are not in the result, because the collections of the
+    /// inputs could not be made into one. The files are kept.
+    CollectionRemoved,
 }
 
 /// A merged document with what happened on the way.
@@ -385,7 +407,7 @@ const FACT_PATHS: [&[&[u8]]; 4] = [
 ];
 
 /// What a merge has to know of every input before it copies the first.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 struct InputFacts {
     version: String,
     /// The catalog holds data that only the document-level path carries.
@@ -397,12 +419,13 @@ struct InputFacts {
     base: Option<Vec<u8>>,
     /// The catalog names a tree of document parts.
     parts: bool,
+    collection: CollectionOf,
 }
 
 impl InputFacts {
-    /// The facts of a loaded input. Everything here comes from the
-    /// catalog and [`FACT_PATHS`], so that it can be read without loading
-    /// the whole input.
+    /// The facts of a loaded input. Everything here but the collection
+    /// comes from the catalog and [`FACT_PATHS`], so that it can be read
+    /// without loading the whole input.
     fn read(document: &Document<'_>) -> Self {
         let tagged = is_tagged(document);
         let catalog = document.catalog().ok().filter(|_| tagged);
@@ -413,13 +436,17 @@ impl InputFacts {
             language: catalog.and_then(|catalog| catalog_language(document, catalog)),
             base: base_of(document),
             parts: declares_parts(document),
+            collection: CollectionOf::read(document),
         }
     }
 
     /// The facts of the input `bytes`, without loading all of it; `None`
-    /// for an input that needs repair or is encrypted.
+    /// for an input that needs repair, is encrypted or is a collection.
     fn peek(bytes: &[u8]) -> Option<Self> {
         let mut document = Document::load_catalog(bytes, &FACT_PATHS)?;
+        if document.catalog().ok()?.has(b"Collection") {
+            return None;
+        }
         settle_structure_root(&mut document);
         Some(Self::read(&document))
     }
@@ -596,7 +623,12 @@ fn merge_loaded<W: Write>(
         // One base address for the result only when all inputs agree on it.
         let first = facts.first().and_then(|input| input.base.as_deref());
         let common = first.filter(|&base| facts.iter().all(|i| i.base.as_deref() == Some(base)));
-        OutputBuilder::documents(&languages, untagged, common.map(<[u8]>::to_vec))?
+        let mut output =
+            OutputBuilder::documents(&languages, untagged, common.map(<[u8]>::to_vec))?;
+        if let Some(portfolio) = Portfolio::combine(facts.iter().map(|input| &input.collection)) {
+            output.start_portfolio(portfolio);
+        }
+        output
     } else {
         // Pages only: nothing in any catalog needs carrying.
         OutputBuilder::new()
@@ -618,11 +650,22 @@ fn merge_loaded<W: Write>(
                 )));
             }
             let copied = if with_level {
+                if let Some(portfolio) = output.portfolio() {
+                    portfolio.rename_items(input, &mut document);
+                }
                 let tagged = is_tagged(&document);
                 let structure = tagged.then(|| SourceStructure::read(&document));
                 let structure = structure.transpose()?;
-                let level = SourceLevel::read(&document);
+                let mut level = SourceLevel::read(&document);
+                if input == 0 {
+                    level.read_events(&document);
+                }
+                if let Some(portfolio) = output.portfolio() {
+                    portfolio.move_files(input, &mut level);
+                }
                 let (pages, parts) = pages_for_merge(&mut document, input, &mut notes)?;
+                let about = About::read(&document, pages.len());
+                output.about.add(about.into_owned());
                 output.append_document(
                     document,
                     &pages,
@@ -633,6 +676,8 @@ fn merge_loaded<W: Write>(
                 )?
             } else {
                 let (pages, parts) = pages_for_merge(&mut document, input, &mut notes)?;
+                let about = About::read(&document, pages.len());
+                output.about.add(about.into_owned());
                 let named = NamedDestinations::Ignored;
                 output.append_pages_owned(document, &pages, &pages, named, parts.as_ref())?
             };
