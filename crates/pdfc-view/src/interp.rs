@@ -498,7 +498,9 @@ impl<'a, 'b> Interp<'a, 'b> {
             let start = |name: &str| std::thread::Builder::new().name(name.into());
             let mut decoders = 0;
             let (feed, doc) = (&feed, &setting.doc);
-            let split = if apart { threads } else { 1 };
+            // A few decode faster than all others together read, and the fewer
+            // there are, the less each has to guess.
+            let split = if apart { threads.div_ceil(3) } else { 1 };
             for _ in 0..feed.decoders() {
                 let decode = move || feed.decode(doc, CONTENT_BYTES_MAX, split);
                 decoders += usize::from(start("decode").spawn_scoped(s, decode).is_ok());

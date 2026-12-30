@@ -10,7 +10,8 @@
 //! * The 32 KiB before it, which back-references copy from. Until they are
 //!   known, output is made of 16-bit units: a byte, or [`MARKER`] plus the
 //!   index of an unknown byte. As soon as 32 KiB in a row came out without
-//!   an unknown byte, the rest is decoded as usual.
+//!   an unknown byte, or the chunk before is done, the rest is decoded as
+//!   usual, which takes half the time.
 //!
 //! Where a guess was wrong, or anything else is out of the ordinary, damage
 //! included, one thread goes on from the last chunk that was right. The end
@@ -285,6 +286,15 @@ impl Shared<'_> {
         }
     }
 
+    /// Where the chunk `at` starts and the window before it, if the one
+    /// before is done.
+    fn chunk_before(&self, at: usize) -> Option<(usize, Arc<Vec<u8>>)> {
+        let state = self.lock();
+        let chain = &state.chain;
+        (chain.index == at && !chain.ended && chain.window.len() == WINDOW_SIZE_BYTES)
+            .then(|| (chain.bit, Arc::clone(&chain.window)))
+    }
+
     /// Puts the chunks that are decoded in their place.
     fn link(&self, state: &mut State) {
         let State {
@@ -443,18 +453,25 @@ impl<'a> Search<'a> {
             for (unit, marker) in units[..WINDOW_SIZE_BYTES].iter_mut().zip(MARKER..) {
                 *unit = marker;
             }
-            // Ends because `start` grows until no block is found.
-            let end = loop {
-                bits.start = self.find(bits.start..stop)?;
-                match self.units(&mut units, bits.start, stop) {
-                    Ok(end) => break end,
-                    Err(blocks) if blocks < BLOCKS_SURE => bits.start += 1,
-                    Err(_) => return None,
-                }
+            pos = WINDOW_SIZE_BYTES;
+            let known = if let Some((bit, known)) = shared.chunk_before(at) {
+                (bits.start, from) = (bit, bit);
+                Some(known.to_vec())
+            } else {
+                // Ends because `start` grows until no block is found.
+                let end = loop {
+                    bits.start = self.find(bits.start..stop)?;
+                    match self.units(shared, at, &mut units, bits.start) {
+                        Ok(end) => break end,
+                        Err(blocks) if blocks < BLOCKS_SURE => bits.start += 1,
+                        Err(_) => return None,
+                    }
+                };
+                (pos, from) = (end.pos, end.bit);
+                end.window
             };
-            pos = end.pos;
-            if !end.known {
-                bits.end = end.bit;
+            let Some(known) = known else {
+                bits.end = from;
                 return Some(Decoded {
                     bits,
                     units,
@@ -463,10 +480,8 @@ impl<'a> Search<'a> {
                     window: None,
                     len: pos - WINDOW_SIZE_BYTES,
                 });
-            }
-            from = end.bit;
-            let tail = &units[pos - WINDOW_SIZE_BYTES..pos];
-            window.extend(tail.iter().map(|unit| *unit as u8));
+            };
+            window = known;
         }
         let units_len = pos.saturating_sub(WINDOW_SIZE_BYTES);
         let mut collector = Collector {
@@ -523,27 +538,36 @@ impl<'a> Search<'a> {
         None
     }
 
-    /// Decodes blocks into `units`, which hold the window. The error is the
-    /// number of blocks before the damage.
+    /// Decodes blocks of the chunk `at` from the bit `start` on into `units`,
+    /// which hold the window. The error is the number of blocks before the
+    /// damage.
     #[inline(always)]
     fn units(
         &mut self,
+        shared: &Shared<'_>,
+        at: usize,
         units: &mut Vec<u16>,
         start: usize,
-        stop: usize,
     ) -> Result<UnitsEnd, usize> {
+        let stop = (at + 1) * CHUNK_BITS;
         let mut pos = WINDOW_SIZE_BYTES;
         let mut reader = BitReader::at(self.input, start);
         let mut blocks = 0usize;
         // Ends because every block takes at least its header.
         loop {
             let bit = reader.position();
-            let next = bit >= stop && self.starts(bit);
+            let end = |window| UnitsEnd { bit, pos, window };
+            if bit >= stop && self.starts(bit) {
+                return Ok(end(None));
+            }
             let tail = &units[pos - WINDOW_SIZE_BYTES..pos];
-            let known = tail.iter().fold(0, |all, unit| all | unit) < MARKER;
-            if next || known {
-                let known = known && !next;
-                return Ok(UnitsEnd { bit, pos, known });
+            if tail.iter().fold(0, |all, unit| all | unit) < MARKER {
+                return Ok(end(Some(tail.iter().map(|unit| *unit as u8).collect())));
+            }
+            if let Some((_, before)) = shared.chunk_before(at).filter(|b| b.0 == start) {
+                let mut window = vec![0; WINDOW_SIZE_BYTES];
+                Known::new(&before).narrow(tail, &mut window);
+                return Ok(end(Some(window)));
             }
             pos = self.units_block(&mut reader, units, pos).ok_or(blocks)?;
             blocks += 1;
@@ -595,8 +619,9 @@ struct UnitsEnd {
     bit: usize,
     /// Units used.
     pos: usize,
-    /// The last 32 KiB are all known. Otherwise the next chunk starts here.
-    known: bool,
+    /// The last 32 KiB, if they are known. Otherwise the next chunk starts
+    /// here.
+    window: Option<Vec<u8>>,
 }
 
 /// Bits [`Search::find`] looks at in one go: what is left of the 57 that
