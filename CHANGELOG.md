@@ -1,0 +1,58 @@
+# Changelog
+
+All crates share one version. Until 1.0 the API can change between versions; changes that can break a build are listed under each version.
+
+## 0.1.1
+
+### Security
+
+**Update if you encrypt PDFs with AES-256.** In 0.1.0, a PDF saved with AES-256, a user password and an empty owner password could be opened with no password at all, because the empty string counted as the owner password. The code is in `pdfc-core`; `pdfc-ops` and the `pdf` group of `pdfc` reach it through `save_encrypted`.
+
+- 0.1.1 uses the user password in place of an empty owner password.
+- Files that 0.1.0 wrote this way stay open to anyone. Encrypt them again with 0.1.1.
+- Files saved with RC4 or AES-128, and files saved with an owner password of their own, were not affected.
+
+### New crates
+
+- **`pdfc-ua`**: reads a PDF's tags, checks a file against PDF/UA-1 and PDF/UA-2, and tags a file that has none.
+- **`pdfc-sign`**: verifies the digital signatures and timestamps of a PDF, including revoked certificates and what was changed after a signature, and signs through a signer you supply. It holds no keys.
+- **`pdfc-check`**: checks every object of a PDF against the object model of PDF 2.0 (the Arlington PDF Model).
+- **`pdfc-view`**: draws any page the way a viewer does, including damaged files and very heavy pages, on all cores. `pdfc-render` stays as it is.
+- **`pdfc-brotli`**: Brotli compression and decompression, taken out of `pdfc-font` and given an encoder.
+
+`pdfc` has four new groups, all off by default like the rest: `accessibility`, `signatures`, `check` and `brotli`.
+
+### Added
+
+- **Accessible PDFs.** `pdfc-build` creates tagged PDF/UA-1 and PDF/UA-2 documents, with form fields, comments and other annotations. Merging, splitting and page extraction keep tags, bookmarks and named destinations. See `docs/ACCESSIBILITY.md`.
+- **Merging real-world files.** `merge_pdfs` keeps bookmarks, links, form fields, attachments and layers, and accepts files that need repair and files that were saved more than once.
+- **Writing PDF 2.0.** Any document can be declared and saved as PDF 2.0, and every operation keeps the version it was given.
+- **Encryption.** AES-256 passwords are prepared the way PDF 2.0 asks (SASLprep), so the same password works across keyboards and systems. AES-GCM encryption and an integrity code over the whole encrypted file are new, both extensions to PDF 2.0.
+- **Signed files.** `Document::save_incremental` in `pdfc-core` adds a revision and leaves the original bytes as they are, so existing signatures stay valid. `pdfc-crypto` checks RSA, ECDSA and EdDSA signatures.
+- **Forms.** `pdfc_ops::forms` lists the fields of a form, sets their values and draws what each field shows.
+- **The document-level objects of PDF 2.0.** Associated files, document parts, collections with folders, requirements and viewer preferences can be read and written, and they stay with their pages through merge, split and page edits. XFA data can be removed from a form.
+- **3D models, rich media and map data** can be listed, taken out and created as data. Nothing is drawn or played.
+- **Brotli streams** in PDFs can be read and written with the `brotli` feature.
+- **Images.** `pdfc-jbig2` and `pdfc-jpx` decode every kind of JBIG2 and JPEG 2000 image that PDFs hold.
+
+`docs/PDF20.md` says how much of PDF 2.0 is covered and what is left.
+
+### Changes that can break a build or change a result
+
+- `pdfc_core::EncryptionSettings` has a new public field, `integrity_check`. Code that writes the struct out field by field needs to add it; the constructors, such as `EncryptionSettings::aes256`, are unchanged.
+- `pdfc_core::EncryptionAlgorithm` has a new variant, `Aes256Gcm`. A `match` over every variant needs a new arm.
+- `pdfc_ops::doc::OpenReport` has a new public field, `integrity`.
+- `pdfc_ops::doc::open`, `doc::open_with_password` and `rotate_pdf_right_angle` now refuse a signed PDF with `Unsupported("signed PDF")`, because rewriting it breaks its signatures. 0.1.0 accepted it and left a broken signature behind. To rewrite one anyway, pass `SignaturePolicy::Remove` to `open_with_signatures` or `rotate_pdf_right_angle_with`.
+- `pdfc-ops` refuses an encrypted file whose integrity code does not match, or is missing where the file calls for one.
+- A file saved with AES-256 always allows extraction for accessibility, as PDF 2.0 requires.
+
+### Known limits
+
+- The new signature, AES-GCM and Brotli code is correct against the reference tools but slower than them. `docs/PDF20.md` has the figures.
+- Form filling draws letters outside Western European languages as a question mark for now.
+- Signing draws no visible signature and cannot sign an encrypted file.
+- Tagging an existing PDF proposes tags. A person still has to check them and describe the pictures.
+
+## 0.1.0
+
+First public release: 27 library crates and `pdfc`, which installs them in groups. They read, write, render and convert PDFs, and handle the image, font and archive formats PDFs depend on. The library crates use no third-party code.

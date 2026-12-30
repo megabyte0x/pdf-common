@@ -8,3 +8,7 @@ pdf-common parses untrusted files on users' devices, so every parser treats its 
 - `pdfc-crypto` exists to read and write PDF security handlers and to fingerprint files. MD5 and RC4 are broken and present only because the PDF format requires them. AES uses CPU instructions where available and a bit-sliced fallback, with no secret-indexed table lookups.
 
 Report issues privately to the repository owner.
+
+## Advisories
+
+- **0.1.0, fixed in 0.1.1.** A PDF saved with AES-256, a user password and an empty owner password could be opened with no password. Update to 0.1.1 and encrypt such files again. Details are in [CHANGELOG.md](CHANGELOG.md#security).

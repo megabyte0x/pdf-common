@@ -1,6 +1,6 @@
 # Accessible PDF: PDF/UA and PDF 2.0
 
-> This is newer than the 0.1.0 crates on crates.io. Until the next version, use it from this repository.
+> New in 0.1.1.
 
 An accessible PDF carries a second, hidden description of its pages: which text is a heading, which cells head a table, what a picture shows, and in which order to read it all. Screen readers, reflowing viewers and braille displays use that description, called *tags*. PDF/UA is the ISO standard for getting it right.
 
