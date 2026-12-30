@@ -2,7 +2,7 @@
 
 All crates share one version. Until 1.0 the API can change between versions; changes that can break a build are listed under each version.
 
-## Unreleased
+## 0.2.0
 
 ### Added
 
@@ -25,15 +25,23 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - `metadata::read_object_xmp` and `set_object_xmp` read and write the metadata of a single page, font, image or other object.
 - `pdfc_view::Document::render_pages` draws many pages with one on every thread, which is quicker than one page after another. `RenderOptions::scale` draws a page at an exact scale from its upper left corner.
 
-### Changed
+### Faster and smaller in memory
 
-- **Drawing pages is faster.** On one core of a Linux machine, `pdfc-view` draws pages of 612 real files in less than half the time of 0.1.1 in all, and a typical file in about a sixth less. With several threads in a page the total falls by a third. The most is gained on scans, on pictures with soft edges or many pixels, and on pages with many transparency groups.
-- `pdfc_view::RenderOptions` has a new field, `scale`. Code that names every field has to add it, or end with `..RenderOptions::default()`.
+- **Drawing pages.** On one core of a Linux machine, `pdfc-view` draws 1,757 pages of 613 real files in 7.4 s, where 0.1.1 took 17.4 s; a typical file takes 18% less. With four threads in each page the total falls by 36%. The most is gained on scans, on pictures with soft edges or many pixels, and on pages with many transparency groups.
+- **Opening files.** Loading a document takes 12 to 16% fewer instructions, and a parsed `Document` takes about 30% less memory.
+- **Merging.** `merge_pdfs` holds the parsed objects of one input at a time instead of all inputs, which halves its peak memory on a merge of 589 files. `merge_files` needs a seventeenth.
+- **What grew.** The browser module (`pdfc-wasm`) is 23% larger, 21% compressed, mostly from keeping metadata and portfolios through a merge and from merging with little memory.
+
+### Changes that can break a build or change a result
+
+- **Merged and split files now carry the title, author and other information of their source**, which 0.1.1 left out. That can be personal data. Call `metadata::clear_info` and `metadata::remove_xmp` where it should not travel on.
+- `pdfc_ops::intents::OutputIntent` has two new public fields, `mixing_hints` and `spectral_colorants`, and is no longer `Eq`; it is still `PartialEq`. `intents::NewOutputIntent` has two new public fields, `mixing_hints` and `spectral_data`.
+- `pdfc_render::RenderOptions` has a new public field, `output_intents`, and `pdfc_view::RenderOptions` a new one, `scale`. Code that names every field of these structs has to add them, or end with `..Default::default()`.
+- In `pdfc-sign`, `signing::prepare`, `sign`, `timestamp_document`, `add_validation_data` and `Signature::later_changes` take `impl Into<PdfFile>` instead of `&[u8]`. `&[u8]`, `&Vec<u8>` and `&[u8; N]` compile as before; other types that turned into a slice by themselves, such as `&Box<[u8]>`, need `&file[..]`.
+- `pdfc_sign::signing::sign` refuses to fill a signature field whose seed values it would not keep to, and applies the field's lock. `pdfc-sign` now depends on `pdfc-ops`.
+- `pdfc-render` and `pdfc-view` paint an annotation that names a blend mode with that mode, and `pdfc-render` applies black point compensation where a page asks for it.
 - `pdfc-jpeg` averages the samples of a picture decoded at 1/2, 1/4 or 1/8 size. It used to pick single samples, so thin strokes in scans could vanish. Pictures decoded at these sizes come out a little different than before.
-- `merge_pdfs` holds the parsed objects of one input at a time instead of all inputs. The objects of a merged file come in another order than before.
-- A parsed `Document` takes about 30% less memory, and loading takes about 14% fewer instructions.
-- Files made by merging or splitting now hold the author and other information of their source, which they did not before. Use `metadata::clear_info` and `metadata::remove_xmp` where that is not wanted.
-- `pdfc_sign::signing::sign` now refuses to fill a signature field whose seed values it would not keep to, and applies the field's lock.
+- The objects of a merged file come in another order than before.
 
 ### Fixed
 
