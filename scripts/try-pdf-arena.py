@@ -77,7 +77,7 @@ def run(command, log=None, **options):
         if log:
             with open(path, errors="replace") as out:
                 say("".join(out.readlines()[-15:]))
-        raise SystemExit("failed: %s" % " ".join(command))
+        raise SystemExit("failed: %s" % " ".join(command)[:200])
 
 
 # ------------------------------------------------------------------- set-up
@@ -139,6 +139,26 @@ def pick_seed(asked, new):
     return seed
 
 
+# hostil.py cannot write one of its cases with about every third seed: that one is then as it is without a seed.
+DAMAGED = """
+import struct, sys
+import hostil
+
+def sure(write):
+    def case(**drawn):
+        try:
+            return write(**drawn)
+        except struct.error:
+            return write()
+    return case
+
+for name, (group, about, write) in list(hostil.CASOS.items()):
+    hostil.CASOS[name] = group, about, sure(write)
+sys.argv[0] = "hostil.py"
+hostil.main()
+"""
+
+
 def write_files(python, seed, monsters, answers):
     """The arena's generators, for what is not there yet with this seed."""
     done_path = os.path.join(WORK, "written.json")
@@ -166,7 +186,7 @@ def write_files(python, seed, monsters, answers):
     make("features", "conforme.py", "todos", *s)
     with ThreadPoolExecutor(1) as beside:  # the longest one; it leaves two cores for the others
         everyday_pages = beside.submit(make, "everyday pages", "corrientes.py", *s)
-        make("damaged files", "hostil.py", "todos", *s)
+        make("damaged files", "-c", DAMAGED, "todos", *s)
         make("random damage", "hostil.py", "fuzz", *s)
         make("text", "letras.py", *s)
         for m in monsters:
