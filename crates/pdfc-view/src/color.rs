@@ -50,7 +50,9 @@ pub(crate) struct Tint {
     funcs: Functions,
     // Every colorant is /None: nothing is painted.
     none: bool,
-    lut: OnceLock<Vec<Rgb>>,
+    // For a single ink: its colors in even steps, each worked out when it is
+    // first asked for, since most pages use just a few.
+    lut: OnceLock<Vec<OnceLock<Rgb>>>,
 }
 
 pub(crate) const BLACK: Rgb = [0.0; 3];
@@ -473,15 +475,12 @@ impl Tint {
             return self.exact(c);
         }
         // A single ink: a table is exact enough and much faster.
-        let lut = self.lut.get_or_init(|| {
-            (0..=1024)
-                .map(|i| self.exact(&[f64::from(i) / 1024.0]))
-                .collect()
-        });
+        let lut = self.lut.get_or_init(|| vec![OnceLock::new(); 1025]);
+        let step = |i: usize| *lut[i].get_or_init(|| self.exact(&[i as f64 / 1024.0]));
         let v = c.first().copied().unwrap_or(0.0).max(0.0).min(1.0) * 1024.0;
         let i = (v as usize).min(1023);
         let f = (v - i as f64) as f32;
-        let (a, b) = (lut[i], lut[i + 1]);
+        let (a, b) = (step(i), step(i + 1));
         [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * f)
     }
     fn exact(&self, c: &[f64]) -> Rgb {
