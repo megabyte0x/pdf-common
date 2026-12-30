@@ -19,6 +19,9 @@ use std::time::Instant;
 const PLANES_MAX: usize = 32;
 /// Shapes with a shorter side, in pixels, are not worth a closer look.
 const MEETING_SIDE_MIN: i32 = 8;
+/// Rows painted in a band before what rounding takes is kept: up to there it
+/// does not show.
+const COATS_ROUNDED_MAX: u32 = 128;
 /// Boxes of a band remembered as painted.
 const COVERED_MAX: usize = 1 << 12;
 /// Entries of buffers kept from page to page.
@@ -50,6 +53,9 @@ pub(crate) struct Layer<'o> {
     pending: Vec<Option<(i32, i32, Rgb)>>,
     // Rows painted so far.
     coats: u32,
+    // What rounding took from each byte of paper, in parts of 256. Where
+    // coats lie on coats by the thousand, it adds up.
+    lost: Vec<i8>,
     // On paper: what was painted and may be white.
     covered: Vec<Box4>,
     // Where the pixels of paper go that has an alpha now.
@@ -78,6 +84,7 @@ impl<'o> Layer<'o> {
             look: None,
             pending: Vec::new(),
             coats: 0,
+            lost: Vec::new(),
             covered: Vec::new(),
             under: None,
         }
@@ -133,6 +140,37 @@ impl<'o> Layer<'o> {
         }
     }
 
+    // Mixes one color into paper from pixel `at` on, by coverage.
+    fn coat(&mut self, at: usize, cov: &[f32], color: Rgb, alpha: f32) {
+        self.coats = self.coats.wrapping_add(1);
+        let Some(out) = self.direct.as_deref_mut() else {
+            return;
+        };
+        let bytes = at * 3..(at + cov.len()) * 3;
+        if self.lost.is_empty() && self.coats > COATS_ROUNDED_MAX {
+            self.lost.resize(out.len(), 0);
+        }
+        if let Some(lost) = self.lost.get_mut(bytes.clone()) {
+            blend::exact_rgb(&mut out[bytes], lost, cov, color, alpha);
+        } else {
+            blend::solid_rgb(&mut out[bytes], cov, color, alpha, self.coats);
+        }
+    }
+
+    // Gives pixels of paper from `at` on one color.
+    fn fill(&mut self, at: usize, n: usize, color: Rgb) {
+        let bytes = at * 3..(at + n) * 3;
+        if let Some(lost) = self.lost.get_mut(bytes.clone()) {
+            lost.fill(0);
+        }
+        if let Some(out) = self.direct.as_deref_mut() {
+            blend::fill_rgb(
+                &mut out[bytes],
+                color.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8),
+            );
+        }
+    }
+
     // Gives pixels of a row one color.
     fn cover(&mut self, y: i32, x0: i32, x1: i32, color: Rgb) {
         if x0 >= x1 {
@@ -157,11 +195,8 @@ impl<'o> Layer<'o> {
             return;
         }
         let at = self.at(x0, y);
-        if let Some(out) = self.direct.as_deref_mut() {
-            blend::fill_rgb(
-                &mut out[at * 3..(at + (x1 - x0) as usize) * 3],
-                color.map(|v| (v * 255.0 + 0.5) as u8),
-            );
+        if self.direct.is_some() {
+            self.fill(at, (x1 - x0) as usize, color);
         } else {
             self.buf[at..at + (x1 - x0) as usize].fill([color[0], color[1], color[2], 1.0]);
         }
@@ -738,8 +773,13 @@ impl Painter {
                     let at = layer.at(x, y);
                     layer.coats = layer.coats.wrapping_add(1);
                     let coat = layer.coats;
-                    if let Some(out) = layer.direct.as_deref_mut() {
-                        drops.on(&mut out[at * 3..at * 3 + 3], d.share, coat);
+                    let bytes = at * 3..at * 3 + 3;
+                    if let Some(lost) = layer.lost.get_mut(bytes.clone())
+                        && let Some(out) = layer.direct.as_deref_mut()
+                    {
+                        blend::exact_rgb(&mut out[bytes], lost, &[d.share.min(1.0)], *c, 1.0);
+                    } else if let Some(out) = layer.direct.as_deref_mut() {
+                        drops.on(&mut out[bytes], d.share, coat);
                     }
                 }
             }
@@ -1094,15 +1134,8 @@ impl Painter {
                     limits.apply(r.y, r.x0, r.cov);
                     layer.settle_row(r.y);
                     let at = layer.at(r.x0, r.y);
-                    layer.coats = layer.coats.wrapping_add(1);
-                    if let Some(out) = layer.direct.as_deref_mut() {
-                        blend::solid_rgb(
-                            &mut out[at * 3..(at + r.cov.len()) * 3],
-                            r.cov,
-                            *c,
-                            1.0,
-                            layer.coats,
-                        );
+                    if layer.direct.is_some() {
+                        layer.coat(at, r.cov, *c, 1.0);
                     } else {
                         blend::solid(&mut layer.buf[at..at + r.cov.len()], r.cov, *c, 1.0);
                     }
@@ -1117,7 +1150,7 @@ impl Painter {
     fn text(&mut self, glyphs: &[Glyph], m: &Matrix, b: Box4, emit: &mut impl FnMut(Inked<'_>)) {
         let (size, _) = m.scales();
         let key = [0, 1, 2, 3].map(|i| (m.0[i] as f32).to_bits());
-        let steps = glyphs::steps(size);
+        let steps = glyphs::steps(size, m);
         for g in glyphs {
             let (x, y) = (g.x + self.shift[0], g.y + self.shift[1]);
             if !(x + y).is_finite() || x.abs() > 1e8 || y.abs() > 1e8 {
@@ -1610,24 +1643,14 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
         && look.alpha >= 1.0
         && let (Paint::Solid(c), true) = (&look.paint, l.is_paper())
     {
-        let bytes = c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-        l.coats = l.coats.wrapping_add(1);
         let at = l.at(r.x0, r.y);
-        if let Some(out) = l.direct.as_deref_mut() {
-            let mut from = 0;
-            let end = [r.cov.len() as u32; 2];
-            for f in r.full.iter().chain([&end]) {
-                let (a, b) = (f[0] as usize, f[1] as usize);
-                blend::solid_rgb(
-                    &mut out[(at + from) * 3..(at + a) * 3],
-                    &r.cov[from..a],
-                    *c,
-                    1.0,
-                    l.coats,
-                );
-                blend::fill_rgb(&mut out[(at + a) * 3..(at + b) * 3], bytes);
-                from = b;
-            }
+        let mut from = 0;
+        let end = [r.cov.len() as u32; 2];
+        for f in r.full.iter().chain([&end]) {
+            let (a, b) = (f[0] as usize, f[1] as usize);
+            l.coat(at + from, &r.cov[from..a], *c, 1.0);
+            l.fill(at + a, b - a, *c);
+            from = b;
         }
         if is_white(*c) {
             l.painted(r.y, r.x0, r.x0 + r.cov.len() as i32);
@@ -1706,18 +1729,17 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
         row.resize(n, [0.0; 4]);
         s.row(x0, r.y, cov, row, scratch);
     }
-    if let Some(out) = l.direct.as_deref_mut() {
-        let dst = &mut out[at * 3..(at + n) * 3];
-        match &look.paint {
-            Paint::Solid(c) => {
-                l.coats = l.coats.wrapping_add(1);
-                blend::solid_rgb(dst, cov, *c, look.alpha, l.coats);
-                if is_white(*c) && look.alpha >= 1.0 {
-                    l.painted(r.y, x0, x0 + n as i32);
-                }
-            }
-            Paint::Shader(_) => blend::over_rgb(dst, cov, row, look.alpha),
+    if l.direct.is_some()
+        && let Paint::Solid(c) = &look.paint
+    {
+        l.coat(at, cov, *c, look.alpha);
+        if is_white(*c) && look.alpha >= 1.0 {
+            l.painted(r.y, x0, x0 + n as i32);
         }
+        return;
+    }
+    if let Some(out) = l.direct.as_deref_mut() {
+        blend::over_rgb(&mut out[at * 3..(at + n) * 3], cov, row, look.alpha);
         return;
     }
     if l.simple() && look.blend == Blend::Normal {
