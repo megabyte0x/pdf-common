@@ -14,7 +14,6 @@ while (j:=d.find(b'endstream',i))>=0:
 o=zlib.decompressobj().decompress(d[best[1]:best[1]+best[0]].split(b'\n',1)[1])
 for n,f in (('a',.5),('b',.7),('c',.15)): open('/tmp/%s.bin'%n,'wb').write(o[int(len(o)*f):][:12000000])
 P
-rustc --edition 2024 -O -C target-cpu=native lab/nb.rs -o /tmp/nb && /tmp/nb /tmp/a.bin /tmp/b.bin /tmp/c.bin
 mkdir -p $ARENA/lectores/bin
 if [ ! -x $ARENA/lectores/bin/emipdf ]; then
   L=$PWD/target/pdf-arena/readers; mkdir -p $L; cd $L
