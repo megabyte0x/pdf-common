@@ -24,12 +24,14 @@ the parts, not a final score.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -155,7 +157,34 @@ def write_files(python, seed, monsters, answers):
 # ------------------------------------------------- measuring (inside the venv)
 
 
+def older_python():
+    """Two things the arena's programs use that came with Python 3.10 and 3.11. The one that comes with macOS is 3.9."""
+    folder = tempfile.TemporaryDirectory
+
+    class Folder(folder):
+        def __init__(self, *args, ignore_cleanup_errors=False, **options):
+            super().__init__(*args, **options)
+            self._forgiving = ignore_cleanup_errors
+
+        def cleanup(self):
+            try:
+                super().cleanup()
+            except OSError:
+                if not self._forgiving:
+                    raise
+
+    def file_digest(file, name):
+        digest = hashlib.new(name)
+        for block in iter(lambda: file.read(1 << 20), b""):
+            digest.update(block)
+        return digest
+
+    tempfile.TemporaryDirectory, hashlib.file_digest = Folder, file_digest
+
+
 def measure(seed, monsters):
+    if sys.version_info < (3, 11):
+        older_python()
     sys.path[:0] = [os.path.join(ARENA, "medir"), ARENA]
     os.chdir(ARENA)
     import arena
