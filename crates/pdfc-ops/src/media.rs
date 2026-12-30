@@ -620,16 +620,14 @@ pub fn add_3d_annotation(
     stream_dict.set("Type", Object::name("3D"));
     stream_dict.set("Subtype", Object::name(name.as_bytes()));
     if !options.views.is_empty() {
-        let views = options
-            .views
-            .iter()
-            .map(|view| {
-                let mut dict = Dictionary::with_capacity(2);
-                dict.set("Type", Object::name("3DView"));
-                dict.set("XN", text_object_for(document, view));
-                Object::Dictionary(dict)
-            })
-            .collect::<Vec<_>>();
+        // The model of PDF asks for each view as an object of its own.
+        let mut views = Vec::with_capacity(options.views.len());
+        for view in &options.views {
+            let mut dict = Dictionary::with_capacity(2);
+            dict.set("Type", Object::name("3DView"));
+            dict.set("XN", text_object_for(document, view));
+            views.push(Object::Reference(document.add_object(dict)));
+        }
         stream_dict.set("VA", Object::Array(views));
         stream_dict.set("DV", 0);
     }
@@ -770,9 +768,11 @@ pub fn add_rich_media_annotation(
     let mut configuration = Dictionary::with_capacity(3);
     configuration.set("Type", Object::name("RichMediaConfiguration"));
     configuration.set("Subtype", Object::name(content_name.as_bytes()));
+    // The model of PDF asks for each instance as an object of its own.
+    let instance = document.add_object(instance);
     configuration.set(
         "Instances",
-        Object::Array(vec![Object::Dictionary(instance)]),
+        Object::Array(vec![Object::Reference(instance)]),
     );
     let configuration = document.add_object(configuration);
     let mut content = Dictionary::with_capacity(3);
