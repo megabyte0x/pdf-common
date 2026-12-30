@@ -34,3 +34,4 @@ for p in ms[READERS[0]]:
     a = ms[READERS[0]][p]
     rows = sorted((internet.nota_pagina(a.get(q, 1e9), v), q, a.get(q), v, ms[READERS[-1]][p].get(q)) for q, v in vel.items())
     print('worst', p, [('%.2f' % x[0], *x[1:]) for x in rows[:14]], flush=True)
+print('MS', json.dumps({r: {p: {q: round(v, 2) for q, v in ms[r][p].items()} for p in ms[r]} for r in ms}), flush=True)

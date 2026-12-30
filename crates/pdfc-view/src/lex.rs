@@ -62,11 +62,68 @@ const TENS: [f64; 23] = [
     1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
 ];
 
-/// Reads an ordinary number of up to 15 characters at the start of `s`,
-/// all at once: its value, the same [`number`] finds, and its length.
-/// `None` leaves everything else to [`number`].
+/// Reads an ordinary number of up to 15 characters at the start of `s`: its
+/// value, the same [`number`] finds, and its length. `None` leaves
+/// everything else to [`number`].
 #[inline]
 pub(crate) fn plain_number(s: &[u8]) -> Option<(f64, usize)> {
+    short_number(s).or_else(|| long_number(s))
+}
+
+/// The value of eight digits, the first in the lowest byte, each less than
+/// ten.
+#[inline]
+const fn eight_digits(v: u64) -> u64 {
+    // Pairs of digits, then of pairs, then of fours.
+    let v = v.wrapping_mul(10).wrapping_add(v >> 8) & 0x00ff_00ff_00ff_00ff;
+    let v = v.wrapping_mul(100).wrapping_add(v >> 16) & 0x0000_ffff_0000_ffff;
+    v.wrapping_mul(10_000).wrapping_add(v >> 32) & 0xffff_ffff
+}
+
+/// The digits at the start of `s`, seven at most, and how many they are.
+#[inline]
+fn digits(s: &[u8]) -> Option<(u64, usize)> {
+    const EACH: u64 = u64::from_le_bytes([1; 8]);
+    let t = u64::from_le_bytes(*s.first_chunk()?) ^ (EACH * 0x30);
+    // The top bit of every byte that is no digit.
+    let other = (((t & (EACH * 0x7f)) + EACH * 0x76) | t) & (EACH * 0x80);
+    if other == 0 {
+        return None;
+    }
+    let n = other.trailing_zeros() / 8;
+    // The last digit goes to the last byte, and zeros before the first.
+    Some((eight_digits(t << 1 << (63 - n * 8)), n as usize))
+}
+
+/// Reads a number of up to seven digits before the point and after it.
+#[inline]
+fn short_number(s: &[u8]) -> Option<(f64, usize)> {
+    const POWERS: [u64; 8] = [1, 10, 100, 1000, 10_000, 100_000, 1_000_000, 10_000_000];
+    let neg = *s.first()? == b'-';
+    let s = &s[usize::from(neg)..];
+    let (mut m, mut end) = digits(s)?;
+    let mut scale = 0;
+    if s[end] == b'.' {
+        let (part, n) = digits(&s[end + 1..])?;
+        m = m * POWERS[n & 7] + part;
+        end += 1 + n;
+        scale = n;
+        if end == 1 {
+            return None;
+        }
+    } else if end == 0 {
+        return None;
+    }
+    if matches!(s[end], b'.' | b'-') {
+        return None;
+    }
+    let v = m as f64 / TENS[scale & 7];
+    let v = f64::from_bits(v.to_bits() | u64::from(neg) << 63);
+    Some((v, end + usize::from(neg)))
+}
+
+/// Reads a number of up to 15 characters all at once.
+fn long_number(s: &[u8]) -> Option<(f64, usize)> {
     const EACH: u128 = u128::from_le_bytes([1; 16]);
     let neg = *s.first()? == b'-';
     let s = &s[usize::from(neg)..];
@@ -96,12 +153,7 @@ pub(crate) fn plain_number(s: &[u8]) -> Option<(f64, usize)> {
     }
     // The last digit goes to the last byte, and zeros before the first.
     let d = digits << (128 - n * 8);
-    let eight = |v: u64| {
-        let v = v.wrapping_mul(10).wrapping_add(v >> 8) & 0x00ff_00ff_00ff_00ff;
-        let v = v.wrapping_mul(100).wrapping_add(v >> 16) & 0x0000_ffff_0000_ffff;
-        v.wrapping_mul(10_000).wrapping_add(v >> 32) & 0xffff_ffff
-    };
-    let m = eight(d as u64) * 100_000_000 + eight((d >> 64) as u64);
+    let m = eight_digits(d as u64) * 100_000_000 + eight_digits((d >> 64) as u64);
     // Without branches, since how long numbers are is hard to foresee.
     let v = m as f64 / TENS[scale as usize & 15];
     let v = f64::from_bits(v.to_bits() | u64::from(neg) << 63);
