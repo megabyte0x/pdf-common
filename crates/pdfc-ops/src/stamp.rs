@@ -18,9 +18,8 @@ use crate::doc::{add_content_stream, add_resource, crop_box, rotation, wrap_cont
 use crate::error::{OpsResult, invalid};
 use crate::geom::{Matrix, push_number};
 use crate::labels::page_labels;
-use crate::layers::carry_layers;
 use crate::std14::StandardFont;
-use crate::xobject::{display_matrix, draw_as_one, import_page_mapped, page_to_form};
+use crate::xobject::{PageForm, PageImporter, display_matrix, draw_as_one};
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
@@ -228,7 +227,7 @@ fn expand(stamp: &TextStamp, fields: &Fields<'_>) -> String {
 }
 
 /// Resources a stamp needs on every page, created once per call.
-struct Shared {
+pub(crate) struct Shared {
     font: Option<ObjectId>,
     state: Option<ObjectId>,
     open: Option<ObjectId>,
@@ -236,7 +235,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(
+    pub(crate) fn new(
         document: &mut Document<'_>,
         font: Option<StandardFont>,
         opacity: f64,
@@ -492,9 +491,14 @@ impl Default for PageStamp {
 /// Stamps page `stamp_page` (0-based) of `source` onto the pages at
 /// `indices` (`None`: every page) of `document`, as a shared form `XObject`.
 ///
+/// What the page shows comes along, with the state of its layers. Its
+/// links, notes and form fields do not. To put the pages of `source` on the
+/// pages of `document` one by one, see [`crate::overlay`].
+///
 /// # Errors
 /// [`crate::OpsError::Invalid`] for a missing page, bad placement or a
-/// non-positive scale.
+/// non-positive scale, and [`crate::OpsError::Unsupported`] when `source`
+/// is still encrypted.
 pub fn stamp_page(
     document: &mut Document<'_>,
     source: &Document<'_>,
@@ -502,18 +506,14 @@ pub fn stamp_page(
     indices: Option<&[usize]>,
     options: &PageStamp,
 ) -> OpsResult<()> {
-    options.placement.validate()?;
-    if !(options.scale.is_finite() && options.scale > 0.0) {
-        return Err(invalid("stamp scale must be positive and finite"));
-    }
+    options.validate()?;
     let pages = target_pages(document, indices)?;
-    let (imported, copies) = import_page_mapped(document, source, stamp_page)?;
-    carry_layers(document, source, &copies)?;
-    let form = page_to_form(document, imported)?;
+    let mut importer = PageImporter::new(source)?;
+    let form = importer.form(document, stamp_page)?;
+    importer.finish(document)?;
     if options.placement.opacity < 1.0 {
         draw_as_one(document, form.id);
     }
-    document.objects.remove(&imported);
     let mut shared = Shared::new(
         document,
         None,
@@ -521,43 +521,64 @@ pub fn stamp_page(
         options.placement.underneath,
     );
     for page in pages {
-        let crop = crop_box(document, page);
-        let rotate = rotation(document, page);
-        let (page_w, page_h) = if rotate % 180 == 0 {
-            (crop.width(), crop.height())
-        } else {
-            (crop.height(), crop.width())
-        };
-        let fit = if options.fit {
-            (page_w / form.width_pt).min(page_h / form.height_pt)
-        } else {
-            1.0
-        };
-        let scale = fit * options.scale;
-        let (w, h) = (form.width_pt * scale, form.height_pt * scale);
-        let place = options
-            .placement
-            .matrix(w, h, page_w, page_h, &display_matrix(&crop, rotate));
-        let matrix = Matrix::translate(-form.width_pt / 2.0, -form.height_pt / 2.0)
-            .then(&Matrix::scale(scale, scale))
-            .then(&place);
-        let name = add_resource(document, page, b"XObject", "Xs", Object::Reference(form.id))?;
-        let state = shared.state_name(document, page)?;
-        let mut content = if options.placement.underneath {
-            b"q ".to_vec()
-        } else {
-            b"\nQ\nq ".to_vec()
-        };
-        matrix.push_cm(&mut content);
-        if let Some(state) = state {
-            push_name(&mut content, &state);
-            content.extend_from_slice(b" gs ");
-        }
-        push_name(&mut content, &name);
-        content.extend_from_slice(b" Do Q\n");
-        shared.attach(document, page, content)?;
+        draw_form(document, &mut shared, page, &form, options)?;
     }
     Ok(())
+}
+
+impl PageStamp {
+    pub(crate) fn validate(&self) -> OpsResult<()> {
+        self.placement.validate()?;
+        if !(self.scale.is_finite() && self.scale > 0.0) {
+            return Err(invalid("stamp scale must be positive and finite"));
+        }
+        Ok(())
+    }
+}
+
+/// Draws `form` on `page` as `options` say.
+pub(crate) fn draw_form(
+    document: &mut Document<'_>,
+    shared: &mut Shared,
+    page: ObjectId,
+    form: &PageForm,
+    options: &PageStamp,
+) -> OpsResult<()> {
+    let crop = crop_box(document, page);
+    let rotate = rotation(document, page);
+    let (page_w, page_h) = if rotate % 180 == 0 {
+        (crop.width(), crop.height())
+    } else {
+        (crop.height(), crop.width())
+    };
+    let fit = if options.fit {
+        (page_w / form.width_pt).min(page_h / form.height_pt)
+    } else {
+        1.0
+    };
+    let scale = fit * options.scale;
+    let (w, h) = (form.width_pt * scale, form.height_pt * scale);
+    let place = options
+        .placement
+        .matrix(w, h, page_w, page_h, &display_matrix(&crop, rotate));
+    let matrix = Matrix::translate(-form.width_pt / 2.0, -form.height_pt / 2.0)
+        .then(&Matrix::scale(scale, scale))
+        .then(&place);
+    let name = add_resource(document, page, b"XObject", "Xs", Object::Reference(form.id))?;
+    let state = shared.state_name(document, page)?;
+    let mut content = if options.placement.underneath {
+        b"q ".to_vec()
+    } else {
+        b"\nQ\nq ".to_vec()
+    };
+    matrix.push_cm(&mut content);
+    if let Some(state) = state {
+        push_name(&mut content, &state);
+        content.extend_from_slice(b" gs ");
+    }
+    push_name(&mut content, &name);
+    content.extend_from_slice(b" Do Q\n");
+    shared.attach(document, page, content)
 }
 
 #[cfg(test)]

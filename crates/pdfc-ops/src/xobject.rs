@@ -2,7 +2,7 @@
 //! block of n-up, booklets and PDF watermarks, and importing a page from
 //! another document.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
 
@@ -308,79 +308,184 @@ pub fn import_page(
     source: &Document<'_>,
     page_index: usize,
 ) -> OpsResult<ObjectId> {
-    import_page_mapped(target, source, page_index).map(|(page, _)| page)
-}
-
-/// As [`import_page`]; also returns where each copied object went.
-pub(crate) fn import_page_mapped(
-    target: &mut Document<'_>,
-    source: &Document<'_>,
-    page_index: usize,
-) -> OpsResult<(ObjectId, HashMap<ObjectId, ObjectId>)> {
-    let pages = doc::page_list(source)?;
-    let page = *pages
-        .get(page_index)
-        .ok_or_else(|| invalid(format!("page {page_index} is out of range")))?;
+    let mut importer = PageImporter::new(source)?;
+    let page = importer.page(page_index)?;
     // Remapping can turn a dangling box reference into null and lose the clip.
     visible_box(source, page)?;
     let page_dict = detached_page(source, page)?;
-    let excluded: std::collections::HashSet<ObjectId> = pages.iter().copied().collect();
-    let mut id_map: HashMap<ObjectId, ObjectId> = HashMap::new();
     let new_page = target.new_object_id();
-    id_map.insert(page, new_page);
-    let mut queue: VecDeque<ObjectId> = VecDeque::new();
-    enqueue_references(
-        &Object::Dictionary(page_dict.clone()),
-        &excluded,
-        source,
-        target,
-        &mut id_map,
-        &mut queue,
-    );
-    let mut copied = Vec::new();
-    // Each id is queued once, on its first insertion into `id_map`.
-    while let Some(old) = queue.pop_front() {
-        let Ok(object) = source.get_object(old) else {
-            continue;
-        };
-        enqueue_references(object, &excluded, source, target, &mut id_map, &mut queue);
-        copied.push((old, object.clone().into_owned()));
-    }
-    for (old, mut object) in copied {
-        remap_references(&mut object, &id_map);
-        target.objects.insert(id_map[&old], object);
-    }
-    let mut page_object = Object::Dictionary(page_dict);
-    remap_references(&mut page_object, &id_map);
-    target.objects.insert(new_page, page_object);
-    Ok((new_page, id_map))
+    // What refers to the page, such as its annotations, finds the copy.
+    importer.id_map.insert(page, new_page);
+    importer.copy_onto(target, page_dict, new_page);
+    Ok(new_page)
 }
 
-fn enqueue_references(
-    object: &Object<'_>,
-    excluded: &std::collections::HashSet<ObjectId>,
-    source: &Document<'_>,
-    target: &mut Document<'_>,
-    id_map: &mut HashMap<ObjectId, ObjectId>,
-    queue: &mut VecDeque<ObjectId>,
-) {
+/// The entries of a page that decide how it is drawn.
+const DRAWN: [&[u8]; 6] = [
+    b"MediaBox",
+    b"CropBox",
+    b"Rotate",
+    b"Resources",
+    b"Contents",
+    b"Group",
+];
+
+/// Copies pages of one document into another. An object that several of the
+/// pages use, such as a font, is copied once.
+pub(crate) struct PageImporter<'s, 'a> {
+    source: &'s Document<'a>,
+    pages: Vec<ObjectId>,
+    /// The pages again, which are never copied as part of something else.
+    excluded: HashSet<ObjectId>,
+    /// Where each copied object went.
+    id_map: HashMap<ObjectId, ObjectId>,
+    /// Copies of page content, which only the page copies use.
+    contents: HashSet<ObjectId>,
+    /// The forms made.
+    forms: Vec<ObjectId>,
+}
+
+impl<'s, 'a> PageImporter<'s, 'a> {
+    /// # Errors
+    /// [`crate::OpsError::Invalid`] for a document without pages.
+    pub(crate) fn new(source: &'s Document<'a>) -> OpsResult<Self> {
+        let pages = doc::page_list(source)?;
+        let excluded = pages.iter().copied().collect();
+        Ok(Self {
+            source,
+            pages,
+            excluded,
+            id_map: HashMap::new(),
+            contents: HashSet::new(),
+            forms: Vec::new(),
+        })
+    }
+
+    pub(crate) fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// Page `index` as a form `XObject` of `target`: what [`import_page`]
+    /// followed by [`page_to_form`] makes, without copying what is not
+    /// drawn (annotations, thumbnails, metadata). Call
+    /// [`PageImporter::finish`] after the last page.
+    ///
+    /// # Errors
+    /// [`crate::OpsError::Unsupported`] for a source that is still
+    /// encrypted; otherwise as [`import_page`] and [`page_to_form`].
+    pub(crate) fn form(&mut self, target: &mut Document<'_>, index: usize) -> OpsResult<PageForm> {
+        if self.source.is_encrypted() {
+            return Err(OpsError::Unsupported(
+                "the page to draw is in an encrypted document; open it with its password",
+            ));
+        }
+        let page = self.page(index)?;
+        visible_box(self.source, page)?;
+        let mut whole = detached_page(self.source, page)?;
+        let mut page_dict = Dictionary::with_capacity(DRAWN.len());
+        for key in DRAWN {
+            if let Some(value) = whole.remove(key) {
+                page_dict.set(key, value);
+            }
+        }
+        let imported = target.new_object_id();
+        self.copy_onto(target, page_dict, imported);
+        self.contents.extend(doc::content_ids(target, imported));
+        let form = page_to_form(target, imported);
+        target.objects.remove(&imported);
+        let form = form?;
+        self.forms.push(form.id);
+        Ok(form)
+    }
+
+    /// Takes the layers of the copied pages along, and removes the copies
+    /// of page content that the forms have made superfluous.
+    ///
+    /// # Errors
+    /// When the catalog of `target` cannot be updated.
+    pub(crate) fn finish(self, target: &mut Document<'_>) -> OpsResult<()> {
+        crate::layers::carry_layers(target, self.source, &self.id_map)?;
+        let mut unused = self.contents;
+        // A stream could be page content and something else as well.
+        for copy in self.id_map.values().chain(&self.forms) {
+            if unused.is_empty() {
+                break;
+            }
+            if let Some(object) = target.objects.get(copy) {
+                for_each_reference(object, |id| {
+                    unused.remove(&id);
+                });
+            }
+        }
+        for id in unused {
+            target.objects.remove(&id);
+        }
+        Ok(())
+    }
+
+    fn page(&self, index: usize) -> OpsResult<ObjectId> {
+        let page = self.pages.get(index).copied();
+        page.ok_or_else(|| invalid(format!("page {index} is out of range")))
+    }
+
+    /// Stores `page` as object `new_page` of `target`, with everything it
+    /// reaches that is not there yet.
+    fn copy_onto(
+        &mut self,
+        target: &mut Document<'_>,
+        page: Dictionary<'static>,
+        new_page: ObjectId,
+    ) {
+        let mut page = Object::Dictionary(page);
+        let mut queue: VecDeque<ObjectId> = VecDeque::new();
+        self.enqueue(&page, target, &mut queue);
+        let mut copied = Vec::new();
+        // Each id is queued once, on its first insertion into `id_map`.
+        while let Some(old) = queue.pop_front() {
+            let Ok(object) = self.source.get_object(old) else {
+                continue;
+            };
+            self.enqueue(object, target, &mut queue);
+            copied.push((old, object.clone().into_owned()));
+        }
+        for (old, mut object) in copied {
+            remap_references(&mut object, &self.id_map);
+            target.objects.insert(self.id_map[&old], object);
+        }
+        remap_references(&mut page, &self.id_map);
+        target.objects.insert(new_page, page);
+    }
+
+    fn enqueue(
+        &mut self,
+        object: &Object<'_>,
+        target: &mut Document<'_>,
+        queue: &mut VecDeque<ObjectId>,
+    ) {
+        for_each_reference(object, |id| {
+            let structural = self
+                .source
+                .get_dictionary(id)
+                .is_ok_and(|d| d.has_type(b"Pages") || d.has_type(b"Catalog"));
+            if !self.excluded.contains(&id)
+                && !structural
+                && !self.id_map.contains_key(&id)
+                && self.source.objects.contains_key(&id)
+            {
+                self.id_map.insert(id, target.new_object_id());
+                queue.push_back(id);
+            }
+        });
+    }
+}
+
+/// Calls `visit` for every reference inside `object`.
+fn for_each_reference(object: &Object<'_>, mut visit: impl FnMut(ObjectId)) {
     let mut pending = vec![object];
     // Every node is pushed once.
     while let Some(node) = pending.pop() {
         match node {
-            Object::Reference(id) => {
-                let structural = source
-                    .get_dictionary(*id)
-                    .is_ok_and(|d| d.has_type(b"Pages") || d.has_type(b"Catalog"));
-                if !excluded.contains(id)
-                    && !structural
-                    && !id_map.contains_key(id)
-                    && source.objects.contains_key(id)
-                {
-                    id_map.insert(*id, target.new_object_id());
-                    queue.push_back(*id);
-                }
-            }
+            Object::Reference(id) => visit(*id),
             Object::Array(items) => pending.extend(items.iter()),
             Object::Dictionary(dict) => pending.extend(dict.iter().map(|(_, v)| v)),
             Object::Stream(stream) => pending.extend(stream.dict.iter().map(|(_, v)| v)),
