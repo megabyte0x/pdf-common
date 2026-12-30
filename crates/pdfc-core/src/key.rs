@@ -2,7 +2,31 @@
 
 /// The longest name that is stored inside a [`Key`]. Every key that ISO
 /// 32000-2 defines is shorter.
-const INLINE_BYTES_MAX: usize = 22;
+const INLINE_BYTES_MAX: usize = 23;
+
+/// The length of a name that is stored in place. An enum and not a number:
+/// the values it leaves unused tell the variants of [`Key`] apart, so that
+/// one byte says both where a name is and how long it is.
+#[derive(Clone, Copy)]
+#[rustfmt::skip]
+pub(crate) enum Length {
+    L0, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11,
+    L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23,
+}
+
+impl Length {
+    #[rustfmt::skip]
+    const ALL: [Self; INLINE_BYTES_MAX + 1] = [
+        Self::L0, Self::L1, Self::L2, Self::L3, Self::L4, Self::L5, Self::L6, Self::L7,
+        Self::L8, Self::L9, Self::L10, Self::L11, Self::L12, Self::L13, Self::L14, Self::L15,
+        Self::L16, Self::L17, Self::L18, Self::L19, Self::L20, Self::L21, Self::L22, Self::L23,
+    ];
+
+    /// The length `bytes`, unless a name that long is not stored in place.
+    fn of(bytes: usize) -> Option<Self> {
+        Self::ALL.get(bytes).copied()
+    }
+}
 
 /// A name used as a dictionary key. Nearly all keys are a few bytes long
 /// and a document holds hundreds of thousands of them, so a short key is
@@ -10,7 +34,7 @@ const INLINE_BYTES_MAX: usize = 22;
 #[derive(Clone)]
 pub(crate) enum Key {
     Inline {
-        length: u8,
+        length: Length,
         bytes: [u8; INLINE_BYTES_MAX],
     },
     Heap(Box<[u8]>),
@@ -19,18 +43,14 @@ pub(crate) enum Key {
 // The size of a `Vec` on 64-bit targets. On 32-bit ones a `Vec` takes 12
 // bytes, and with the allocation it points to about as much as a key.
 const _: () = assert!(size_of::<Key>() == 24);
-const _: () = assert!(INLINE_BYTES_MAX <= u8::MAX as usize);
 
 impl Key {
     pub(crate) fn new(name: &[u8]) -> Self {
-        let mut bytes = [0; INLINE_BYTES_MAX];
-        match bytes.get_mut(..name.len()) {
-            Some(room) => {
-                room.copy_from_slice(name);
-                Self::Inline {
-                    length: name.len() as u8,
-                    bytes,
-                }
+        match Length::of(name.len()) {
+            Some(length) => {
+                let mut bytes = [0; INLINE_BYTES_MAX];
+                bytes[..name.len()].copy_from_slice(name);
+                Self::Inline { length, bytes }
             }
             None => Self::Heap(name.into()),
         }
@@ -38,7 +58,7 @@ impl Key {
 
     pub(crate) fn as_slice(&self) -> &[u8] {
         match self {
-            Self::Inline { length, bytes } => &bytes[..usize::from(*length)],
+            Self::Inline { length, bytes } => &bytes[..*length as usize],
             Self::Heap(name) => name,
         }
     }
@@ -48,7 +68,8 @@ impl Key {
     pub(crate) fn is(&self, name: &[u8]) -> bool {
         match self {
             Self::Inline { length, bytes } => {
-                usize::from(*length) == name.len() && bytes.starts_with(name)
+                *length as usize == name.len()
+                    && bytes.iter().zip(name).all(|(own, other)| own == other)
             }
             Self::Heap(own) => **own == *name,
         }
