@@ -489,10 +489,19 @@ fn color_array(color: [f64; 3]) -> Object<'static> {
 /// number or, inside one folder, a name; [`OpsError::Limit`] above the
 /// limits of this module.
 pub fn write_collection(document: &mut Document<'_>, collection: &Collection) -> OpsResult<()> {
-    validate(collection)?;
     if collection.folders.is_some() || collection.colors.is_some() || collection.split.is_some() {
         require_pdf20(document)?;
     }
+    put_collection(document, collection)
+}
+
+/// As [`write_collection`], also for folders, colours and a split view in
+/// an older document: files of version 1.7 have them as an extension.
+pub(crate) fn put_collection(
+    document: &mut Document<'_>,
+    collection: &Collection,
+) -> OpsResult<()> {
+    validate(collection)?;
     let catalog = catalog_id(document)?;
     if let Some(initial) = &collection.initial_document {
         let known = attachment_names(document);
@@ -637,7 +646,7 @@ fn write_folders(document: &mut Document<'_>, root: &Folder) -> ObjectId {
     root_id
 }
 
-fn attachment_names(document: &Document<'_>) -> Vec<String> {
+pub(crate) fn attachment_names(document: &Document<'_>) -> Vec<String> {
     let tree = document
         .catalog()
         .ok()
