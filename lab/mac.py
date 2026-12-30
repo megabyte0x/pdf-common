@@ -8,10 +8,10 @@ print(arena.maquina(), flush=True)
 READERS = [r for r in ('pdf-common', 'emipdf') if os.path.exists(os.path.join(arena.BIN, r))]
 got = collections.defaultdict(list)
 arena.LADO = 992
-for rnd in range(7):
+for rnd in range(5):
     for r in READERS:
         for pdf, n in (('abismo', 1), ('helipuerto', 1)):
-            f = 'out/singularidad_%s.pdf' % pdf
+            f = os.path.join(ARENA, 'out/singularidad_%s.pdf' % pdf)
             if not os.path.exists(f) or pdf == 'helipuerto' and rnd > 1: continue
             st, steps = it.ejecutar_pasos(arena.comando(r, f, '/tmp/x', [n]), 120)
             got[pdf, r].append(round(steps.get(1, 0) + 0 * steps.get('abrir', 0), 3))
