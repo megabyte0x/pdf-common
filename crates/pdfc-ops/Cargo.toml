@@ -21,5 +21,10 @@ pdfc-core.workspace = true
 pdfc-encoding.workspace = true
 pdfc-flate.workspace = true
 
+[dev-dependencies]
+# The tests run what they write through the model check. Path only, so the
+# packaged crate does not wait for pdfc-check to be published.
+pdfc-check = { path = "../pdfc-check" }
+
 [lints]
 workspace = true

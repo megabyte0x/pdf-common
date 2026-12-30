@@ -109,10 +109,12 @@ operation keeps a 2.0 file at 2.0.
   PDF/UA-2 declares 2.0 by itself.
 - **Upgrade:** `pdfc_ops::pdf20::upgrade` declares 2.0 on an existing
   document, moves its Info dictionary to XMP, removes retired keys that carry
-  no information and completes standard 14 fonts. Its report lists the
-  retired features it left in place, such as movie annotations or XFA.
-  `pdfc_ops::pdf20::remove_xfa` takes the XFA data out of a form and keeps
-  its ordinary fields.
+  no information, completes standard 14 fonts and writes the identity glyph
+  map of embedded TrueType-based CID fonts, which 2.0 no longer assumes. Its
+  report lists the retired features it left in place, such as movie
+  annotations or XFA. `pdfc_ops::pdf20::remove_xfa` takes the XFA data out of
+  a form and keeps its ordinary fields. What an upgraded file still breaks
+  is [measured below](#what-the-check-says-about-an-upgrade).
 - **What 2.0 output gets by itself:** a file identifier in the trailer, UTF-8
   text strings where ASCII is not enough, and standard fonts with widths and a
   descriptor. A file below 2.0 is written exactly as before.
@@ -210,7 +212,10 @@ entries highlighted, and check boxes and radio buttons, which are switched to
 the right one of their existing pictures or given a check mark or a dot when
 they have none. Alignment, the colour and size of the field's default
 appearance, automatic font size, background, border and quarter-turn
-rotation are honoured. Push buttons and signature fields are left alone.
+rotation are honoured. A push button or a signature field that has an
+appearance keeps it. One that has none gets one, because PDF 2.0 wants an
+appearance on every widget with an area: the button its frame and caption,
+the unsigned signature field an empty one.
 
 Limits, all reported or documented:
 
@@ -615,6 +620,119 @@ extensions to PDF 2.0 close that gap, and both are here.
   instruction AES-GCM runs at about 2 GiB/s, about a fifth of OpenSSL's
   speed on the same machine. Without those instructions, and on ARM for
   now, a table-free portable multiplier does about 0.25 GiB/s.
+
+## Checking a file against the model
+
+`pdfc-check` checks a loaded document against the object model of PDF: the
+[Arlington PDF Model](https://github.com/pdf-association/arlington-pdf-model)
+of the PDF Association, which lists all 613 objects PDF defines and their
+3,964 keys. It walks from the trailer through everything the model links to,
+decides for each dictionary and array which definition it is, and reports
+where file and model disagree.
+
+```rust
+use pdfc_check::{check, Options, Severity};
+
+# fn demo(doc: &pdfc_core::Document<'_>) {
+let report = check(doc, &Options::default()); // as the version the file declares
+let as_20 = check(doc, &Options::pdf20());    // as PDF 2.0, whatever it declares
+for finding in &report.findings {
+    println!("{finding}");
+}
+assert_eq!(report.conforms(), report.count_of(Severity::Error) == 0);
+# }
+```
+
+A finding names its kind, the way from the trailer, the object number, the
+definition and the key:
+`missing key: trailer/Root/Type (Catalog, object 5 0): Catalog requires the key Type`.
+
+| Kind | Severity | Meaning |
+| --- | --- | --- |
+| missing key | error | A required key is not there (and is not inherited) |
+| wrong type | error | A value has a type the key does not allow |
+| value not allowed | error | A value outside the key's list or range, or a date that is not one |
+| must be indirect, must be direct | error | A value written in place where a reference is required, or the reverse |
+| rule broken | error | A rule the model states for the key does not hold, such as the bits of a flags word |
+| no definition fits | warning | An object is none of the things its key allows, such as an annotation of an unknown kind |
+| deprecated | warning | A key, type or value the file's version has retired |
+| newer than the file | warning | A key, type or value that needs a later version than the file declares |
+| from an extension | note | A key from an extension the file does not declare |
+| not in the model | note | A key the model does not list; PDF allows private keys |
+
+The example `cargo run --release -p pdfc-check --example check -- file.pdf`
+prints a report, and with `--tally` the most frequent findings over many
+files. The model is carried in the crate as one file of 386 KB, rebuilt from
+the Arlington files with `scripts/pdf20-model.py`.
+
+What a clean report means, and what it does not:
+
+- It covers objects: dictionaries, arrays and the dictionaries of streams
+  reached from the trailer. It does not read the bytes of the file (the
+  cross-reference table, the syntax), the inside of streams (page content,
+  fonts, images, metadata), or rules the standard states in words only.
+  Objects nothing points to are not looked at.
+- The model states some rules with functions. The ones about versions,
+  extensions, presence, lengths, bit flags, rectangles and standard fonts are
+  evaluated. A rule that uses another function, or that cannot be decided
+  for the file at hand, is counted in `rules_undecided` and never reported as
+  broken.
+- A form field merged with its widget is checked as both. A name tree or
+  number tree is walked to its values. Where the model says anything goes
+  (private data), the checker does not descend.
+- An encrypted document is checked after decryption. Before it, strings are
+  skipped, part of the file is out of reach, and the report says
+  `still_encrypted`. The model's rule for the length of the password strings
+  does not know revision 7 (AES-GCM) and reports two broken rules on such a
+  file while it is still encrypted.
+- Not compared with another checker: neither the PDF Association's own
+  checker for the model nor veraPDF was available here. The judges were 16
+  tests with one planted fault of every kind, the files our own tests write,
+  and real files, where the two most frequent findings were confirmed by hand
+  in the files.
+
+On the 403 real PDFs of the local collection that load, checked as the
+version each declares: 12 need a password and are not judged; of the other
+391, 280 have no error. All 403 take a little over a second. The most
+frequent errors are destinations written with four entries where five are
+required (one file, 999 times), structure elements without a parent, and
+pages with private application data but no modification date.
+
+The checker found faults in what this repository itself wrote. They are
+fixed, and the tests of `pdfc-ops` now run every file they export through it:
+3D views and rich media instances written in place of objects of their own,
+collection items likewise, associated files without a MIME type or a
+modification date, push buttons and signature fields without an appearance,
+and two gaps in the upgrade (next section).
+
+### What the check says about an upgrade
+
+`crates/pdfc-ops/tests/pdf20_model.rs` upgrades each real file to PDF 2.0
+and checks it before and after. Of 391 files that are not encrypted:
+
+| | Files without errors |
+| --- | --- |
+| As the version they declare | 280 |
+| Checked as PDF 2.0, unchanged | 160 |
+| After `pdf20::upgrade`, as PDF 2.0 | 235 |
+
+So the upgrade brings 75 files up to the 2.0 rules, and 47 that were sound
+as an older version are not sound as 2.0 afterwards. What stands in their
+way, by files:
+
+- 31 files: standard 14 fonts without widths in an encoding the upgrade has
+  no width tables for (the fonts' built-in encoding, Mac Roman, or a list of
+  differences). The upgrade reports them as `fonts_left_incomplete`.
+- Annotations without an appearance, which 2.0 requires: form widgets in 7
+  files, and notes, highlights, ink and polygons in up to 9. The upgrade
+  draws nothing. `forms::generate_appearances` draws the form fields when
+  called; nothing here draws the other kinds.
+- 8 files: an extension declared without the address 2.0 requires for it.
+
+Two gaps the check showed are closed: `/ProcSet` was removed only from
+resource dictionaries that are objects of their own, not from ones written
+inside their page, and embedded TrueType-based CID fonts were left without
+the glyph map 2.0 requires.
 
 ## The speed rule
 

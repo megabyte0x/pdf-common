@@ -1644,6 +1644,7 @@ dependencies = [
  "pdfc-brotli",
  "pdfc-build",
  "pdfc-ccitt",
+ "pdfc-check",
  "pdfc-color",
  "pdfc-compress",
  "pdfc-content",
@@ -1720,6 +1721,7 @@ dependencies = [
  "pdfc-brotli",
  "pdfc-build",
  "pdfc-ccitt",
+ "pdfc-check",
  "pdfc-color",
  "pdfc-compress",
  "pdfc-content",
@@ -1792,6 +1794,13 @@ dependencies = [
 [[package]]
 name = "pdfc-ccitt"
 version = "0.1.0"
+
+[[package]]
+name = "pdfc-check"
+version = "0.1.0"
+dependencies = [
+ "pdfc-core",
+]
 
 [[package]]
 name = "pdfc-color"
@@ -1902,6 +1911,7 @@ name = "pdfc-ops"
 version = "0.1.0"
 dependencies = [
  "pdfc-brotli",
+ "pdfc-check",
  "pdfc-core",
  "pdfc-encoding",
  "pdfc-flate",

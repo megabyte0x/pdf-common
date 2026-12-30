@@ -20,6 +20,8 @@ create = ["dep:pdfc-build"]
 accessibility = ["dep:pdfc-core", "dep:pdfc-ua"]
 # Verify the digital signatures and timestamps of a PDF.
 signatures = ["dep:pdfc-core", "dep:pdfc-sign"]
+# Check a PDF against the object model of PDF 2.0.
+check = ["dep:pdfc-core", "dep:pdfc-check"]
 # Shrink PDFs and convert them to PDF/A.
 compress = ["dep:pdfc-compress"]
 # JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles.
@@ -42,6 +44,7 @@ web = ["dep:pdfc-http", "dep:pdfc-sanitize"]
 pdfc-brotli = { workspace = true, optional = true }
 pdfc-build = { workspace = true, optional = true }
 pdfc-ccitt = { workspace = true, optional = true }
+pdfc-check = { workspace = true, optional = true }
 pdfc-color = { workspace = true, optional = true }
 pdfc-compress = { workspace = true, optional = true }
 pdfc-content = { workspace = true, optional = true }

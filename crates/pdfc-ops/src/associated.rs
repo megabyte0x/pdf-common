@@ -115,9 +115,15 @@ pub struct AssociateOptions {
     pub relationship: Relationship,
     /// `/Desc` of the file specification.
     pub description: Option<String>,
-    /// MIME type, e.g. `text/csv`. PDF 2.0 recommends it for associated
-    /// files, and PDF/A-3 requires it.
+    /// MIME type, e.g. `text/csv`. The model of PDF 2.0 and PDF/A-3 both
+    /// require one for an associated file, so `None` is written as
+    /// `application/octet-stream`, the type for data of no known kind.
     pub mime_type: Option<String>,
+    /// When the file was last changed, as a PDF date
+    /// (`D:20261230101500+05'30'`). The model of PDF 2.0 and PDF/A-3 both
+    /// require it for an associated file; this crate has no clock, so the
+    /// caller supplies it. `None` leaves it out.
+    pub modified: Option<String>,
     /// Also list the file among the document's attachments (the
     /// `/EmbeddedFiles` name tree), so that every reader shows it.
     pub list_as_attachment: bool,
@@ -265,17 +271,41 @@ pub fn associate_file(
     if options.relationship.name().is_empty() {
         return Err(invalid("the relationship name must not be empty"));
     }
+    if let Some(modified) = &options.modified
+        && crate::metadata::pdf_date_to_iso(modified).is_none()
+    {
+        return Err(invalid(
+            "the modification date is not a PDF date (D:YYYYMMDDHHmmSS)",
+        ));
+    }
     let id = target_id(document, target)?;
     dictionary_of_mut(document, id)?;
+    let mime_type = options
+        .mime_type
+        .clone()
+        .unwrap_or_else(|| "application/octet-stream".to_owned());
     let spec = new_file_specification(
         document,
         name,
         data,
         &AttachmentOptions {
             description: options.description.clone(),
-            mime_type: options.mime_type.clone(),
+            mime_type: Some(mime_type),
         },
     )?;
+    if let Some(modified) = &options.modified {
+        let stream = document
+            .get_dictionary(spec)
+            .ok()
+            .and_then(|spec| spec.get(b"EF").and_then(Object::as_dict).ok())
+            .and_then(|files| files.get(b"F").and_then(Object::as_reference).ok());
+        let params = stream
+            .and_then(|stream| document.get_dictionary_mut(stream).ok())
+            .and_then(|stream| stream.get_mut(b"Params").and_then(Object::as_dict_mut).ok());
+        if let Some(params) = params {
+            params.set("ModDate", Object::string_literal(modified.as_bytes()));
+        }
+    }
     document
         .get_dictionary_mut(spec)
         .map_err(|_| invalid("bad file specification"))?

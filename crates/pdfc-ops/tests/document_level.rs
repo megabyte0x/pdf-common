@@ -48,6 +48,17 @@ fn reload(doc: &Document<'_>) -> Document<'static> {
     Document::load(&doc.save_modern()).unwrap().into_owned()
 }
 
+/// What the saved file breaks in the object model of PDF.
+fn model_errors(doc: &Document<'_>) -> Vec<String> {
+    let saved = reload(doc);
+    pdfc_check::check(&saved, &pdfc_check::Options::default())
+        .findings
+        .iter()
+        .filter(|finding| finding.kind.severity() == pdfc_check::Severity::Error)
+        .map(ToString::to_string)
+        .collect()
+}
+
 /// Writes `doc` where an outside checker can pick it up, when asked to.
 fn export(doc: &Document<'_>, file: &str) {
     if let Ok(dir) = std::env::var("PDFC_DOCLEVEL_OUT") {
@@ -64,6 +75,7 @@ fn associated_files_round_trip_on_document_page_and_object() {
         relationship: Relationship::Data,
         description: Some("Figures behind the chart é".into()),
         mime_type: Some("text/csv".into()),
+        modified: Some("D:20261230101500+05'30'".into()),
         list_as_attachment: true,
     };
     let spec = associate_file(
@@ -76,6 +88,7 @@ fn associated_files_round_trip_on_document_page_and_object() {
     .unwrap();
     let source = AssociateOptions {
         relationship: Relationship::Source,
+        modified: Some("D:2026".into()),
         ..AssociateOptions::default()
     };
     associate_file(&mut doc, Target::Page(1), "page2.tex", b"\\TeX", &source).unwrap();
@@ -89,6 +102,7 @@ fn associated_files_round_trip_on_document_page_and_object() {
         .set("KeepImage", Object::Reference(image));
     let other = AssociateOptions {
         relationship: Relationship::Other("ACME_Raw".into()),
+        modified: Some("D:20261230".into()),
         ..AssociateOptions::default()
     };
     associate_file(
@@ -103,6 +117,7 @@ fn associated_files_round_trip_on_document_page_and_object() {
     associate_specification(&mut doc, Target::Page(2), spec).unwrap();
     associate_specification(&mut doc, Target::Page(2), spec).unwrap();
     export(&doc, "associated.pdf");
+    assert_eq!(model_errors(&doc), Vec::<String>::new());
 
     let saved = reload(&doc);
     let all = list_associated_files(&saved);
@@ -179,6 +194,11 @@ fn associated_files_refuse_bad_requests() {
         ..AssociateOptions::default()
     };
     assert!(associate_file(&mut doc, Target::Document, "a", b"x", &unnamed).is_err());
+    let undated = AssociateOptions {
+        modified: Some("yesterday".into()),
+        ..AssociateOptions::default()
+    };
+    assert!(associate_file(&mut doc, Target::Document, "a", b"x", &undated).is_err());
     // An object that is not a file specification.
     let stray = doc.add_object(dict([("Type", name("Font"))]));
     assert!(associate_specification(&mut doc, Target::Document, stray).is_err());
@@ -234,6 +254,7 @@ fn document_parts_round_trip_and_mark_their_pages() {
     let parts = sample_parts();
     write_document_parts(&mut doc, &parts).unwrap();
     export(&doc, "parts.pdf");
+    assert_eq!(model_errors(&doc), Vec::<String>::new());
     let saved = reload(&doc);
     assert_eq!(read_document_parts(&saved).unwrap().unwrap(), parts);
 
@@ -528,6 +549,7 @@ fn collections_round_trip_with_folders_colours_and_items() {
     ];
     write_items(&mut doc, "a.txt", &items).unwrap();
     export(&doc, "collection.pdf");
+    assert_eq!(model_errors(&doc), Vec::<String>::new());
 
     let saved = reload(&doc);
     assert_eq!(read_collection(&saved).unwrap().unwrap(), collection);
@@ -792,6 +814,7 @@ fn requirements_round_trip_and_add_up() {
         add_requirement(&mut doc, requirement).unwrap();
     }
     export(&doc, "requirements.pdf");
+    assert_eq!(model_errors(&doc), Vec::<String>::new());
     let saved = reload(&doc);
     let read = read_requirements(&saved);
     assert_eq!(
@@ -925,6 +948,7 @@ fn viewer_preferences_round_trip_and_keep_other_entries() {
     };
     write_viewer_preferences(&mut doc, &preferences).unwrap();
     export(&doc, "viewer.pdf");
+    assert_eq!(model_errors(&doc), Vec::<String>::new());
     let saved = reload(&doc);
     assert_eq!(read_viewer_preferences(&saved), preferences);
     let dict_now = saved
