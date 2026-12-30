@@ -8,7 +8,7 @@ print(arena.maquina(), flush=True)
 READERS = [r for r in ('pdf-common', 'emipdf') if os.path.exists(os.path.join(arena.BIN, r))]
 got = collections.defaultdict(list)
 arena.LADO = 992
-for rnd in range(5):
+for rnd in range(3):
     for r in READERS:
         for pdf, n in (('abismo', 1),):
             f = os.path.join(ARENA, 'out/singularidad_%s.pdf' % pdf)
@@ -33,5 +33,5 @@ for p in ms[READERS[0]]:
     vel = c['velocidad'][p]
     a = ms[READERS[0]][p]
     rows = sorted((internet.nota_pagina(a.get(q, 1e9), v), q, a.get(q), v, ms[READERS[-1]][p].get(q)) for q, v in vel.items())
-    print('worst', p, [('%.2f' % x[0], *x[1:]) for x in rows[:14]], flush=True)
+    print('worst', p, [('%.2f' % x[0], *x[1:]) for x in rows[:24]], flush=True)
 print('MS', json.dumps({r: {p: {q: round(v, 2) for q, v in ms[r][p].items()} for p in ms[r]} for r in ms}), flush=True)
