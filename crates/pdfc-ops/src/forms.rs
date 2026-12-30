@@ -11,7 +11,10 @@
 //! list, the entries of a list box with the chosen ones highlighted),
 //! and check boxes and radio buttons (switched to the right one of their
 //! existing appearances, or given a check mark or dot when they have
-//! none). Push buttons and signature fields are left alone.
+//! none). A push button or a signature field that has an appearance keeps
+//! it; one that has none gets one, because PDF 2.0 wants an appearance on
+//! every widget with an area: the button its frame and caption, the
+//! unsigned signature field an empty one.
 //!
 //! Text is set in the field's own font when that is one of the standard
 //! 14 fonts with Windows encoding, and in Helvetica otherwise. Characters
@@ -150,8 +153,9 @@ pub struct AppearanceReport {
     pub fields: usize,
     /// Widgets that were drawn or switched to the right state.
     pub widgets_drawn: usize,
-    /// Widgets left alone: push buttons, signature fields, fields of an
-    /// unknown type and widgets without a usable rectangle.
+    /// Widgets left alone: push buttons and signature fields that already
+    /// have an appearance, fields of an unknown kind, and widgets without
+    /// a usable rectangle.
     pub widgets_skipped: usize,
     /// Characters that the font cannot show and that were drawn as `?`.
     pub characters_replaced: usize,
@@ -1115,10 +1119,86 @@ fn draw_terminal(
                 }
             }
         }
-        FieldKind::PushButton | FieldKind::Signature | FieldKind::Unknown => {
+        FieldKind::PushButton => {
+            // A push button shows the same thing whatever happens to the
+            // form, so one that has an appearance keeps it. PDF 2.0 wants
+            // every widget with an area to have one: a button without gets
+            // its frame and its caption.
+            let look = parse_look(terminal.attributes.default_appearance.as_deref());
+            for &widget in &terminal.widgets {
+                let frame = if has_normal_appearance(document, widget) {
+                    None
+                } else {
+                    frame(document, widget)
+                };
+                let Some(frame) = frame else {
+                    tally.skipped += 1;
+                    continue;
+                };
+                let lines = [caption(document, widget)];
+                let job = TextJob {
+                    lines_of: &lines,
+                    highlighted: &[],
+                    multiline: false,
+                    comb: None,
+                    quadding: 1,
+                    list: false,
+                    first_line: 0,
+                };
+                let (font_id, font) = fonts.resolve(document, &look.font_name);
+                let (content, replaced) = text_appearance(&frame, &look, font, &job);
+                let font = Some((look.font_name.as_slice(), font_id));
+                let stream = appearance_stream(document, &frame, content, font);
+                set_normal_appearance(document, widget, Object::Reference(stream));
+                tally.drawn += 1;
+                tally.replaced += replaced;
+            }
+        }
+        FieldKind::Signature => {
+            // A signature draws its own appearance when it is made. Until
+            // then the field shows nothing: an empty appearance says so.
+            for &widget in &terminal.widgets {
+                let frame = if has_normal_appearance(document, widget) {
+                    None
+                } else {
+                    frame(document, widget)
+                };
+                if let Some(frame) = frame {
+                    let stream = appearance_stream(document, &frame, Vec::new(), None);
+                    set_normal_appearance(document, widget, Object::Reference(stream));
+                    tally.drawn += 1;
+                } else {
+                    tally.skipped += 1;
+                }
+            }
+        }
+        FieldKind::Unknown => {
             tally.skipped += terminal.widgets.len();
         }
     }
+}
+
+/// Whether the widget has a normal appearance (`/AP /N`).
+fn has_normal_appearance(document: &Document<'_>, widget: ObjectId) -> bool {
+    document
+        .get_dictionary(widget)
+        .ok()
+        .and_then(|dict| dict.get(b"AP").ok())
+        .and_then(|ap| document.dereference(ap).as_dict().ok())
+        .is_some_and(|ap| ap.has(b"N"))
+}
+
+/// The caption of a push button (`/MK /CA`), empty when it has none.
+fn caption(document: &Document<'_>, widget: ObjectId) -> String {
+    document
+        .get_dictionary(widget)
+        .ok()
+        .and_then(|dict| dict.get(b"MK").ok())
+        .and_then(|mk| document.dereference(mk).as_dict().ok())
+        .and_then(|mk| mk.get(b"CA").ok())
+        .and_then(|caption| document.dereference(caption).as_str().ok())
+        .map(decode_text)
+        .unwrap_or_default()
 }
 
 fn draw_text_widgets(

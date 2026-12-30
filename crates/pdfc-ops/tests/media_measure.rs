@@ -30,6 +30,17 @@ fn reload(doc: &Document<'_>) -> Document<'static> {
     Document::load(&doc.save_modern()).unwrap().into_owned()
 }
 
+/// What the saved file breaks in the object model of PDF.
+fn model_errors(doc: &Document<'_>) -> Vec<String> {
+    let saved = reload(doc);
+    pdfc_check::check(&saved, &pdfc_check::Options::default())
+        .findings
+        .iter()
+        .filter(|finding| finding.kind.severity() == pdfc_check::Severity::Error)
+        .map(ToString::to_string)
+        .collect()
+}
+
 fn export(doc: &Document<'_>, file: &str) {
     if let Ok(dir) = std::env::var("PDFC_MEDIA_OUT") {
         std::fs::write(std::path::Path::new(&dir).join(file), doc.save_modern()).unwrap();
@@ -98,6 +109,7 @@ fn viewports_round_trip_with_scales_maps_and_points() {
     ];
     write_viewports(&mut doc, 1, &viewports).unwrap();
     export(&doc, "viewports.pdf");
+    assert_eq!(model_errors(&doc), Vec::<String>::new());
     let saved = reload(&doc);
     assert_eq!(read_viewports(&saved, 1).unwrap(), viewports);
     assert_eq!(read_viewports(&saved, 0).unwrap().len(), 0);
@@ -292,6 +304,7 @@ fn models_and_rich_media_round_trip_as_data() {
     add_rich_media_annotation(&mut doc, 1, [50.0, 50.0, 350.0, 350.0], &gltf).unwrap();
     add_projection_annotation(&mut doc, 1, [400.0, 50.0, 420.0, 70.0], "Check this edge").unwrap();
     export(&doc, "media.pdf");
+    assert_eq!(model_errors(&doc), Vec::<String>::new());
 
     let saved = reload(&doc);
     // STEP and glTF are declared as extensions, once each.

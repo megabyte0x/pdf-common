@@ -17,6 +17,7 @@ cargo add pdfc --features pdf,read
 | `create` | Build new PDFs with text, drawings, images and fonts, tagged for screen readers if you like | `pdfc-build` |
 | `accessibility` | Read a PDF's tags, check it against PDF/UA, and tag a file that has none (not in 0.1.0 yet) | `pdfc-core`, `pdfc-ua` |
 | `signatures` | Verify the digital signatures and timestamps of a PDF, and sign through a signer of your own (not in 0.1.0 yet) | `pdfc-core`, `pdfc-sign` |
+| `check` | Check a PDF against the object model of PDF 2.0 (not in 0.1.0 yet) | `pdfc-core`, `pdfc-check` |
 | `compress` | Shrink PDFs and convert them to PDF/A | `pdfc-compress` |
 | `images` | JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles | `pdfc-jpeg`, `pdfc-png`, `pdfc-webp`, `pdfc-jpx`, `pdfc-jbig2`, `pdfc-ccitt`, `pdfc-color` |
 | `fonts` | Fonts, text shaping and character encodings | `pdfc-font`, `pdfc-shape`, `pdfc-encoding` |

@@ -34,6 +34,7 @@ fn blank(doc: &mut Document<'_>) -> Object<'static> {
             ("Type", name("XObject")),
             ("Subtype", name("Form")),
             ("BBox", rect([0, 0, 12, 12])),
+            ("Resources", Object::Dictionary(Dictionary::new())),
         ]),
         Vec::new(),
     )))
@@ -250,6 +251,7 @@ fn form_document(version: &str) -> Document<'static> {
             ("T", text("send")),
             ("FT", name("Btn")),
             ("Ff", Object::Integer(1 << 16)),
+            ("MK", Object::Dictionary(dict([("CA", text("Send"))]))),
         ],
         [260, 50, 320, 90],
     ));
@@ -329,6 +331,17 @@ fn state(doc: &Document<'_>, widget: ObjectId) -> String {
 
 fn reload(doc: &Document<'_>) -> Document<'static> {
     Document::load(&doc.save_modern()).unwrap().into_owned()
+}
+
+/// What the saved file breaks in the object model of PDF.
+fn model_errors(doc: &Document<'_>) -> Vec<String> {
+    let saved = reload(doc);
+    pdfc_check::check(&saved, &pdfc_check::Options::default())
+        .findings
+        .iter()
+        .filter(|finding| finding.kind.severity() == pdfc_check::Severity::Error)
+        .map(ToString::to_string)
+        .collect()
 }
 
 fn export(doc: &Document<'_>, file: &str) {
@@ -424,15 +437,29 @@ fn every_field_is_drawn_and_the_flag_goes() {
     set_field(&mut doc, "secret", &FieldValue::Text("hunter2".into())).unwrap();
     let report = generate_appearances(&mut doc).unwrap();
     assert_eq!(report.fields, 13);
-    // 5 text, 2 check boxes, 2 radio buttons, 3 choice fields.
-    assert_eq!(report.widgets_drawn, 12);
-    assert_eq!(
-        report.widgets_skipped, 2,
-        "the signature field and the push button"
-    );
+    // 5 text, 2 check boxes, 2 radio buttons, 3 choice fields, and the
+    // signature field and the push button, which had no appearance.
+    assert_eq!(report.widgets_drawn, 14);
+    assert_eq!(report.widgets_skipped, 0);
     assert_eq!(report.characters_replaced, 0);
     assert!(report.need_appearances_removed);
     export(&doc, "drawn.pdf");
+    // The test document only claims to be PDF 2.0: its two fonts are bare,
+    // as PDF 1.7 allows. Once it is upgraded, the drawn appearances and
+    // everything else pass the model; what is left is the one font the
+    // upgrade cannot complete, because it has no encoding the upgrade knows.
+    let mut upgraded = doc.clone();
+    let upgrade = pdfc_ops::pdf20::upgrade(&mut upgraded).unwrap();
+    assert_eq!(
+        (upgrade.fonts_completed, upgrade.fonts_left_incomplete),
+        (1, 1)
+    );
+    let errors = model_errors(&upgraded);
+    assert_eq!(errors.len(), 4, "{errors:#?}");
+    assert!(
+        errors.iter().all(|error| error.contains("/DR/Font/Odd/")),
+        "{errors:#?}"
+    );
 
     let saved = reload(&doc);
     let form = saved
@@ -513,20 +540,30 @@ fn every_field_is_drawn_and_the_flag_goes() {
         .collect();
     assert_eq!(matrix, [0, 1, -1, 0, 200, 0]);
 
-    // The signature field and the push button were not touched.
-    for untouched in ["sign", "send"] {
-        assert!(
-            !saved
-                .get_dictionary(field(&fields, untouched).id)
-                .unwrap()
-                .has(b"AP")
-        );
-    }
-    // A second pass has no flag left to remove and draws the same.
+    // PDF 2.0 wants an appearance on every widget with an area. The push
+    // button gets its caption, centred; the unsigned signature field an
+    // empty one.
+    let (content, stream) = appearance(&saved, field(&fields, "send").id);
+    assert!(content.contains(&hex("Send")), "{content}");
+    assert!(
+        stream
+            .get(b"Resources")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .has(b"Font")
+    );
+    let (content, stream) = appearance(&saved, field(&fields, "sign").id);
+    assert_eq!(content, "");
+    assert!(stream.has_type(b"XObject"));
+    // A second pass has no flag left to remove, draws the fields with a
+    // value again and leaves the button and the signature field as they are.
     let mut again = saved;
+    let before_send = appearance(&again, field(&fields, "send").id);
     let report = generate_appearances(&mut again).unwrap();
     assert!(!report.need_appearances_removed);
-    assert_eq!(report.widgets_drawn, 12);
+    assert_eq!((report.widgets_drawn, report.widgets_skipped), (12, 2));
+    assert_eq!(appearance(&again, field(&fields, "send").id), before_send);
 }
 
 #[test]

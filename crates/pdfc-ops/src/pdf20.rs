@@ -319,6 +319,9 @@ pub struct UpgradeReport {
     /// Standard 14 fonts left without those entries, because their
     /// encoding is not one the built-in width tables are keyed by.
     pub fonts_left_incomplete: usize,
+    /// Embedded TrueType-based CID fonts given `/CIDToGIDMap /Identity`,
+    /// which PDF 2.0 requires to be written and older versions assume.
+    pub cid_maps_added: usize,
     /// Retired features that are still in the document, by name, with how
     /// often each was seen. They are kept because removing them would
     /// change the document: a reader of PDF 2.0 ignores them.
@@ -397,6 +400,7 @@ pub fn upgrade(document: &mut Document<'_>) -> OpsResult<UpgradeReport> {
     move_info_to_xmp(document, &mut report)?;
     let mut left: HashMap<RetiredFeature, usize> = HashMap::new();
     let mut incomplete_fonts = Vec::new();
+    let mut unmapped_fonts = Vec::new();
     for (&id, object) in &mut document.objects {
         let (dict, is_stream) = match object {
             Object::Dictionary(dict) => (dict, false),
@@ -407,6 +411,23 @@ pub fn upgrade(document: &mut Document<'_>) -> OpsResult<UpgradeReport> {
         note_retired(dict, &mut left);
         if let Some(font) = bare_standard_font(dict) {
             incomplete_fonts.push((id, font));
+        }
+        let cid_true_type = dict.has_type(b"Font")
+            && matches!(dict.get_optional(b"Subtype"), Some(Object::Name(name)) if name == b"CIDFontType2")
+            && !dict.has(b"CIDToGIDMap");
+        if cid_true_type && let Some(descriptor) = dict.get_optional(b"FontDescriptor") {
+            unmapped_fonts.push((id, descriptor.clone().into_owned()));
+        }
+    }
+    for (id, descriptor) in unmapped_fonts {
+        // Only an embedded font has glyph numbers to map to.
+        let embedded = document
+            .dereference(&descriptor)
+            .as_dict()
+            .is_ok_and(|descriptor| descriptor.has(b"FontFile2"));
+        if embedded && let Ok(font) = document.get_dictionary_mut(id) {
+            font.set("CIDToGIDMap", Object::name("Identity"));
+            report.cid_maps_added += 1;
         }
     }
     for (id, font) in incomplete_fonts {
@@ -515,9 +536,13 @@ fn move_info_to_xmp(document: &mut Document<'_>, report: &mut UpgradeReport) -> 
 /// Removes the retired keys that carry no information; returns how many.
 fn remove_retired_keys(dict: &mut Dictionary<'_>, is_stream: bool) -> usize {
     let mut removed = 0;
-    // `/ProcSet` only ever appears in a resource dictionary.
+    // `/ProcSet` only ever appears in a resource dictionary: one that is an
+    // object of its own, or one written inside its page, form or pattern.
     if dict.has(b"ProcSet") && dict.type_name().is_none() {
         removed += usize::from(dict.remove(b"ProcSet").is_some());
+    }
+    if let Ok(Object::Dictionary(resources)) = dict.get_mut(b"Resources") {
+        removed += usize::from(resources.remove(b"ProcSet").is_some());
     }
     let subtype = match dict.get_optional(b"Subtype") {
         Some(Object::Name(name)) => name.as_slice(),

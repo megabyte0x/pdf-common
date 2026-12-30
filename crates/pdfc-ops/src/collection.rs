@@ -797,13 +797,28 @@ pub fn write_items(document: &mut Document<'_>, attachment: &str, items: &[Item]
             dict.set(item.key.as_bytes(), value);
         }
     }
+    // The model of PDF asks for the item dictionary as an object of its
+    // own; an earlier one is reused.
+    let earlier = document
+        .get_dictionary(spec)
+        .ok()
+        .and_then(|spec| spec.get(b"CI").and_then(Object::as_reference).ok());
+    let item = if items.is_empty() {
+        None
+    } else if let Some(id) = earlier {
+        document.objects.insert(id, Object::Dictionary(dict));
+        Some(id)
+    } else {
+        Some(document.add_object(dict))
+    };
     let spec = document
         .get_dictionary_mut(spec)
         .map_err(|_| invalid("bad file specification"))?;
-    if items.is_empty() {
-        spec.remove(b"CI");
-    } else {
-        spec.set("CI", dict);
+    match item {
+        Some(id) => spec.set("CI", Object::Reference(id)),
+        None => {
+            spec.remove(b"CI");
+        }
     }
     Ok(())
 }

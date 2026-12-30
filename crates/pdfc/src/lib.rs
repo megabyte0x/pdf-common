@@ -13,6 +13,7 @@
 //! | `create` | `build` | Build new PDFs with text, drawings, images and fonts, tagged for PDF/UA if wanted |
 //! | `accessibility` | `core`, `ua` | Check PDFs against PDF/UA, the standard for accessible PDF, and read their tags |
 //! | `signatures` | `core`, `sign` | Verify the digital signatures and timestamps of a PDF, and sign through a signer of your own |
+//! | `check` | `core`, `check` | Check a PDF against the object model of PDF 2.0: required keys, types, allowed values, versions |
 //! | `compress` | `compress` | Shrink PDFs and convert them to PDF/A |
 //! | `images` | `jpeg`, `png`, `webp`, `jpx`, `jbig2`, `ccitt`, `color` | JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles |
 //! | `fonts` | `font`, `shape`, `encoding` | Fonts, text shaping and character encodings |
@@ -30,6 +31,8 @@ pub use pdfc_brotli as brotli;
 pub use pdfc_build as build;
 #[cfg(feature = "images")]
 pub use pdfc_ccitt as ccitt;
+#[cfg(feature = "check")]
+pub use pdfc_check as check;
 #[cfg(feature = "images")]
 pub use pdfc_color as color;
 #[cfg(feature = "compress")]
@@ -40,7 +43,8 @@ pub use pdfc_content as content;
     feature = "pdf",
     feature = "read",
     feature = "accessibility",
-    feature = "signatures"
+    feature = "signatures",
+    feature = "check"
 ))]
 pub use pdfc_core as core;
 #[cfg(feature = "pdf")]

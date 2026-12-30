@@ -1,0 +1,15 @@
+[package]
+name = "pdfc-check"
+description = "Checks a PDF against the object model of PDF 2.0 (the Arlington PDF Model): required keys, types, allowed values, versions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+pdfc-core.workspace = true
+
+[lints]
+workspace = true
