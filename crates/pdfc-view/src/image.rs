@@ -736,7 +736,13 @@ impl Converter {
             for (v, t) in t.iter_mut().enumerate().take(1 << depth) {
                 *t = space.rgb(&[at(0, v)]).map(byte);
             }
-            Convert::Table(t)
+            // Scans often name black and white in a roundabout way.
+            if t[..1 << depth].iter().all(|c| c[0] == c[1] && c[0] == c[2]) {
+                channels = 1;
+                Convert::Gray(Box::new(t.map(|c| c[0])))
+            } else {
+                Convert::Table(t)
+            }
         } else if matches!(**space, Space::Rgb) {
             if decode == default && depth == 8 {
                 Convert::Rgb
@@ -769,6 +775,16 @@ impl Converter {
             decode,
             // Made when the first color is looked up: most images never do.
             memo: Vec::new(),
+        }
+    }
+
+    // The two grays of single bits that need nothing else.
+    fn two_tones(&self) -> Option<[f32; 2]> {
+        match &self.kind {
+            Convert::Gray(t) if self.bits == 1 && self.comps == 1 && self.key.is_empty() => {
+                Some([t[0], t[1]].map(f32::from))
+            }
+            _ => None,
         }
     }
 
@@ -1212,13 +1228,19 @@ impl Raw {
     fn turned(self: &Arc<Self>) -> Self {
         let n = self.convert.channels;
         let strips = self.w.div_ceil(TURNED_ROWS);
+        // Single bits stay bits.
+        let bits = self.have >= self.h && self.convert.two_tones().is_some();
         Self {
             w: self.h,
             have: self.w,
             h: self.w,
-            stride: self.h * n,
+            stride: if bits { self.h.div_ceil(8) } else { self.h * n },
             data: Vec::new(),
-            convert: Converter::plain(n),
+            convert: if bits {
+                self.convert.clone()
+            } else {
+                Converter::plain(n)
+            },
             columns: Some(Columns {
                 of: self.clone(),
                 strips: (0..strips).map(|_| OnceLock::new()).collect(),
@@ -1232,19 +1254,64 @@ impl Raw {
             None => &self.data[i * self.stride..][..self.stride],
             Some(c) => {
                 let k = i / TURNED_ROWS;
-                let strip = c.strips[k].get_or_init(|| c.strip(k));
+                let strip = c.strips[k].get_or_init(|| {
+                    if self.convert.bits == 1 {
+                        c.bits(k, self.stride)
+                    } else if self.convert.channels == 1 {
+                        c.strip::<1>(k)
+                    } else {
+                        c.strip::<3>(k)
+                    }
+                });
                 &strip[(i % TURNED_ROWS) * self.stride..][..self.stride]
             }
         }
     }
 }
 
+/// Eight rows of eight bits, the first ones highest, with rows and columns
+/// swapped.
+const fn turn_bits(mut v: u64) -> u64 {
+    let t = (v ^ (v >> 7)) & 0x00AA_00AA_00AA_00AA;
+    v ^= t ^ (t << 7);
+    let t = (v ^ (v >> 14)) & 0x0000_CCCC_0000_CCCC;
+    v ^= t ^ (t << 14);
+    let t = (v ^ (v >> 28)) & 0x0000_0000_F0F0_F0F0;
+    v ^ t ^ (t << 28)
+}
+
 impl Columns {
-    // Some columns of the image as rows.
-    fn strip(&self, k: usize) -> Vec<u8> {
+    // Some columns of an image of single bits as rows of bits.
+    fn bits(&self, k: usize, stride: usize) -> Vec<u8> {
+        let of = &*self.of;
+        let from = k * TURNED_ROWS;
+        let rows = TURNED_ROWS.min(of.w - from);
+        let mut out = vec![0; rows.next_multiple_of(8) * stride];
+        // Eight by eight at a time.
+        for (i, out) in out.chunks_exact_mut(8 * stride).enumerate() {
+            let at = from / 8 + i;
+            for y in 0..stride {
+                let mut b = [0u8; 8];
+                for (j, b) in b.iter_mut().enumerate().take(of.h - y * 8) {
+                    *b = of.row(y * 8 + j)[at];
+                }
+                let v = u64::from_be_bytes(b);
+                if v == 0 {
+                    continue;
+                }
+                for (j, b) in turn_bits(v).to_be_bytes().into_iter().enumerate() {
+                    out[j * stride + y] = b;
+                }
+            }
+        }
+        out
+    }
+
+    // Some columns of the image as rows, with `N` bytes for a pixel.
+    fn strip<const N: usize>(&self, k: usize) -> Vec<u8> {
         let of = &*self.of;
         let mut convert = of.convert.clone();
-        let n = convert.channels;
+        let n = N;
         let from = k * TURNED_ROWS;
         let rows = TURNED_ROWS.min(of.w - from);
         // Whole bytes, since the first column is a multiple of eight.
@@ -1260,8 +1327,13 @@ impl Columns {
                 &mut line,
                 &mut none,
             );
-            for (to, p) in out[y * n..].chunks_mut(of.h * n).zip(line.chunks_exact(n)) {
-                to[..n].copy_from_slice(p);
+            for (to, p) in out[y * n..]
+                .chunks_mut(of.h * n)
+                .zip(line.as_chunks::<N>().0)
+            {
+                if let Some(to) = to.first_chunk_mut::<N>() {
+                    *to = *p;
+                }
             }
         }
         out
@@ -1379,19 +1451,10 @@ impl Sampled {
 impl Sampled {
     // The two grays of an image of single bits that needs nothing else.
     fn two_tones(&self) -> Option<[f32; 2]> {
-        let c = &self.raw.convert;
-        match &c.kind {
-            Convert::Gray(t)
-                if c.bits == 1
-                    && c.comps == 1
-                    && c.key.is_empty()
-                    && self.matte.is_none()
-                    && self.raw.columns.is_none() =>
-            {
-                Some([t[0], t[1]].map(f32::from))
-            }
-            _ => None,
-        }
+        self.raw
+            .convert
+            .two_tones()
+            .filter(|_| self.matte.is_none())
     }
 
     // Averages source rows into the cursor's sum. All rows but the outer two
