@@ -324,13 +324,26 @@ fn at_hand(name: &str) -> Option<Place> {
 
 /// The installed font with the first of several plain names that is found.
 pub(super) fn find(names: &[&str]) -> Option<Arc<Program>> {
+    let place = |n: &&str| at_hand(n).or_else(|| catalog().get(*n).copied());
+    allowed()
+        .then(|| names.iter().find_map(place))
+        .flatten()
+        .and_then(load)
+}
+
+/// A font of the standard families where the system comes with the real ones.
+/// Elsewhere it costs nothing: there is no looking through the folders.
+pub(super) fn find_standard(name: &str) -> Option<Arc<Program>> {
+    let here = cfg!(any(target_os = "macos", target_os = "windows")) && allowed();
+    here.then(|| at_hand(name)).flatten().and_then(load)
+}
+
+fn allowed() -> bool {
+    ALLOWED.load(Ordering::Relaxed)
+}
+
+fn load(place: Place) -> Option<Arc<Program>> {
     static LOADED: OnceLock<Mutex<HashMap<Place, Option<Arc<Program>>>>> = OnceLock::new();
-    if !ALLOWED.load(Ordering::Relaxed) {
-        return None;
-    }
-    let place = names
-        .iter()
-        .find_map(|&n| at_hand(n).or_else(|| catalog().get(n).copied()))?;
     let mut loaded = lock(LOADED.get_or_init(Mutex::default));
     loaded
         .entry(place)
