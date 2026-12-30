@@ -602,12 +602,14 @@ fn only_flate<'a>(doc: &'a Document, s: &Stream) -> Option<&'a [u8]> {
     }
 }
 
-/// Decodes a stream straight into `buffers`, where that is all it takes.
+/// Decodes a stream straight into `buffers`, on up to `threads` threads, where
+/// that is all it takes.
 /// Otherwise, and when the data are damaged, `false`.
 pub(crate) fn decode_buffers(
     doc: &Document,
     s: &Stream,
     max: usize,
+    threads: usize,
     buffers: &mut dyn pdfc_flate::Buffers,
 ) -> bool {
     let options = pdfc_flate::InflateOptions {
@@ -615,8 +617,9 @@ pub(crate) fn decode_buffers(
         verify_checksum: false,
         allow_truncated: true,
     };
-    only_flate(doc, s)
-        .is_some_and(|data| pdfc_flate::zlib_decompress_buffers(data, &options, buffers).is_ok())
+    only_flate(doc, s).is_some_and(|data| {
+        pdfc_flate::zlib_decompress_split(data, &options, threads, buffers).is_ok()
+    })
 }
 
 /// Decodes like [`decode_plain`], handing over the bytes as they come.

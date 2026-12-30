@@ -160,7 +160,8 @@ impl Space {
         Self::load_at(doc, o, resources, 0)
     }
 
-    fn device(name: &[u8]) -> Option<Arc<Self>> {
+    /// One of the spaces that need no resources, by its name.
+    pub(crate) fn device(name: &[u8]) -> Option<&'static Arc<Self>> {
         // Pages with a color for every shape ask for them millions of times.
         static KNOWN: LazyLock<[Arc<Space>; 4]> = LazyLock::new(|| {
             [Space::Gray, Space::Rgb, Space::Cmyk, Space::Pattern(None)].map(Arc::new)
@@ -172,7 +173,7 @@ impl Space {
             b"Pattern" => 3,
             _ => return None,
         };
-        Some(KNOWN[i].clone())
+        Some(&KNOWN[i])
     }
 
     fn load_at(doc: &Document, o: &Obj, resources: Option<&Dict>, depth: u32) -> Option<Arc<Self>> {
@@ -182,7 +183,7 @@ impl Space {
         let o = doc.resolve(o);
         if let Some(name) = o.name() {
             if let Some(s) = Self::device(name) {
-                return Some(s);
+                return Some(s.clone());
             }
             let spaces = doc.get(resources?, b"ColorSpace");
             let named = spaces.dict()?.raw(name)?;
@@ -270,7 +271,7 @@ impl Space {
                 a.get(1)
                     .and_then(|v| Self::load_at(doc, v, resources, depth + 1)),
             ),
-            name => return Self::device(name),
+            name => return Self::device(name).cloned(),
         }))
     }
 

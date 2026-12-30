@@ -3,8 +3,13 @@
 //! The decoded contents are cut into pieces after operators. That a piece
 //! starts between two operators is a guess: whoever runs the pieces in order
 //! checks it, because the piece before says where it really ended.
+//!
+//! Pieces that can be run apart come back as errands: any thread runs them,
+//! and what they paint is handed out in the order they were given.
+use crate::ahead::Plan;
 use crate::doc::Document;
 use crate::filter;
+use crate::interp::{Drawn, Errand};
 use crate::lex::{is_regular, is_space};
 use crate::obj::Stream;
 use crate::sync::lock;
@@ -15,12 +20,14 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-/// Bytes in a piece, but for the last operator.
-const PIECE_BYTES: usize = 192 << 10;
+/// Bytes in a piece, but for the last operator. Tests want many pieces.
+const PIECE_BYTES: usize = if cfg!(test) { 3 << 10 } else { 192 << 10 };
 /// How far back from there to look for the end of an operator.
 const CUT_BYTES: usize = 4096;
 /// Pieces of one stream that may wait to be run.
 const PIECES_MAX: usize = 96;
+/// Errands that may wait to be run, or for the ones before them.
+const ERRANDS_MAX: usize = 32;
 /// Streams decoded at the same time.
 const STREAMS_AHEAD: usize = 4;
 
@@ -48,6 +55,15 @@ pub(crate) struct Piece {
     pub(crate) data: Chunk,
     pub(crate) tape: Tape,
     pub(crate) end: End,
+    pub(crate) plan: Option<Plan>,
+}
+
+/// What comes next for the one who runs the contents.
+pub(crate) enum Next {
+    Piece(Box<Piece>),
+    /// What the first errand painted that has not been handed out.
+    Drawn(Drawn),
+    Nothing,
 }
 
 enum Slot {
@@ -71,6 +87,11 @@ struct State {
     streams: VecDeque<Queue>,
     // How many streams were.
     done: usize,
+    // Errands to run, and what was painted: `None` until it is. The number
+    // of an errand counts from the first one ever.
+    errands: VecDeque<(usize, Errand)>,
+    drawn: VecDeque<Option<Drawn>>,
+    drawn_gone: usize,
     // Buffers to use again.
     bytes: Vec<Vec<u8>>,
     tapes: Vec<Tape>,
@@ -80,6 +101,8 @@ struct State {
 
 pub(crate) struct Feed {
     streams: Vec<Arc<Stream>>,
+    // Whether pieces may be run apart.
+    apart: bool,
     next_stream: AtomicUsize,
     state: Mutex<State>,
     // For those who read pieces, who decode, and who runs them.
@@ -105,14 +128,18 @@ impl Drop for Closer<'_> {
 }
 
 impl Feed {
-    pub(crate) fn new(streams: Vec<Arc<Stream>>) -> Self {
+    pub(crate) fn new(streams: Vec<Arc<Stream>>, apart: bool) -> Self {
         let queues = streams.iter().map(|_| Queue::default()).collect();
         Self {
             streams,
+            apart,
             next_stream: AtomicUsize::new(0),
             state: Mutex::new(State {
                 streams: queues,
                 done: 0,
+                errands: VecDeque::new(),
+                drawn: VecDeque::new(),
+                drawn_gone: 0,
                 bytes: Vec::new(),
                 tapes: Vec::new(),
                 closed: false,
@@ -128,8 +155,9 @@ impl Feed {
         self.streams.len().min(STREAMS_AHEAD)
     }
 
-    /// Decodes streams until there are no more.
-    pub(crate) fn decode(&self, doc: &Document, max: usize) {
+    /// Decodes streams until there are no more, each on up to `threads`
+    /// threads if it is large.
+    pub(crate) fn decode(&self, doc: &Document, max: usize, threads: usize) {
         loop {
             let i = self.next_stream.fetch_add(1, Ordering::Relaxed);
             let Some(s) = self.streams.get(i) else {
@@ -141,7 +169,7 @@ impl Feed {
                 rest: Vec::new(),
                 count: 0,
             };
-            let done = filter::decode_buffers(doc, s, max, &mut pieces);
+            let done = filter::decode_buffers(doc, s, max, threads, &mut pieces);
             let Pieces {
                 mut rest, count, ..
             } = pieces;
@@ -227,15 +255,41 @@ impl Feed {
         None
     }
 
-    // Reads one piece, if there is one to read.
-    fn work<'a>(&'a self, mut state: MutexGuard<'a, State>) -> (MutexGuard<'a, State>, bool) {
+    // Runs an errand or reads a piece, if there is anything to do.
+    fn work<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, State>,
+        run: &mut dyn FnMut(Errand) -> Drawn,
+    ) -> (MutexGuard<'a, State>, bool) {
+        if let Some((number, errand)) = state.errands.pop_front() {
+            drop(state);
+            let mut drawn = run(errand);
+            if let Some(piece) = drawn.piece.take() {
+                self.give_back(piece);
+            }
+            let mut state = lock(&self.state);
+            let at = number - state.drawn_gone;
+            state.drawn[at] = Some(drawn);
+            self.read.notify_all();
+            return (state, true);
+        }
         let Some((stream, number, data, mut tape)) = Self::take(&mut state) else {
             return (state, false);
         };
         drop(state);
         tape.clear();
         let end = tape.read(data.bytes(), 0, usize::MAX, false);
-        let piece = Box::new(Piece { data, tape, end });
+        let plan = if self.apart && end == End::Done {
+            Plan::of(&tape)
+        } else {
+            None
+        };
+        let piece = Box::new(Piece {
+            data,
+            tape,
+            end,
+            plan,
+        });
         let mut state = lock(&self.state);
         if let Some(q) = stream
             .checked_sub(state.done)
@@ -248,45 +302,72 @@ impl Feed {
         (state, true)
     }
 
-    /// Reads pieces until there are no more.
-    pub(crate) fn serve(&self) {
+    /// Reads pieces and runs errands until there are no more.
+    pub(crate) fn serve(&self, run: &mut dyn FnMut(Errand) -> Drawn) {
         let mut state = lock(&self.state);
         while !state.closed {
-            let (s, worked) = self.work(state);
+            let (s, worked) = self.work(state, run);
             state = if worked { s } else { wait(&self.raw, s) };
         }
     }
 
-    /// The next piece to run, in order. Helps reading while it has to wait.
-    pub(crate) fn next(&self) -> Option<Box<Piece>> {
+    /// Has a piece run by any thread.
+    pub(crate) fn send(&self, errand: Errand) {
+        let mut state = lock(&self.state);
+        let number = state.drawn_gone + state.drawn.len();
+        state.drawn.push_back(None);
+        state.errands.push_back((number, errand));
+        drop(state);
+        self.raw.notify_one();
+    }
+
+    /// The next piece to run, in order, or what an errand painted. With
+    /// `finish`, no more pieces until all errands are done. Helps the others
+    /// while it has to wait.
+    pub(crate) fn next(&self, finish: bool, run: &mut dyn FnMut(Errand) -> Drawn) -> Next {
         let mut state = lock(&self.state);
         loop {
-            let q = state.streams.front_mut()?;
-            if matches!(q.slots.front(), Some(Slot::Read(_))) {
-                let slot = q.slots.pop_front();
-                q.gone += 1;
-                drop(state);
-                self.room.notify_all();
-                return match slot {
-                    Some(Slot::Read(p)) => Some(p),
-                    _ => None,
-                };
+            if let Some(Some(_)) = state.drawn.front() {
+                state.drawn_gone += 1;
+                if let Some(Some(drawn)) = state.drawn.pop_front() {
+                    return Next::Drawn(drawn);
+                }
             }
-            if q.slots.is_empty() && q.complete {
-                state.streams.pop_front();
-                state.done += 1;
-                continue;
+            let waiting = state.drawn.len();
+            if finish {
+                if waiting == 0 {
+                    return Next::Nothing;
+                }
+            } else if let Some(q) = state.streams.front_mut() {
+                if waiting < ERRANDS_MAX && matches!(q.slots.front(), Some(Slot::Read(_))) {
+                    let slot = q.slots.pop_front();
+                    q.gone += 1;
+                    drop(state);
+                    self.room.notify_all();
+                    return match slot {
+                        Some(Slot::Read(p)) => Next::Piece(p),
+                        _ => Next::Nothing,
+                    };
+                }
+                if q.slots.is_empty() && q.complete {
+                    state.streams.pop_front();
+                    state.done += 1;
+                    continue;
+                }
+            } else if waiting == 0 {
+                return Next::Nothing;
             }
-            let (s, worked) = self.work(state);
+            let (s, worked) = self.work(state, run);
             state = if worked { s } else { wait(&self.read, s) };
         }
     }
 
     /// Adds the bytes of the next pieces, up to `count`; `false` when there
-    /// are none.
+    /// are none. All errands must be done.
     pub(crate) fn join(&self, data: &mut Cow<'_, [u8]>, count: usize) -> bool {
         for i in 0..count {
-            let Some(p) = self.next() else {
+            // Without errands there is none to run.
+            let Next::Piece(p) = self.next(false, &mut |_| Drawn::default()) else {
                 return i > 0;
             };
             data.to_mut().extend_from_slice(p.data.bytes());

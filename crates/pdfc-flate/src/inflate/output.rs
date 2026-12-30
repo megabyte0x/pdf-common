@@ -30,7 +30,7 @@ const ZERO_STEP_BYTES: usize = 32 << 10;
 
 /// Size of the buffer of an output handed over in parts, which holds the
 /// window and what is decoded until the next part. It fits in the L2 cache.
-const PART_BUFFER_BYTES: usize = 256 << 10;
+pub(super) const PART_BUFFER_BYTES: usize = 256 << 10;
 
 /// Largest piece of a stored block copied before it is checksummed, so the
 /// checksum reads it from the L1 cache.
@@ -112,6 +112,24 @@ impl<'p> Output<'p> {
         let mut out = Self::new(PART_BUFFER_BYTES, limit, adler, None);
         out.parts = Some(parts);
         out
+    }
+
+    /// An output in parts that goes on after `window`, with `limit` bytes at
+    /// most.
+    pub(super) fn after(window: &[u8], limit: usize, parts: Parts<'p>) -> Self {
+        assert!(window.len() <= WINDOW_SIZE_BYTES);
+        let mut out = Self::in_parts(limit.saturating_add(window.len()), false, parts);
+        out.buf.extend_from_slice(window);
+        out.pos = window.len();
+        out.handed = out.pos;
+        out.checked = out.pos;
+        out
+    }
+
+    /// The last 32 KiB, if there are as many.
+    pub(super) fn window(&self) -> Option<&[u8]> {
+        let from = self.pos.checked_sub(WINDOW_SIZE_BYTES)?;
+        Some(&self.buf[from..self.pos])
     }
 
     /// With an output in parts, hands over what is there and keeps only the

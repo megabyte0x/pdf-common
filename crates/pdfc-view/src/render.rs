@@ -34,6 +34,9 @@ const THREADS_MAX: usize = 64;
 const BATCHES_AHEAD: usize = 2;
 /// Painted batches whose memory is kept.
 const BATCHES_SPARE_MAX: usize = BATCHES_AHEAD + 2;
+/// Of batches with room for fewer points, more are kept.
+const BATCH_SMALL_POINTS: usize = 1 << 17;
+const SMALL_SPARE_MAX: usize = 64;
 /// How much more work each batch holds than the one before, and how much is
 /// always enough (counted as in `BATCH_WORK_MIN`).
 const BATCH_WORK_STEP: usize = 1000;
@@ -244,7 +247,8 @@ impl<'b> Stage<'b> {
         if let Some(Job { mut batch, .. }) = Arc::into_inner(job) {
             batch.clear();
             let mut spare = lock(&self.spare);
-            if spare.len() < BATCHES_SPARE_MAX {
+            let small = batch.pts.capacity() < BATCH_SMALL_POINTS && spare.len() < SMALL_SPARE_MAX;
+            if small || spare.len() < BATCHES_SPARE_MAX {
                 spare.push(batch);
             }
         }

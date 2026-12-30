@@ -24,6 +24,7 @@
     // Moved around a lot, and large.
     clippy::vec_box
 )]
+mod ahead;
 mod alike;
 mod blend;
 mod color;

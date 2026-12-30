@@ -312,3 +312,46 @@ pub fn zlib_decompress_buffers(
 ) -> Result<(), InflateError> {
     zlib::decompress_parts(data, options, inflate::Parts::Given(buffers))
 }
+
+/// Decompresses a zlib stream like [`zlib_decompress_buffers`], on up to
+/// `threads` threads besides this one, which takes the output.
+///
+/// Together the threads do more work than one alone, a third more or so, and
+/// hold a few megabytes each. So this pays for streams of many megabytes
+/// that others wait for. Small streams, those whose checksum is to be
+/// verified, and those with nothing but stored or fixed blocks are decoded on
+/// one thread as ever.
+///
+/// # Errors
+///
+/// As [`zlib_decompress_with`].
+///
+/// # Examples
+///
+/// ```
+/// use pdfc_flate::{Buffers, InflateOptions, zlib_compress, zlib_decompress_split};
+///
+/// struct Count(usize);
+/// impl Buffers for Count {
+///     fn fresh(&mut self) -> Vec<u8> {
+///         Vec::new()
+///     }
+///     fn full(&mut self, _: Vec<u8>, new: std::ops::Range<usize>) {
+///         self.0 += new.len();
+///     }
+/// }
+/// let packed = zlib_compress(b"0 0 m 1 1 l S ", 6);
+/// let options = InflateOptions { verify_checksum: false, ..InflateOptions::default() };
+/// let mut count = Count(0);
+/// zlib_decompress_split(&packed, &options, 4, &mut count)?;
+/// assert_eq!(count.0, 14);
+/// # Ok::<(), pdfc_flate::InflateError>(())
+/// ```
+pub fn zlib_decompress_split(
+    data: &[u8],
+    options: &InflateOptions,
+    threads: usize,
+    buffers: &mut dyn Buffers,
+) -> Result<(), InflateError> {
+    zlib::decompress_split(data, options, threads, buffers)
+}
