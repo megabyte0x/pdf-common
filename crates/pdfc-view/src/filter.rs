@@ -424,16 +424,23 @@ impl Source for Predictor<'_> {
                 self.done = true;
             }
             if self.png {
-                if self.prev.len() < self.row {
-                    self.prev.resize(have.max(self.row.min(have + head)), 0);
-                }
                 let bpp = (self.colors * self.bpc).div_ceil(8);
-                unfilter_png(kind, &mut out[at..], &self.prev, bpp);
-                self.prev.clear();
-                self.prev.extend_from_slice(&out[at..]);
+                let (before, row) = out[start..].split_at_mut(at - start);
+                if before.len() >= self.row {
+                    // The row before is still there.
+                    unfilter_png(kind, row, &before[before.len() - self.row..], bpp);
+                } else {
+                    self.prev.resize(self.row.max(have), 0);
+                    unfilter_png(kind, row, &self.prev, bpp);
+                }
             } else {
                 unfilter_tiff(&mut out[at..], self.colors, self.bpc, self.columns);
             }
+        }
+        if self.png && !self.done {
+            // At least one whole row came.
+            self.prev.clear();
+            self.prev.extend_from_slice(&out[out.len() - self.row..]);
         }
         out.len() - start
     }
@@ -600,6 +607,26 @@ fn only_flate<'a>(doc: &'a Document, s: &Stream) -> Option<&'a [u8]> {
     } else {
         None
     }
+}
+
+/// Decodes a stream straight into `buffers`, on up to `threads` threads, where
+/// that is all it takes.
+/// Otherwise, and when the data are damaged, `false`.
+pub(crate) fn decode_buffers(
+    doc: &Document,
+    s: &Stream,
+    max: usize,
+    threads: usize,
+    buffers: &mut dyn pdfc_flate::Buffers,
+) -> bool {
+    let options = pdfc_flate::InflateOptions {
+        max_output: max,
+        verify_checksum: false,
+        allow_truncated: true,
+    };
+    only_flate(doc, s).is_some_and(|data| {
+        pdfc_flate::zlib_decompress_split(data, &options, threads, buffers).is_ok()
+    })
 }
 
 /// Decodes like [`decode_plain`], handing over the bytes as they come.

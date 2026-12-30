@@ -1,7 +1,7 @@
 //! Paints the display list into one band of the page.
 use crate::blend::{self, Source, blended, knocked};
 use crate::color::Rgb;
-use crate::edges::{Edge, FLATNESS, Kept, Sink, Speck, Traced, stroke};
+use crate::edges::{Edge, FLATNESS, Kept, Lines, SHARED_VERBS_MIN, Sink, Speck, Traced, stroke};
 use crate::glyphs;
 use crate::list::{
     BAND_ROWS, Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look,
@@ -20,6 +20,9 @@ use std::time::Instant;
 const PLANES_MAX: usize = 32;
 /// Shapes with a shorter side, in pixels, are not worth a closer look.
 const MEETING_SIDE_MIN: i32 = 8;
+/// Rows painted in a band before what rounding takes is kept: up to there it
+/// does not show.
+const COATS_ROUNDED_MAX: u32 = 128;
 /// Boxes of a band remembered as painted.
 const COVERED_MAX: usize = 1 << 12;
 /// Entries of buffers kept from page to page.
@@ -28,6 +31,30 @@ const KEPT_PIXELS_MAX: usize = 1 << 17;
 const MASKS_MAX: usize = 1 << 14;
 /// Clear layer buffers a thread keeps.
 const POOL_MAX: usize = 16;
+
+/// Items whose small shapes are worked out together.
+pub(crate) const SMALL_ITEMS: usize = 256;
+/// Sides, in pixels, and operators of shapes that count as small.
+const SMALL_SIDE_MAX: i32 = 3;
+const SMALL_VERBS_MAX: usize = 32;
+
+/// The pixels small shapes cover, for a run of items.
+#[derive(Default)]
+pub(crate) struct Small {
+    specks: Vec<Speck>,
+    /// For each item where its specks end, and whether they are all of it.
+    ends: Vec<u32>,
+    ready: Vec<bool>,
+}
+
+impl Small {
+    fn of(&self, i: usize) -> Option<&[Speck]> {
+        // A painter that looks at samples works nothing out.
+        let to = *self.ends.get(i)? as usize;
+        let from = i.checked_sub(1).map_or(0, |i| self.ends[i]) as usize;
+        self.ready[i].then(|| &self.specks[from..to])
+    }
+}
 
 /// One transparency layer of a band.
 ///
@@ -47,12 +74,15 @@ pub(crate) struct Layer<'o> {
     knockout: bool,
     // How the group is painted when it ends; `None` for one that is not
     // worth a layer: its items went to the layer below.
-    look: Option<Look>,
+    look: Option<(Look, Clip)>,
     // On paper: for each row, pixels that are to get one color. It waits
     // here, because what comes next often hides most of it.
     pending: Vec<Option<(i32, i32, Rgb)>>,
     // Rows painted so far.
     coats: u32,
+    // What rounding took from each byte of paper, in parts of 256. Where
+    // coats lie on coats by the thousand, it adds up.
+    lost: Vec<i8>,
     // On paper: what was painted and may be white.
     covered: Vec<Box4>,
     // Where the pixels of paper go that has an alpha now.
@@ -100,6 +130,7 @@ impl<'o> Layer<'o> {
             look: None,
             pending: Vec::new(),
             coats: 0,
+            lost: Vec::new(),
             covered: Vec::new(),
             under: None,
             touched: [0; 4],
@@ -166,6 +197,37 @@ impl<'o> Layer<'o> {
         }
     }
 
+    // Mixes one color into paper from pixel `at` on, by coverage.
+    fn coat(&mut self, at: usize, cov: &[f32], color: Rgb, alpha: f32) {
+        self.coats = self.coats.wrapping_add(1);
+        let Some(out) = self.direct.as_deref_mut() else {
+            return;
+        };
+        let bytes = at * 3..(at + cov.len()) * 3;
+        if self.lost.is_empty() && self.coats > COATS_ROUNDED_MAX {
+            self.lost.resize(out.len(), 0);
+        }
+        if let Some(lost) = self.lost.get_mut(bytes.clone()) {
+            blend::exact_rgb(&mut out[bytes], lost, cov, color, alpha);
+        } else {
+            blend::solid_rgb(&mut out[bytes], cov, color, alpha, self.coats);
+        }
+    }
+
+    // Gives pixels of paper from `at` on one color.
+    fn fill(&mut self, at: usize, n: usize, color: Rgb) {
+        let bytes = at * 3..(at + n) * 3;
+        if let Some(lost) = self.lost.get_mut(bytes.clone()) {
+            lost.fill(0);
+        }
+        if let Some(out) = self.direct.as_deref_mut() {
+            blend::fill_rgb(
+                &mut out[bytes],
+                color.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8),
+            );
+        }
+    }
+
     // Gives pixels of a row one color.
     fn cover(&mut self, y: i32, x0: i32, x1: i32, color: Rgb) {
         if x0 >= x1 {
@@ -190,11 +252,8 @@ impl<'o> Layer<'o> {
             return;
         }
         let at = self.at(x0, y);
-        if let Some(out) = self.direct.as_deref_mut() {
-            blend::fill_rgb(
-                &mut out[at * 3..(at + (x1 - x0) as usize) * 3],
-                color.map(|v| (v * 255.0 + 0.5) as u8),
-            );
+        if self.direct.is_some() {
+            self.fill(at, (x1 - x0) as usize, color);
         } else {
             self.buf[at..at + (x1 - x0) as usize].fill([color[0], color[1], color[2], 1.0]);
         }
@@ -400,6 +459,7 @@ pub(crate) struct Painter {
     raster: Raster,
     edges: Vec<Edge>,
     specks: Vec<Speck>,
+    lines: Lines,
     // The pieces of the stroke these belong to.
     pieces: u32,
     cov: Vec<f32>,
@@ -500,6 +560,7 @@ impl Default for Painter {
             raster: Raster::default(),
             edges: Vec::new(),
             specks: Vec::new(),
+            lines: Lines::default(),
             pieces: 0,
             cov: Vec::new(),
             bytes: Vec::new(),
@@ -564,6 +625,7 @@ impl Painter {
         self.edges.shrink_to(KEPT_PIXELS_MAX);
         self.specks.clear();
         self.specks.shrink_to(KEPT_PIXELS_MAX);
+        self.lines.rest(KEPT_PIXELS_MAX);
         self.raster.rest(KEPT_PIXELS_MAX);
     }
 
@@ -638,12 +700,24 @@ impl Painter {
     }
 
     /// Paints the items of a batch, given by index, onto the layers.
-    pub(crate) fn batch(&mut self, batch: &Batch, which: &[u32], layers: &mut Vec<Layer<'_>>) {
+    pub(crate) fn batch(
+        &mut self,
+        batch: &Batch,
+        which: &[u32],
+        small: &[OnceLock<Small>],
+        layers: &mut Vec<Layer<'_>>,
+    ) {
         for &i in which {
-            if self.met.count > self.enough || self.late(&batch.items[i as usize]) {
+            let i = i as usize;
+            let item = &batch.items[i];
+            if self.met.count > self.enough || self.late(item) {
                 break;
             }
-            self.item(batch, &batch.items[i as usize], layers);
+            let specks = small.get(i / SMALL_ITEMS).and_then(|s| {
+                let s = s.get_or_init(|| self.small(batch, i / SMALL_ITEMS));
+                s.of(i % SMALL_ITEMS)
+            });
+            self.item(batch, item, specks, layers);
         }
         if let Some(l) = layers.last_mut() {
             l.settle();
@@ -673,12 +747,91 @@ impl Painter {
     fn list(&mut self, list: &List, layers: &mut Vec<Layer<'_>>) {
         for b in &list.batches {
             for item in &b.items {
-                self.item(b, item, layers);
+                self.item(b, item, None, layers);
             }
         }
     }
 
-    fn item(&mut self, batch: &Batch, item: &Item, layers: &mut Vec<Layer<'_>>) {
+    /// Works out which pixels small shapes cover, for a run of items. This
+    /// takes longer than painting them, and unlike that it can be done in
+    /// any order.
+    pub(crate) fn small(&mut self, batch: &Batch, run: usize) -> Small {
+        let mut small = Small::default();
+        if self.raster.sampled {
+            return small;
+        }
+        let mut sink = Sink::new([0.0; 4]);
+        sink.edges = std::mem::take(&mut self.edges);
+        sink.small = true;
+        sink.flatness = self.flatness();
+        let items = batch.items.iter().skip(run * SMALL_ITEMS).take(SMALL_ITEMS);
+        for item in items {
+            let from = sink.specks.len();
+            let b = item.bounds;
+            let mut ready = false;
+            if b[2] - b[0] <= SMALL_SIDE_MAX
+                && b[3] - b[1] <= SMALL_SIDE_MAX
+                && let Shape::Fill { geom, even_odd, .. } = &item.shape
+            {
+                let verbs = batch.verbs_of(geom);
+                let parts = verbs.iter().filter(|v| **v == Verb::Move).count();
+                if verbs.len() <= SMALL_VERBS_MAX && parts == 1 {
+                    let m = &batch.matrices[geom.matrix as usize];
+                    sink.start(margin(b));
+                    sink.fill(verbs, batch.pts_of(geom), m, *even_odd);
+                    ready = sink.edges.is_empty();
+                }
+            }
+            if !ready {
+                sink.edges.clear();
+                sink.specks.truncate(from);
+            }
+            small.ready.push(ready);
+            small.ends.push(sink.specks.len() as u32);
+        }
+        small.specks = std::mem::take(&mut sink.specks);
+        self.edges = sink.edges;
+        small
+    }
+
+    // Paints single pixels onto paper.
+    fn drops(&self, layer: &mut Layer<'_>, specks: &[Speck], b: Box4, c: Rgb, limits: &Limits) {
+        let free = limits.none(b);
+        let shift = self.shift.map(|v| v.round() as i32);
+        let drops = blend::Drops::new(c);
+        for d in specks {
+            let (x, y) = (d.x + shift[0], d.y + shift[1]);
+            if x >= b[0] && x < b[2] && y >= b[1] && y < b[3] {
+                let mut cov = [d.share.clamp(0.0, 1.0)];
+                if !free {
+                    limits.apply(y, x, &mut cov);
+                    if cov[0] <= 0.0 {
+                        continue;
+                    }
+                }
+                let at = layer.at(x, y);
+                layer.coats = layer.coats.wrapping_add(1);
+                let coat = layer.coats;
+                let bytes = at * 3..at * 3 + 3;
+                if let Some(lost) = layer.lost.get_mut(bytes.clone())
+                    && let Some(out) = layer.direct.as_deref_mut()
+                {
+                    drops.exact(&mut out[bytes], lost, cov[0]);
+                } else if let Some(out) = layer.direct.as_deref_mut() {
+                    drops.on(&mut out[bytes], cov[0], coat);
+                }
+            }
+        }
+    }
+
+    // `specks` are the pixels of an item that is small, if they are known.
+    fn item(
+        &mut self,
+        batch: &Batch,
+        item: &Item,
+        specks: Option<&[Speck]>,
+        layers: &mut Vec<Layer<'_>>,
+    ) {
         if layers.len() == 1
             && layers[0].is_paper()
             && match &item.shape {
@@ -694,7 +847,9 @@ impl Painter {
         }
         match &item.shape {
             Shape::Push(g) => {
-                self.push(g, &batch.looks[item.look as usize], item.bounds, layers);
+                let look = &batch.looks[item.look as usize];
+                let clip = &batch.clips[look.clip as usize];
+                self.push(g, (look, clip), item.bounds, layers);
                 return;
             }
             Shape::Pop => {
@@ -729,7 +884,7 @@ impl Painter {
             self.shift = keep;
             return;
         }
-        let limits = self.limits(&look.clip, look.mask.as_ref(), b);
+        let limits = self.limits(&batch.clips[look.clip as usize], look.mask.as_ref(), b);
         let Some(layer) = layers.last_mut() else {
             return;
         };
@@ -786,25 +941,16 @@ impl Painter {
             self.scratch = scratch;
             return;
         }
-        if let (Shape::Dots(range), Paint::Solid(c)) = (&item.shape, &look.paint)
+        let specks = match &item.shape {
+            Shape::Dots(r) => Some(&batch.dots[r[0] as usize..r[1] as usize]),
+            _ => specks,
+        };
+        if let (Some(specks), Paint::Solid(c)) = (specks, &look.paint)
             && look.alpha >= 1.0
             && look.blend == Blend::Normal
             && layer.is_paper()
-            && limits.none(b)
         {
-            let shift = self.shift.map(|v| v.round() as i32);
-            let drops = blend::Drops::new(*c);
-            for d in &batch.dots[range[0] as usize..range[1] as usize] {
-                let (x, y) = (d.x + shift[0], d.y + shift[1]);
-                if x >= b[0] && x < b[2] && y >= b[1] && y < b[3] {
-                    let at = layer.at(x, y);
-                    layer.coats = layer.coats.wrapping_add(1);
-                    let coat = layer.coats;
-                    if let Some(out) = layer.direct.as_deref_mut() {
-                        drops.on(&mut out[at * 3..at * 3 + 3], d.share, coat);
-                    }
-                }
-            }
+            self.drops(layer, specks, b, *c, &limits);
             self.row = row;
             self.scratch = scratch;
             return;
@@ -963,7 +1109,11 @@ impl Painter {
         self.pieces = 0;
         let r = self.region;
         let one = r[1].div_euclid(BAND_ROWS) == (r[3] - 1).div_euclid(BAND_ROWS);
-        if self.shift == [0.0; 2] && one && (bounds[1] < r[1] || bounds[3] > r[3]) {
+        if self.shift == [0.0; 2]
+            && one
+            && (bounds[1] < r[1] || bounds[3] > r[3])
+            && verbs.len() > SHARED_VERBS_MIN
+        {
             let all = kept.get_or_init(|| Traced::new(geom, verbs));
             let part = |(g, k): &'_ (Geom, OnceLock<Kept>)| {
                 k.get_or_init(|| {
@@ -992,9 +1142,11 @@ impl Painter {
         let mut s = Sink::new(margin(b));
         s.edges = std::mem::take(&mut self.edges);
         s.specks = std::mem::take(&mut self.specks);
+        s.lines = std::mem::take(&mut self.lines);
         trace(&mut s, geom, self.shift);
         self.edges = s.edges;
         self.specks = s.specks;
+        self.lines = s.lines;
         self.pieces = s.pieces;
     }
 
@@ -1158,15 +1310,8 @@ impl Painter {
                     limits.apply(r.y, r.x0, r.cov);
                     layer.settle_row(r.y);
                     let at = layer.at(r.x0, r.y);
-                    layer.coats = layer.coats.wrapping_add(1);
-                    if let Some(out) = layer.direct.as_deref_mut() {
-                        blend::solid_rgb(
-                            &mut out[at * 3..(at + r.cov.len()) * 3],
-                            r.cov,
-                            *c,
-                            1.0,
-                            layer.coats,
-                        );
+                    if layer.direct.is_some() {
+                        layer.coat(at, r.cov, *c, 1.0);
                     } else {
                         blend::solid(&mut layer.buf[at..at + r.cov.len()], r.cov, *c, 1.0);
                     }
@@ -1181,7 +1326,7 @@ impl Painter {
     fn text(&mut self, glyphs: &[Glyph], m: &Matrix, b: Box4, emit: &mut impl FnMut(Inked<'_>)) {
         let (size, _) = m.scales();
         let key = [0, 1, 2, 3].map(|i| (m.0[i] as f32).to_bits());
-        let steps = glyphs::steps(size);
+        let steps = glyphs::steps(size, m);
         for g in glyphs {
             let (x, y) = (g.x + self.shift[0], g.y + self.shift[1]);
             if !(x + y).is_finite() || x.abs() > 1e8 || y.abs() > 1e8 {
@@ -1325,7 +1470,7 @@ impl Painter {
         let region = parent.map_or(self.region, |p| p.bounds);
         let s = self.shift;
         let to = Matrix::translate(s[0], s[1]);
-        let bounds = match &node.shape {
+        let bounds = match &node.shape.0 {
             ClipShape::Path { path, matrix, .. } => matrix.then(&to).bounds(path.bounds()),
             ClipShape::Glyphs(g) => {
                 let mut b = crate::path::EMPTY;
@@ -1350,7 +1495,7 @@ impl Painter {
             };
         }
         let flatness = self.flatness();
-        let even_odd = match &node.shape {
+        let even_odd = match &node.shape.0 {
             ClipShape::Path {
                 path,
                 matrix,
@@ -1362,7 +1507,7 @@ impl Painter {
                     matrix: 0,
                 };
                 self.gather(
-                    &node.edges,
+                    &node.shape.1,
                     &geom,
                     &path.verbs,
                     region_of(bounds),
@@ -1498,7 +1643,13 @@ impl Painter {
 
     // ---------------------------------------------------------- groups
 
-    fn push(&mut self, g: &Group, look: &Look, bounds: Box4, layers: &mut Vec<Layer<'_>>) {
+    fn push(
+        &mut self,
+        g: &Group,
+        (look, clip): (&Look, &Clip),
+        bounds: Box4,
+        layers: &mut Vec<Layer<'_>>,
+    ) {
         let Some(top) = layers.last_mut() else {
             return;
         };
@@ -1507,7 +1658,7 @@ impl Painter {
         let b = if hollow(b) { [0; 4] } else { b };
         let shape = top.knockout || !top.shape.is_empty();
         let mut l = self.layer(b);
-        l.look = Some(look.clone());
+        l.look = Some((look.clone(), clip.clone()));
         l.knockout = g.knockout;
         if shape {
             l.shape.resize(l.pixels(), 0.0);
@@ -1546,7 +1697,7 @@ impl Painter {
             return;
         };
         l.settle();
-        let (Some(look), Some(parent)) = (&l.look, layers.last_mut()) else {
+        let (Some((look, clip)), Some(parent)) = (&l.look, layers.last_mut()) else {
             return;
         };
         // Where nothing was painted there is nothing to add.
@@ -1557,7 +1708,7 @@ impl Painter {
         }
         parent.settle();
         parent.touch(b);
-        let limits = self.limits(&look.clip, look.mask.as_ref(), b);
+        let limits = self.limits(clip, look.mask.as_ref(), b);
         let w = (b[2] - b[0]) as usize;
         let free = limits.none(b);
         let mut taken: Vec<Px> = std::mem::take(&mut self.row);
@@ -1700,24 +1851,14 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
         && look.alpha >= 1.0
         && let (Paint::Solid(c), true) = (&look.paint, l.is_paper())
     {
-        let bytes = c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-        l.coats = l.coats.wrapping_add(1);
         let at = l.at(r.x0, r.y);
-        if let Some(out) = l.direct.as_deref_mut() {
-            let mut from = 0;
-            let end = [r.cov.len() as u32; 2];
-            for f in r.full.iter().chain([&end]) {
-                let (a, b) = (f[0] as usize, f[1] as usize);
-                blend::solid_rgb(
-                    &mut out[(at + from) * 3..(at + a) * 3],
-                    &r.cov[from..a],
-                    *c,
-                    1.0,
-                    l.coats,
-                );
-                blend::fill_rgb(&mut out[(at + a) * 3..(at + b) * 3], bytes);
-                from = b;
-            }
+        let mut from = 0;
+        let end = [r.cov.len() as u32; 2];
+        for f in r.full.iter().chain([&end]) {
+            let (a, b) = (f[0] as usize, f[1] as usize);
+            l.coat(at + from, &r.cov[from..a], *c, 1.0);
+            l.fill(at + a, b - a, *c);
+            from = b;
         }
         if is_white(*c) {
             l.painted(r.y, r.x0, r.x0 + r.cov.len() as i32);
@@ -1796,18 +1937,17 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
         row.resize(n, [0.0; 4]);
         s.row(x0, r.y, cov, row, scratch);
     }
-    if let Some(out) = l.direct.as_deref_mut() {
-        let dst = &mut out[at * 3..(at + n) * 3];
-        match &look.paint {
-            Paint::Solid(c) => {
-                l.coats = l.coats.wrapping_add(1);
-                blend::solid_rgb(dst, cov, *c, look.alpha, l.coats);
-                if is_white(*c) && look.alpha >= 1.0 {
-                    l.painted(r.y, x0, x0 + n as i32);
-                }
-            }
-            Paint::Shader(_) => blend::over_rgb(dst, cov, row, look.alpha),
+    if l.direct.is_some()
+        && let Paint::Solid(c) = &look.paint
+    {
+        l.coat(at, cov, *c, look.alpha);
+        if is_white(*c) && look.alpha >= 1.0 {
+            l.painted(r.y, x0, x0 + n as i32);
         }
+        return;
+    }
+    if let Some(out) = l.direct.as_deref_mut() {
+        blend::over_rgb(&mut out[at * 3..(at + n) * 3], cov, row, look.alpha);
         return;
     }
     if l.simple() && look.blend == Blend::Normal {

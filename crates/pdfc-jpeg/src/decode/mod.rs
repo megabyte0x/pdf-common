@@ -21,6 +21,7 @@ mod render;
 mod restart;
 mod scan_group;
 mod sequential;
+mod split;
 mod types;
 mod upsample;
 
@@ -38,6 +39,7 @@ use progressive::Coefficients;
 use render::{Layout, Renderer};
 use restart::Entropy;
 use sequential::BlockSink;
+use split::Split;
 
 impl BlockSink for Renderer<'_> {
     #[inline(always)]
@@ -131,17 +133,19 @@ fn has_avx2() -> bool {
 }
 
 /// Threads to decode with.
-fn thread_count(options: &DecodeOptions, layout: &Layout, frame: &Frame) -> usize {
+fn thread_count(options: &DecodeOptions, layout: &Layout, frame: &Frame, bytes: usize) -> usize {
     if cfg!(target_family = "wasm") || frame.mcus_y < 2 {
         return 1;
     }
     // The output size decides: with little to transform and convert, as
     // in a scaled decode, handing blocks to helpers costs more than it
-    // saves.
+    // saves. That is different when all threads take part in the decoding.
+    let split =
+        frame.coding != Coding::Progressive && !layout.dc_only() && bytes >= split::SPLIT_BYTES_MIN;
     let (width, height) = layout.size();
     let pixels = width.saturating_mul(height);
     let wanted = match options.threads {
-        0 if pixels < bands::PARALLEL_PIXELS_MIN => 1,
+        0 if pixels < bands::PARALLEL_PIXELS_MIN && !split => 1,
         0 => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
         n => n,
     };
@@ -189,7 +193,7 @@ pub(crate) fn decode_with(
         && first_scan.components.len() == frame.components.len();
     let adobe = metadata.adobe_transform.is_some();
     let mut layout = Layout::new(&frame, space, adobe, options);
-    let threads = thread_count(options, &layout, &frame);
+    let threads = thread_count(options, &layout, &frame, data.len());
     let stored = !streaming || threads > 1;
     let needed = memory_needed(&frame, &layout, threads, stored);
     if needed > options.limits.max_memory_bytes {
@@ -201,6 +205,12 @@ pub(crate) fn decode_with(
         && threads > 1
         && frame.components.len() > 1
         && needed.saturating_add(scan_group::TABLE_COPY_BYTES) <= options.limits.max_memory_bytes;
+    // The scan on several threads, when the budget also covers its
+    // coefficients.
+    let split = streaming
+        && !layout.dc_only()
+        && needed.saturating_add(data.len() as u64 * split::BYTES_PER_BYTE)
+            <= options.limits.max_memory_bytes;
     let (width, height) = layout.size();
     let mut pixels = output_buffer(height * layout.line_bytes())?;
     let job = Job {
@@ -210,7 +220,7 @@ pub(crate) fn decode_with(
         strict: options.strict,
         threads,
         simd,
-        grouped,
+        grouped: grouped || split,
     };
     let warnings = if streaming {
         decode_streaming(&job, &mut layout, &mut pixels)?
@@ -235,8 +245,9 @@ struct Job<'a> {
     strict: bool,
     threads: usize,
     simd: bool,
-    /// Decode the scans of a progressive frame in groups, the scans of
-    /// different components on different threads (see [`scan_group`]).
+    /// Decode the entropy-coded data on several threads: the scans of
+    /// different components of a progressive frame (see [`scan_group`]), or
+    /// the parts of the one scan of a sequential frame (see [`split`]).
     grouped: bool,
 }
 
@@ -283,6 +294,19 @@ fn decode_streaming(
     }
     let layout = &*layout;
     if job.threads > 1 {
+        if job.grouped
+            && let Some(split) = Split::new(parser.data, frame, scan, tables, job.threads)
+        {
+            return bands::decode_split(
+                frame,
+                layout,
+                pixels,
+                job.threads,
+                job.simd,
+                (scan, &split),
+                &|collector| scan_into(job, collector),
+            );
+        }
         return bands::decode_streaming(
             frame,
             layout,

@@ -26,10 +26,12 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - **Pairing two files page by page.** `overlay_pages` in `pdfc-ops` draws page 1 of one document over or under page 1 of another, and so on; `overlay_pairs` takes any pairs you list. When the overlay runs out of pages the rest stay as they are, or get its last page, or start again from its first. Fonts and pictures that several pages share are copied once. Links, notes and form fields of the overlaid pages are not carried over.
 - **Turning chosen pages.** `rotate_pages` in `pdfc-ops` turns some or all pages of an opened document, by an angle or to one. It takes password-protected and repaired files, which `rotate_pdf_right_angle` refuses.
 - `pdfc_view::Document::render_pages` draws many pages with one on every thread, which is quicker than one page after another. `RenderOptions::scale` draws a page at an exact scale from its upper left corner.
+- `pdfc_flate::zlib_decompress_split` unpacks one large stream on several threads, and `zlib_decompress_buffers` hands over the buffers it unpacks into, without a copy. Both are for streams of many megabytes that others wait for.
 
 ### Changed
 
 - **Drawing pages is faster.** On one core of a Linux machine, `pdfc-view` draws pages of 612 real files in less than half the time of 0.1.1 in all, and a typical file in about a sixth less. With several threads in a page the total falls by a third. The most is gained on scans, on pictures with soft edges or many pixels, and on pages with many transparency groups.
+- **Heavy pages use every core.** `pdfc-view` unpacks and reads the contents of large pages, decodes large JPEG and JPEG 2000 pictures, and works out small shapes on all threads. A plan with millions of shapes that took 1.7 seconds to show on an M2 Pro Mac takes 0.4. On a Mac it also opens fewer font files to find the fonts of a page.
 - `pdfc_view::RenderOptions` has a new field, `scale`. Code that names every field has to add it, or end with `..RenderOptions::default()`.
 - `pdfc-jpeg` averages the samples of a picture decoded at 1/2, 1/4 or 1/8 size. It used to pick single samples, so thin strokes in scans could vanish. Pictures decoded at these sizes come out a little different than before.
 - `merge_pdfs` holds the parsed objects of one input at a time instead of all inputs. The objects of a merged file come in another order than before.
@@ -39,6 +41,7 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 
 ### Fixed
 
+- `pdfc-view` paints no form or Type 3 glyph inside itself. Damaged files that do this could take half a minute.
 - A stream that names its own crypt filter is encrypted the way a reader decrypts it. Before, its content came back unreadable from `save_encrypted`.
 - ICC profiles whose tables do not start at a multiple of four bytes are read. Twelve profiles in our real files are like that.
 - `viewer::read_viewer_preferences` reads preferences that are stored as references.

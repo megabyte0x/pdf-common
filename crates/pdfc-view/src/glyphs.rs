@@ -22,13 +22,16 @@ pub(crate) const STEP: usize = 8;
 /// Pixels a glyph may reach from its origin.
 const SIDE_MAX: i32 = 4096;
 
-/// Outline, matrix, and place within a pixel in quarters.
+/// Outline, matrix, and place within a pixel in steps.
 pub(crate) type Key = (usize, [u32; 4], u8, u8);
 
 /// Steps within a pixel that glyphs are placed to: the larger they are, the
-/// less a fraction of a pixel shows.
-pub(crate) fn steps(size: f64) -> f64 {
-    if size <= 20.0 {
+/// less a fraction of a pixel shows, and the more a mask of their own costs.
+/// Slanted text is rare, and hardly two of its glyphs fall alike.
+pub(crate) fn steps(size: f64, m: &Matrix) -> f64 {
+    if !m.is_rectilinear() {
+        32.0
+    } else if size <= 20.0 {
         4.0
     } else if size <= 40.0 {
         2.0

@@ -30,13 +30,13 @@ const ZERO_STEP_BYTES: usize = 32 << 10;
 
 /// Size of the buffer of an output handed over in parts, which holds the
 /// window and what is decoded until the next part. It fits in the L2 cache.
-const PART_BUFFER_BYTES: usize = 256 << 10;
+pub(super) const PART_BUFFER_BYTES: usize = 256 << 10;
 
 /// Largest piece of a stored block copied before it is checksummed, so the
 /// checksum reads it from the L1 cache.
 const STORED_PIECE_BYTES: usize = 16 << 10;
 
-// `copy_match` moves the first 64 bytes of a far match unconditionally and
+// `copy_match` moves the first 32 bytes of a far match unconditionally and
 // a minimal match is three bytes long, so the slack must cover the rest.
 const _: () = assert!(SLACK_BYTES >= 64);
 const _: () = assert!(CAPACITY_MIN <= CAPACITY_INITIAL_MAX);
@@ -45,8 +45,13 @@ const _: () = assert!(
     2 * WINDOW_SIZE_BYTES + STORED_PIECE_BYTES + FAST_ROOM_BYTES + SLACK_BYTES <= PART_BUFFER_BYTES
 );
 
-/// Callback that takes the output in parts: see [`crate::zlib_decompress_parts`].
-pub(crate) type Parts<'p> = &'p mut dyn FnMut(&[u8]);
+/// Who takes the output in parts.
+pub(crate) enum Parts<'p> {
+    /// See [`crate::zlib_decompress_parts`].
+    Lent(&'p mut dyn FnMut(&[u8])),
+    /// See [`crate::zlib_decompress_buffers`].
+    Given(&'p mut dyn crate::Buffers),
+}
 
 /// Decompressed bytes plus write cursor.
 pub(super) struct Output<'p> {
@@ -109,6 +114,24 @@ impl<'p> Output<'p> {
         out
     }
 
+    /// An output in parts that goes on after `window`, with `limit` bytes at
+    /// most.
+    pub(super) fn after(window: &[u8], limit: usize, parts: Parts<'p>) -> Self {
+        assert!(window.len() <= WINDOW_SIZE_BYTES);
+        let mut out = Self::in_parts(limit.saturating_add(window.len()), false, parts);
+        out.buf.extend_from_slice(window);
+        out.pos = window.len();
+        out.handed = out.pos;
+        out.checked = out.pos;
+        out
+    }
+
+    /// The last 32 KiB, if there are as many.
+    pub(super) fn window(&self) -> Option<&[u8]> {
+        let from = self.pos.checked_sub(WINDOW_SIZE_BYTES)?;
+        Some(&self.buf[from..self.pos])
+    }
+
     /// With an output in parts, hands over what is there and keeps only the
     /// window, once the buffer is nearly full. The checksum must be up to
     /// date.
@@ -120,9 +143,20 @@ impl<'p> Output<'p> {
         if self.pos + room <= PART_BUFFER_BYTES {
             return;
         }
-        parts(&self.buf[self.handed..self.pos]);
         let gone = self.pos - WINDOW_SIZE_BYTES;
-        self.buf.copy_within(gone..self.pos, 0);
+        match parts {
+            Parts::Lent(part) => {
+                part(&self.buf[self.handed..self.pos]);
+                self.buf.copy_within(gone..self.pos, 0);
+            }
+            Parts::Given(buffers) => {
+                let mut next = buffers.fresh();
+                next.resize(PART_BUFFER_BYTES, 0);
+                next[..WINDOW_SIZE_BYTES].copy_from_slice(&self.buf[gone..self.pos]);
+                let full = std::mem::replace(&mut self.buf, next);
+                buffers.full(full, self.handed..self.pos);
+            }
+        }
         self.pos = WINDOW_SIZE_BYTES;
         self.handed = self.pos;
         self.checked = self.pos;
@@ -135,7 +169,12 @@ impl<'p> Output<'p> {
         if let Some(parts) = &mut self.parts
             && self.handed < self.pos
         {
-            parts(&self.buf[self.handed..self.pos]);
+            match parts {
+                Parts::Lent(part) => part(&self.buf[self.handed..self.pos]),
+                Parts::Given(buffers) => {
+                    buffers.full(std::mem::take(&mut self.buf), self.handed..self.pos);
+                }
+            }
         }
         self.adler.map(|adler| adler.finalize())
     }
@@ -336,20 +375,20 @@ pub(super) fn copy_match(buf: &mut [u8], pos: usize, dist: usize, len: usize) ->
     let end = pos + len;
     if dist >= 16 {
         // Every 16-byte read ends at or before the write position, so it
-        // only sees finished output. Writes may spill up to 63 bytes past
+        // only sees finished output. Writes may spill up to 31 bytes past
         // `end`, into slack that later writes overwrite. Most matches are
-        // at most 64 bytes long and take exactly four moves with no
+        // at most 32 bytes long and take exactly two moves with no
         // data-dependent branch.
         let src = pos - dist;
-        // One range check covers all four moves: `window` is `dist + 64`
+        // One range check covers both moves: `window` is `dist + 32`
         // bytes long.
-        let window = &mut buf[src..pos + 64];
-        for k in 0..4 {
+        let window = &mut buf[src..pos + 32];
+        for k in 0..2 {
             let word = load16(window, 16 * k);
             window[dist + 16 * k..dist + 16 * k + 16].copy_from_slice(&word);
         }
-        if len > 64 {
-            copy_long(buf, src + 64, pos + 64, end);
+        if len > 32 {
+            copy_long(buf, src + 32, pos + 32, end);
         }
     } else if dist >= 8 {
         let mut src = pos - dist;

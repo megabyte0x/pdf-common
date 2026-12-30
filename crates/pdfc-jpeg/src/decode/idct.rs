@@ -314,11 +314,28 @@ pub(crate) fn idct(
     match (size, support) {
         (8, Support::Quarter) => idct_8x8::<true>(coefficients, quant, out, stride),
         (8, _) => idct_8x8::<false>(coefficients, quant, out, stride),
+        _ => idct_small(coefficients, support, quant, size, out, stride),
+    }
+}
+
+/// [`idct`] for blocks of 4×4 and 2×2 samples. On its own, so that whole
+/// blocks do not pay for the size of its code.
+#[inline(never)]
+fn idct_small(
+    coefficients: &[i16; 64],
+    support: Support,
+    quant: &[u16; 64],
+    size: usize,
+    out: &mut [u8],
+    stride: usize,
+) {
+    match (size, support) {
         (4, Support::Quarter) => {
             idct_reduced::<4, 4>(coefficients, quant, &REDUCED_4, out, stride);
         }
         (4, _) => idct_reduced::<4, 8>(coefficients, quant, &REDUCED_4, out, stride),
-        (2, Support::Quarter) => {
+        (_, Support::Quarter) => {
+            assert_eq!(size, 2);
             idct_reduced::<2, 4>(coefficients, quant, &REDUCED_2, out, stride);
         }
         _ => {
