@@ -22,6 +22,13 @@ const PLAIN_EDGES_MAX: usize = 128;
 /// Slices are halved at crossings down to this height.
 const SLICE_MIN: f32 = 1.0 / 16.0;
 
+/// Coverage that shows, and how far from all of a pixel is all of it.
+const LEAST: f32 = 0.000_5;
+const SLACK: f32 = 0.002;
+
+/// Rows of shapes up to this many pixels wide are looked at as a whole.
+const NARROW: usize = 24;
+
 /// What is narrower than this many pixels cannot be sampled well.
 const THIN: f32 = 1.5;
 
@@ -40,9 +47,13 @@ pub(crate) struct Raster {
     ended: Vec<Active>,
     spans: Vec<[i32; 2]>,
     flat: Vec<f32>,
-    // Where the edges of a plain row are, and what is inside between them.
+    // Where the edges of a row are, the columns that hold something, and
+    // those of them that hold all: from the first column of the shape.
     parts: Vec<[u32; 2]>,
+    segments: Vec<[u32; 2]>,
     full: Vec<[u32; 2]>,
+    // The last ones within a segment, from its start.
+    inner: Vec<[u32; 2]>,
     slice: Vec<Cross>,
     grid: Vec<i32>,
     /// The shape hardly ever overlaps itself: try the quick way first.
@@ -151,7 +162,7 @@ fn clamp(row: &mut [f32]) -> bool {
         *c = c.max(0.0).min(1.0);
         most = most.max(*c);
     }
-    most > 0.000_5
+    most > LEAST
 }
 
 impl Raster {
@@ -335,45 +346,44 @@ impl Raster {
             if count == 0 && specks.is_empty() {
                 continue;
             }
-            if self.plain
-                && specks.is_empty()
-                && count <= PLAIN_EDGES_MAX
-                && let Some((from, to)) = self.plain_row(top)
-            {
-                if from < to {
-                    emit(Piece::Row(Row {
-                        y: y0 + r as i32,
-                        x0: x0 + from as i32,
-                        cov: &mut self.cov[from..to],
-                        full: &self.full,
-                    }));
-                }
+            if self.plain && specks.is_empty() && count <= PLAIN_EDGES_MAX && self.plain_row(top) {
+                self.show(y0 + r as i32, x0, &mut emit);
                 self.pending.retain(|e| e.bottom > bottom);
                 continue;
             }
-            if count >= GRID_EDGES_MIN {
+            let grid = count >= GRID_EDGES_MIN;
+            if w <= NARROW {
+                self.parts.clear();
+                self.parts.push([0, w as u32]);
+            } else if specks.is_empty() {
+                // Counted on a grid an edge may round into the next column.
+                self.find_parts(top, if grid { 3 } else { 2 });
+            }
+            if grid {
                 self.grid_row(even_odd, top);
             } else {
                 self.row(even_odd, top);
             }
+            if specks.is_empty() {
+                self.add_up();
+                self.show(y0 + r as i32, x0, &mut emit);
+                self.live.retain(|e| e.bottom > bottom);
+                self.pending.retain(|e| e.bottom > bottom);
+                continue;
+            }
             // From border areas to coverage.
             let mut sum = 0.0;
-            let mut any = false;
             for (c, a) in self.cov.iter_mut().zip(&mut self.acc) {
                 sum += *a;
                 *a = 0.0;
                 *c = sum.clamp(0.0, 1.0);
-                any |= *c > 0.000_5;
             }
             self.acc[w] = 0.0;
             self.acc[w + 1] = 0.0;
-            if !specks.is_empty() {
-                for (c, s) in self.cov.iter_mut().zip(&self.specks[r * w..]) {
-                    *c += s;
-                }
-                any = clamp(&mut self.cov);
+            for (c, s) in self.cov.iter_mut().zip(&self.specks[r * w..]) {
+                *c += s;
             }
-            if any {
+            if clamp(&mut self.cov) {
                 emit(Piece::Row(Row {
                     y: y0 + r as i32,
                     x0,
@@ -440,11 +450,108 @@ impl Raster {
         true
     }
 
+    // Finds the columns in which edges change the coverage of a row, from
+    // left to right: from the leftmost of each to `beyond` the rightmost.
+    fn find_parts(&mut self, top: f32, beyond: u32) {
+        let bottom = top + 1.0;
+        let max = self.cov.len() as f32;
+        self.parts.clear();
+        for e in self.live.iter().chain(&self.pending) {
+            let (a, b) = (e.top.max(top), e.bottom.min(bottom));
+            if b > a {
+                let (p, q) = (e.at(a), e.at(b));
+                let from = p.min(q).clamp(0.0, max) as u32;
+                let to = p.max(q).clamp(0.0, max) as u32 + beyond;
+                self.parts.push([from, to]);
+            }
+        }
+        if !self.parts.is_sorted() {
+            self.parts.sort_unstable();
+        }
+    }
+
+    // From border areas to coverage, only where there are edges and what
+    // they enclose.
+    fn add_up(&mut self) {
+        let w = self.cov.len();
+        self.segments.clear();
+        self.full.clear();
+        let Some(mut at) = self.parts.first().map(|p| (p[0] as usize).min(w)) else {
+            return;
+        };
+        let (mut sum, mut most, mut start) = (0.0f32, 0.0f32, at);
+        let end = [w as u32; 2];
+        for &[a, b] in self.parts.iter().chain([&end]) {
+            let (a, b) = ((a as usize).min(w), (b as usize).min(w));
+            if a > at {
+                // Nothing changes between two edges.
+                let c = sum.clamp(0.0, 1.0);
+                if c > LEAST {
+                    self.cov[at..a].fill(c);
+                    most = most.max(c);
+                    if c > 1.0 - SLACK {
+                        self.full.push([at as u32, a as u32]);
+                    }
+                } else {
+                    if most > LEAST {
+                        self.segments.push([start as u32, at as u32]);
+                    }
+                    start = a;
+                    most = 0.0;
+                }
+                at = a;
+            }
+            if b > at {
+                for (c, a) in self.cov[at..b].iter_mut().zip(&mut self.acc[at..b]) {
+                    sum += *a;
+                    *a = 0.0;
+                    *c = sum.clamp(0.0, 1.0);
+                    most = most.max(*c);
+                }
+                at = b;
+            }
+        }
+        if most > LEAST {
+            self.segments.push([start as u32, at as u32]);
+        }
+        self.acc[w] = 0.0;
+        self.acc[w + 1] = 0.0;
+    }
+
+    // Tells of the segments of a row.
+    fn show(&mut self, y: i32, x0: i32, emit: &mut impl FnMut(Piece<'_>)) {
+        if let [[a, b]] = self.segments[..]
+            && self.full.is_empty()
+        {
+            emit(Piece::Row(Row {
+                y,
+                x0: x0 + a as i32,
+                cov: &mut self.cov[a as usize..b as usize],
+                full: &[],
+            }));
+            return;
+        }
+        let mut full = self.full.iter().peekable();
+        for &[a, b] in &self.segments {
+            self.inner.clear();
+            while let Some(f) = full.next_if(|f| f[0] < b) {
+                if f[0] >= a {
+                    self.inner.push([f[0] - a, f[1] - a]);
+                }
+            }
+            emit(Piece::Row(Row {
+                y,
+                x0: x0 + a as i32,
+                cov: &mut self.cov[a as usize..b as usize],
+                full: &self.inner,
+            }));
+        }
+    }
+
     // Adds up what each edge gives to a row, whatever their order. That is
-    // the coverage as long as nothing is inside twice or inside out; `None`
-    // when something is. Tells which columns hold all of it.
-    fn plain_row(&mut self, top: f32) -> Option<(usize, usize)> {
-        const SLACK: f32 = 0.002;
+    // the coverage as long as nothing is inside twice or inside out; `false`
+    // when something is.
+    fn plain_row(&mut self, top: f32) -> bool {
         let bottom = top + 1.0;
         let w = self.cov.len();
         let max = w as f32;
@@ -468,18 +575,27 @@ impl Raster {
             }
         }
         self.full.clear();
-        let Some(from) = self.parts.first().map(|p| p[0] as usize) else {
-            return Some((0, 0));
+        self.segments.clear();
+        let Some(mut at) = self.parts.first().map(|p| (p[0] as usize).min(w)) else {
+            return true;
         };
         let (mut sum, mut lo, mut hi) = (0.0f32, 0.0f32, 0.0f32);
-        let mut at = from;
-        for &[a, b] in &self.parts {
-            let (a, b) = (a as usize, (b as usize).min(w));
+        let mut start = at;
+        // What is left at the end belongs to a shape cut at the right.
+        let end = [w as u32; 2];
+        for &[a, b] in self.parts.iter().chain([&end]) {
+            let (a, b) = ((a as usize).min(w), (b as usize).min(w));
             if a > at {
                 // Nothing changes between two edges.
-                self.cov[at..a].fill(sum.abs());
-                if sum.abs() > 1.0 - SLACK {
-                    self.full.push([(at - from) as u32, (a - from) as u32]);
+                let c = sum.abs();
+                if c > SLACK {
+                    self.cov[at..a].fill(c);
+                    if c > 1.0 - SLACK {
+                        self.full.push([at as u32, a as u32]);
+                    }
+                } else {
+                    self.segments.push([start as u32, at as u32]);
+                    start = a;
                 }
                 at = a;
             }
@@ -494,16 +610,12 @@ impl Raster {
                 at = b;
             }
         }
+        if at > start {
+            self.segments.push([start as u32, at as u32]);
+        }
         self.acc[w] = 0.0;
         self.acc[w + 1] = 0.0;
-        let to = at;
-        // What is left at the end belongs to a shape cut at the right.
-        let once = (lo > -SLACK && hi < 1.0 + SLACK) || (hi < SLACK && lo > -1.0 - SLACK);
-        if sum.abs() > SLACK && to < w {
-            self.cov[to..].fill(sum.abs());
-            return once.then_some((from, w));
-        }
-        once.then_some((from, to))
+        (lo > -SLACK && hi < 1.0 + SLACK) || (hi < SLACK && lo > -1.0 - SLACK)
     }
 
     // Pixels that are to be averaged can do with fewer.

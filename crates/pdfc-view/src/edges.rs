@@ -46,6 +46,8 @@ pub(crate) struct Kept {
     specks: Vec<Speck>,
     speck_ends: Vec<u32>,
     first: i32,
+    /// The pieces a stroke was made of.
+    pub(crate) pieces: u32,
 }
 
 /// Shapes with fewer edges than this are not sorted into bands.
@@ -120,6 +122,7 @@ impl Kept {
             specks: sorted_specks,
             speck_ends,
             first,
+            pieces: 0,
         }
     }
 
@@ -207,6 +210,9 @@ pub(crate) struct Sink {
     pub(crate) flatness: f64,
     // The visible box, with a margin.
     clip: [f64; 4],
+    /// The pieces of the strokes so far. They lie on top of each other: only
+    /// one alone covers nothing twice.
+    pub(crate) pieces: u32,
 }
 
 impl Sink {
@@ -218,6 +224,7 @@ impl Sink {
             last: ([0.0; 4], 0.0),
             flatness: FLATNESS,
             clip,
+            pieces: 0,
         }
     }
 
@@ -573,6 +580,14 @@ impl StrokeStyle {
     }
 }
 
+/// Segments of a gently curved line painted as one.
+const STRIP_SEGMENTS_MAX: usize = 64;
+/// Points of a closed line painted as what lies between two outlines.
+const RING_POINTS_MIN: usize = 6;
+const RING_POINTS_MAX: usize = 512;
+/// Pixels by which kinds of joins may differ and still look alike.
+const JOIN_SLACK: f64 = 0.06;
+
 struct Stroker<'a> {
     sink: &'a mut Sink,
     m: Matrix,
@@ -582,6 +597,8 @@ struct Stroker<'a> {
     miter: f64,
     // Radians between the points of round joins.
     step: f64,
+    // The cosine of a turn so slight that all kinds of joins look alike.
+    slight: f64,
     poly: Vec<[f64; 2]>,
 }
 
@@ -611,6 +628,7 @@ impl Stroker<'_> {
         if area < 0.0 {
             self.poly.reverse();
         }
+        self.sink.pieces += 1;
         self.sink.polygon(&self.poly);
         self.poly.clear();
     }
@@ -708,7 +726,13 @@ impl Stroker<'_> {
     // Strokes one polyline without repeated points. `smooth[i]` tells that
     // point i lies inside a curve.
     fn polyline(&mut self, pts: &[[f64; 2]], smooth: &[bool], closed: bool) {
+        // A line that ends where it began and goes on from there looks the
+        // same open or closed.
         let n = pts.len();
+        let ends_meet = !closed && self.cap != Cap::Square && pts[0] == pts[n - 1];
+        if closed && self.ring(pts, smooth) || ends_meet && self.ring(&pts[1..], &smooth[1..]) {
+            return;
+        }
         let segs = if closed { n } else { n - 1 };
         let mut prev: Option<[f64; 2]> = None;
         let mut first = [0.0; 2];
@@ -727,11 +751,14 @@ impl Stroker<'_> {
             // Within a gentle curve, one strip instead of many pieces.
             let mut j = i + 1;
             let mut last = u;
-            while j < segs && smooth[j] && j - i < 64 {
+            while j < segs && j - i < STRIP_SEGMENTS_MAX {
                 let (c, d) = (pts[j], pts[(j + 1) % n]);
                 let Some((v, len)) = unit(c, d) else {
                     break;
                 };
+                if !smooth[j] && last[0] * v[0] + last[1] * v[1] < self.slight {
+                    break;
+                }
                 let turn = (last[0] * v[1] - last[1] * v[0]).abs();
                 let back = last[0] * v[0] + last[1] * v[1] <= 0.7;
                 let prev_len = unit(pts[j - 1], c).map_or(0.0, |x| x.1);
@@ -775,6 +802,48 @@ impl Stroker<'_> {
         } else {
             self.corner(p, u, v);
         }
+    }
+
+    // Strokes a closed line that turns gently all the way, like a circle: it
+    // lies between two outlines. `false` when it does not.
+    fn ring(&mut self, pts: &[[f64; 2]], smooth: &[bool]) -> bool {
+        let n = pts.len();
+        if !(RING_POINTS_MIN..=RING_POINTS_MAX).contains(&n) {
+            return false;
+        }
+        let Some((mut u, mut before)) = unit(pts[n - 1], pts[0]) else {
+            return false;
+        };
+        self.poly.clear();
+        self.poly.resize(2 * n, [0.0; 2]);
+        for (i, p) in pts.iter().enumerate() {
+            let Some((v, len)) = unit(*p, pts[(i + 1) % n]) else {
+                self.poly.clear();
+                return false;
+            };
+            let dot = u[0] * v[0] + u[1] * v[1];
+            let turn = (u[0] * v[1] - u[1] * v[0]).abs();
+            if dot <= if smooth[i] { 0.7 } else { self.slight } || turn * self.half > len.min(before) {
+                self.poly.clear();
+                return false;
+            }
+            let k = self.half / (1.0 + dot);
+            let d = [-(u[1] + v[1]) * k, (u[0] + v[0]) * k];
+            // On one side forwards, on the other one backwards.
+            self.poly[i] = self.m.apply([p[0] - d[0], p[1] - d[1]]);
+            self.poly[2 * n - 1 - i] = self.m.apply([p[0] + d[0], p[1] + d[1]]);
+            (u, before) = (v, len);
+        }
+        // What lies between turns the way the other pieces do.
+        if self.m.det() < 0.0 {
+            self.poly.reverse();
+        }
+        let (a, b) = self.poly.split_at(n);
+        self.sink.pieces += 1;
+        self.sink.polygon(a);
+        self.sink.polygon(b);
+        self.poly.clear();
+        true
     }
 
     // One polygon along the points i..=j of a gently curved line.
@@ -982,6 +1051,11 @@ pub(crate) fn stroke(
         join: style.join,
         miter: style.miter,
         step: step.clamp(0.02, 0.8),
+        slight: {
+            // The tip of a miter is this much farther out than a round join.
+            let far = 1.0 + JOIN_SLACK / r.max(JOIN_SLACK);
+            (2.0 / (far * far) - 1.0).max(0.7)
+        },
         poly: Vec::new(),
     };
     let mut line: Vec<[f64; 2]> = Vec::new();

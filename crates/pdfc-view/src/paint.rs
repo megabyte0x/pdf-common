@@ -399,6 +399,8 @@ pub(crate) struct Painter {
     raster: Raster,
     edges: Vec<Edge>,
     specks: Vec<Speck>,
+    // The pieces of the stroke these belong to.
+    pieces: u32,
     cov: Vec<f32>,
     bytes: Vec<f32>,
     common: Vec<[i32; 2]>,
@@ -491,6 +493,7 @@ impl Default for Painter {
             raster: Raster::default(),
             edges: Vec::new(),
             specks: Vec::new(),
+            pieces: 0,
             cov: Vec::new(),
             bytes: Vec::new(),
             common: Vec::new(),
@@ -533,6 +536,11 @@ impl Painter {
         self.work = 0;
         self.met.count = 0;
         self.shift = [0.0; 2];
+    }
+
+    // Whether anyone asks how often edges meet.
+    const fn counts_meetings(&self) -> bool {
+        self.enough < u64::MAX / 4
     }
 
     /// Whether it stopped because its time was up.
@@ -816,7 +824,7 @@ impl Painter {
             }
             Shape::Fill { .. } | Shape::Stroke { .. } => {
                 let even_odd = self.outline(batch, item, b);
-                self.raster.plain = matches!(item.shape, Shape::Fill { .. });
+                self.raster.plain = matches!(item.shape, Shape::Fill { .. }) || self.pieces == 1;
                 let (edges, specks) = (
                     std::mem::take(&mut self.edges),
                     std::mem::take(&mut self.specks),
@@ -825,6 +833,7 @@ impl Painter {
                 // meet others to speak of.
                 let size = item.bounds;
                 if self.raster.sampled
+                    || !self.counts_meetings()
                     || (size[2] - size[0]).min(size[3] - size[1]) < MEETING_SIDE_MIN
                 {
                     self.raster.fill(&edges, &specks, even_odd, b, &mut emit);
@@ -937,6 +946,7 @@ impl Painter {
     ) {
         self.edges.clear();
         self.specks.clear();
+        self.pieces = 0;
         let r = self.region;
         let one = r[1].div_euclid(BAND_ROWS) == (r[3] - 1).div_euclid(BAND_ROWS);
         if self.shift == [0.0; 2] && one && (bounds[1] < r[1] || bounds[3] > r[3]) {
@@ -945,7 +955,9 @@ impl Painter {
                 k.get_or_init(|| {
                     let mut s = Sink::new(margin(bounds));
                     trace(&mut s, g, [0.0; 2]);
-                    Kept::new(s.edges, s.specks, [bounds[1], bounds[3]])
+                    let mut kept = Kept::new(s.edges, s.specks, [bounds[1], bounds[3]]);
+                    kept.pieces = s.pieces;
+                    kept
                 });
             };
             // Those nobody works on first, then wait for the others.
@@ -956,6 +968,7 @@ impl Painter {
                 part(p);
                 if let Some(k) = p.1.get() {
                     let (e, s) = k.of([r[1], r[3]]);
+                    self.pieces = self.pieces.saturating_add(k.pieces);
                     self.edges.extend_from_slice(e);
                     self.specks.extend_from_slice(s);
                 }
@@ -968,6 +981,7 @@ impl Painter {
         trace(&mut s, geom, self.shift);
         self.edges = s.edges;
         self.specks = s.specks;
+        self.pieces = s.pieces;
     }
 
     // Collects the edges of a filled or stroked item; whether what they
@@ -1387,7 +1401,7 @@ impl Painter {
         }
         let mut data = vec![0.0; w * rows];
         let mut met = std::mem::take(&mut self.met);
-        let sampled = self.raster.sampled;
+        let sampled = self.raster.sampled || !self.counts_meetings();
         self.raster.fill(&edges, &[], even_odd, b, |r| {
             if !sampled {
                 met.row(&r);
@@ -1395,7 +1409,8 @@ impl Painter {
             if let Some(p) = parent {
                 p.apply(r.y, r.x0, r.cov);
             }
-            data[(r.y - b[1]) as usize * w..][..w].copy_from_slice(r.cov);
+            let at = (r.y - b[1]) as usize * w + (r.x0 - b[0]) as usize;
+            data[at..at + r.cov.len()].copy_from_slice(r.cov);
         });
         self.met = met;
         self.edges = edges;
