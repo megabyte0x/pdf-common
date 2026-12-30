@@ -386,8 +386,12 @@ impl Tape {
                         }
                     }
                     let rest = &data[lex.pos..];
-                    let read = plain_number(rest).or_else(|| number(rest).map(|n| (n.0, n.3)));
-                    if let Some((v, n)) = read {
+                    let mut read = plain_number(rest);
+                    if read.1 == 0 {
+                        read = number(rest).map_or((0.0, 0), |n| (n.0, n.3));
+                    }
+                    let (v, n) = read;
+                    if n > 0 {
                         lex.pos += n;
                         if lex.pos == data.len() && !last {
                             break End::Open(begin);
@@ -523,9 +527,10 @@ impl Tape {
                 if b > b'9' {
                     break b;
                 }
-                let Some((v, len)) = plain_number(&data[p..]) else {
+                let (v, len) = plain_number(&data[p..]);
+                if len == 0 {
                     return at;
-                };
+                }
                 let Some(to) = n.get_mut(count) else {
                     return at;
                 };
