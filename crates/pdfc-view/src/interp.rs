@@ -2081,7 +2081,7 @@ impl<'a, 'b> Interp<'a, 'b> {
 
     fn image(&mut self, img: Arc<Image>) {
         let m = self.state.ctm;
-        let snapped = image::Placed::snapped(&m, img.is_stencil());
+        let snapped = image::Placed::snapped(&m, img.is_precise());
         let b = snapped.unwrap_or_else(|| m.bounds([0.0, 0.0, 1.0, 1.0]));
         let Some(bounds) = self.seen(b) else {
             return;
