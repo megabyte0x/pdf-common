@@ -45,6 +45,7 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - `pdfc-render` and `pdfc-view` paint an annotation that names a blend mode with that mode, and `pdfc-render` applies black point compensation where a page asks for it.
 - `pdfc-jpeg` averages the samples of a picture decoded at 1/2, 1/4 or 1/8 size. It used to pick single samples, so thin strokes in scans could vanish. Pictures decoded at these sizes come out a little different than before.
 - The objects of a merged file come in another order than before.
+- `n_up`, `booklet` and page stamps keep the transparency group of a page, so pages with blend modes can look different than before, closer to the original.
 
 ### Fixed
 
