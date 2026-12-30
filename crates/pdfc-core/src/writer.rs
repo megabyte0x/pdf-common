@@ -714,9 +714,10 @@ pub(crate) fn write_stream_head<'o, 'a>(
 }
 
 /// Inserts a space when the previous byte and the next token's first byte
-/// would otherwise run together into one token.
+/// would otherwise run together into one token. A slash at the end is the
+/// empty name.
 fn separate(out: &mut Vec<u8>) {
-    if out.last().is_some_and(|&b| is_regular(b)) {
+    if out.last().is_some_and(|&b| is_regular(b) || b == b'/') {
         out.push(b' ');
     }
 }

@@ -22,6 +22,7 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 ### Fixed
 
 - `viewer::read_viewer_preferences` reads preferences that are stored as references.
+- An entry whose name is empty keeps its value when a document is saved. Some checkboxes use such a name for one of their states.
 
 ## 0.1.1
 
