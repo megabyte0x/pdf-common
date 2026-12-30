@@ -344,6 +344,26 @@ fn a_form_is_no_part_of_itself() {
     assert_eq!(at(&image, 45, 45), WHITE);
 }
 
+#[test]
+fn a_glyph_is_no_part_of_itself() {
+    // Twice in itself, as the form above.
+    let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+        /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 /Widths [1000] \
+        /Encoding << /Differences [65 /a] >> /CharProcs << /a 6 0 R >> \
+        /Resources << /Font << /F 5 0 R >> >> >>";
+    let glyph = "<< /Length 62 >>\nstream\n\
+        1000 0 d0 0 0 500 500 re f BT /F 500 Tf 500 500 Td (AA) Tj ET \nendstream";
+    let image = plain(
+        "/Font << /F 5 0 R >>",
+        "BT /F 40 Tf 10 10 Td (AA) Tj ET",
+        &[font, glyph],
+    );
+    for (x, y) in [(20, 20), (60, 20)] {
+        assert_eq!(at(&image, x, y), [0, 0, 0]);
+        assert_eq!(at(&image, x + 13, y + 13), WHITE);
+    }
+}
+
 // Bits that look like chance.
 fn noise(seed: &mut u32) -> bool {
     *seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
