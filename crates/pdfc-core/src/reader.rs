@@ -14,7 +14,7 @@ use crate::error::{Error, Result};
 use crate::filters;
 use crate::lexer::{find, has_keyword, is_regular, is_whitespace, read_unsigned, rfind};
 use crate::object::{Object, ObjectId};
-use crate::parser::{DEFAULT_MAX_NESTING, Parser};
+use crate::parser::{DEFAULT_MAX_NESTING, Parser, Scratch};
 use crate::stream::{Decoded, Stream};
 use crate::xref::{
     Section, Xref, XrefEntry, XrefRecovery, XrefType, parse_stream_entries, parse_table,
@@ -510,6 +510,7 @@ impl<'a, 'o> Loader<'a, 'o> {
         // instead of searched on every insertion.
         let mut parsed = Vec::with_capacity(entries.len());
         let mut pending = Vec::new();
+        let mut scratch = Scratch::default();
         let (mut ordinary, repaired) = OrdinaryObjects::new(self.data, entries, self.header_offset);
         for (&number, entry) in entries {
             match *entry {
@@ -521,7 +522,7 @@ impl<'a, 'o> Loader<'a, 'o> {
                     let mut resolve =
                         |length: &Object<'_>| self.resolve_length(length, entries, &mut ordinary);
                     let mut parser = Parser::new(bytes, 0, self.options.max_nesting);
-                    if let Ok(object) = parser.indirect_body(&mut resolve) {
+                    if let Ok(object) = parser.indirect_body_with(&mut resolve, &mut scratch) {
                         parsed.push((id, object));
                     }
                 }
@@ -807,6 +808,7 @@ impl<'a, 'o> Loader<'a, 'o> {
         let Some(decoded) = self.object_stream_data(stream)? else {
             return Ok(());
         };
+        let mut scratch = Scratch::default();
         for index in 0..decoded.starts.len() {
             let (number, bytes) = decoded.member(index);
             let entry = document.reference_table.get(number);
@@ -824,7 +826,7 @@ impl<'a, 'o> Loader<'a, 'o> {
             if document.objects.contains_key(&(number, 0)) {
                 continue;
             }
-            if let Some(object) = self.parse_member(bytes)? {
+            if let Some(object) = self.parse_member(bytes, &mut scratch)? {
                 document.objects.insert((number, 0), object);
                 if recovering {
                     document.reference_table.insert(
@@ -841,7 +843,11 @@ impl<'a, 'o> Loader<'a, 'o> {
         Ok(())
     }
 
-    fn parse_member<'object>(&self, bytes: &[u8]) -> Result<Option<Object<'object>>> {
+    fn parse_member<'object>(
+        &self,
+        bytes: &[u8],
+        scratch: &mut Scratch<'object>,
+    ) -> Result<Option<Object<'object>>> {
         // The parser charges before descending, including nodes in objects
         // that later fail. A dense array must not allocate past the budget.
         const NODE_BYTES: usize = size_of::<(Vec<u8>, Object<'static>)>();
@@ -849,7 +855,7 @@ impl<'a, 'o> Loader<'a, 'o> {
         let allowance = u32::try_from(remaining / NODE_BYTES).unwrap_or(u32::MAX);
         let mut parser = Parser::new(bytes, 0, self.options.max_nesting);
         parser.objects_left = allowance;
-        let parsed = parser.object();
+        let parsed = parser.object_with(scratch);
         let used = (allowance - parser.objects_left) as usize;
         self.parse_bytes_left.set(remaining - used * NODE_BYTES);
         match parsed {

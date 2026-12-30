@@ -90,6 +90,7 @@ mod encryption;
 mod error;
 mod filters;
 mod incremental;
+mod key;
 mod lexer;
 mod object;
 mod object_writer;

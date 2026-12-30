@@ -20,6 +20,7 @@ use crate::encryption::integrity;
 use crate::encryption::write::{EncryptionSettings, Encryptor};
 use crate::error::{Error, Result};
 use crate::filters::encode_png_up;
+use crate::key::Key;
 use crate::lexer::is_regular;
 use crate::object::{Object, ObjectId, StringFormat};
 
@@ -722,7 +723,7 @@ fn separate(out: &mut Vec<u8>) {
 /// The values still to write of one open container.
 pub(crate) enum Pending<'o, 'a> {
     Items(std::slice::Iter<'o, Object<'a>>),
-    Entries(std::slice::Iter<'o, (Vec<u8>, Object<'a>)>),
+    Entries(std::slice::Iter<'o, (Key, Object<'a>)>),
 }
 
 /// Serialises a direct object.
@@ -788,7 +789,7 @@ pub(crate) fn write_object_with<'o, 'a>(
             }
             Pending::Entries(entries) => {
                 if let Some((key, value)) = entries.next() {
-                    write_name(out, key);
+                    write_name(out, key.as_slice());
                     next = Some(value);
                 } else {
                     out.extend_from_slice(b">>");

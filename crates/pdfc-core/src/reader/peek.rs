@@ -6,7 +6,7 @@ use super::{LoadOptions, Loader, ObjectStream, find_header};
 use crate::document::Document;
 use crate::error::Result;
 use crate::object::{Object, ObjectId};
-use crate::parser::Parser;
+use crate::parser::{Parser, Scratch};
 use crate::xref::XrefEntry;
 
 /// Object numbers and the slices their objects lie in, up to the next
@@ -160,7 +160,7 @@ impl<'a, 'o> Loader<'a, 'o> {
         for index in 0..decoded.starts.len() {
             let (number, bytes) = decoded.member(index);
             if number == id.0 {
-                return self.parse_member(bytes);
+                return self.parse_member(bytes, &mut Scratch::default());
             }
         }
         Ok(None)

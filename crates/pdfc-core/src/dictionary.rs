@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::document::Document;
 use crate::error::{Error, Result};
+use crate::key::Key;
 use crate::object::Object;
 
 /// Above this many entries, building a dictionary from parsed pairs uses a
@@ -17,7 +18,7 @@ const LINEAR_DEDUP_LIMIT: usize = 16;
 /// value in place.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Dictionary<'a> {
-    entries: Vec<(Vec<u8>, Object<'a>)>,
+    entries: Vec<(Key, Object<'a>)>,
 }
 
 impl<'a> Dictionary<'a> {
@@ -39,38 +40,42 @@ impl<'a> Dictionary<'a> {
 
     /// Builds a dictionary from parsed pairs. When a key occurs more than
     /// once the last value wins, at the position of the first occurrence.
-    pub(crate) fn from_pairs(mut pairs: Vec<(Vec<u8>, Object<'a>)>) -> Self {
-        let pairs_count = pairs.len();
-        if pairs.len() <= LINEAR_DEDUP_LIMIT {
-            let unique = pairs
+    pub(crate) fn from_pairs(pairs: &mut Vec<(Key, Object<'a>)>, start: usize) -> Self {
+        let found = &pairs[start..];
+        let pairs_count = found.len();
+        if pairs_count <= LINEAR_DEDUP_LIMIT {
+            let unique = found
                 .iter()
                 .enumerate()
-                .all(|(index, (key, _))| pairs[..index].iter().all(|(other, _)| other != key));
+                .all(|(index, (key, _))| found[..index].iter().all(|(other, _)| other != key));
             if unique {
-                return Self { entries: pairs };
+                // Exactly as long as needed: `drain` knows its length.
+                let entries = pairs.drain(start..).collect();
+                return Self { entries };
             }
-            let mut dict = Self::with_capacity(pairs.len());
-            for (key, value) in pairs {
+            let mut dict = Self::with_capacity(pairs_count);
+            for (key, value) in pairs.drain(start..) {
                 dict.set(key, value);
             }
             debug_assert!(dict.len() < pairs_count);
             return dict;
         }
-        let mut seen = HashSet::with_capacity(pairs.len());
-        let has_duplicates = pairs.iter().any(|(key, _)| !seen.insert(key.as_slice()));
+        let mut seen = HashSet::with_capacity(pairs_count);
+        let has_duplicates = found.iter().any(|(key, _)| !seen.insert(key.as_slice()));
         if !has_duplicates {
-            return Self { entries: pairs };
+            let entries = pairs.drain(start..).collect();
+            return Self { entries };
         }
         // Rare slow path: the last value wins, at the first key's position.
-        let mut slots: HashMap<Vec<u8>, usize> = HashMap::with_capacity(pairs.len());
-        let mut entries: Vec<(Vec<u8>, Object<'a>)> = Vec::with_capacity(pairs.len());
-        for (key, value) in pairs.drain(..) {
-            if let Some(&slot) = slots.get(&key) {
+        let mut slots: HashMap<Vec<u8>, usize> = HashMap::with_capacity(pairs_count);
+        let mut entries: Vec<(Key, Object<'a>)> = Vec::with_capacity(pairs_count);
+        for (key, value) in pairs.drain(start..) {
+            if let Some(&slot) = slots.get(key.as_slice()) {
                 if let Some(entry) = entries.get_mut(slot) {
                     entry.1 = value;
                 }
             } else {
-                slots.insert(key.clone(), entries.len());
+                slots.insert(key.as_slice().to_vec(), entries.len());
                 entries.push((key, value));
             }
         }
@@ -92,7 +97,7 @@ impl<'a> Dictionary<'a> {
     }
 
     fn position(&self, key: &[u8]) -> Option<usize> {
-        self.entries.iter().position(|(k, _)| k == key)
+        self.entries.iter().position(|(k, _)| k.as_slice() == key)
     }
 
     /// `true` when `key` is present (even if its value is `null`).
@@ -114,7 +119,7 @@ impl<'a> Dictionary<'a> {
     pub fn get_optional(&self, key: &[u8]) -> Option<&Object<'a>> {
         self.entries
             .iter()
-            .find(|(k, _)| k == key)
+            .find(|(k, _)| k.as_slice() == key)
             .map(|(_, value)| value)
     }
 
@@ -125,7 +130,7 @@ impl<'a> Dictionary<'a> {
     pub fn get_mut(&mut self, key: &[u8]) -> Result<&mut Object<'a>> {
         self.entries
             .iter_mut()
-            .find(|(k, _)| k == key)
+            .find(|(k, _)| k.as_slice() == key)
             .map(|(_, value)| value)
             .ok_or_else(|| missing(key))
     }
@@ -157,7 +162,7 @@ impl<'a> Dictionary<'a> {
                     entry.1 = value;
                 }
             }
-            None => self.entries.push((key, value)),
+            None => self.entries.push((key.into(), value)),
         }
     }
 
@@ -174,7 +179,7 @@ impl<'a> Dictionary<'a> {
 
     /// The `(key, value)` pairs in insertion order, for walks that keep a
     /// nameable iterator on an explicit stack.
-    pub(crate) fn entries(&self) -> &[(Vec<u8>, Object<'a>)] {
+    pub(crate) fn entries(&self) -> &[(Key, Object<'a>)] {
         &self.entries
     }
 
@@ -228,6 +233,8 @@ impl<'a> IntoIterator for Dictionary<'a> {
     type IntoIter = std::vec::IntoIter<(Vec<u8>, Object<'a>)>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.entries.into_iter()
+        let named = self.entries.into_iter();
+        let named = named.map(|(key, value)| (key.into(), value));
+        named.collect::<Vec<_>>().into_iter()
     }
 }
