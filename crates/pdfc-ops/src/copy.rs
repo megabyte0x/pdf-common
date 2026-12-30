@@ -473,11 +473,13 @@ impl<'a> OutputBuilder<'a> {
             _ => 0,
         };
         let content: usize = copied.iter().map(content).sum();
-        let target = Vec::with_capacity(content + copied.len() * 64 + 1024);
-        let mut writer = ObjectWriter::new(target, &version).map_err(write_error)?;
+        let mut bytes = Vec::with_capacity(content + copied.len() * 64 + 1024);
+        // By reference, as a merge in memory: one copy of the code.
+        let mut writer = ObjectWriter::new(&mut bytes, &version).map_err(write_error)?;
         let with_parts = !self.declared.with_parts.is_empty();
         self.write_copied(&mut writer, copied, with_parts)?;
-        Ok(self.finish_to(writer, version)?.0)
+        self.finish_to(writer, version)?;
+        Ok(bytes)
     }
 
     /// Writes the objects copied from one source to `writer`, so that a
@@ -546,7 +548,7 @@ impl<'a> OutputBuilder<'a> {
         mut self,
         mut writer: ObjectWriter<W>,
         version: String,
-    ) -> Result<(W, Vec<(usize, MergeNoteKind)>), MergeError> {
+    ) -> Result<Vec<(usize, MergeNoteKind)>, MergeError> {
         let (merged, notes, next) = self.assemble_parts(version);
         self.next_object_number = next;
         for (&id, object) in &merged.objects {
@@ -556,8 +558,8 @@ impl<'a> OutputBuilder<'a> {
         writer.flush_packed(container.0).map_err(write_error)?;
         let xref = self.alloc_id()?;
         let trailer = Dictionary::from_iter([("Root", Object::Reference(CATALOG_ID))]);
-        let target = writer.finish(&trailer, xref.0).map_err(write_error)?;
-        Ok((target, notes))
+        writer.finish(&trailer, xref.0).map_err(write_error)?;
+        Ok(notes)
     }
 
     /// The document of everything this builder still holds, with the page

@@ -6,7 +6,7 @@ const INLINE_BYTES_MAX: usize = 22;
 
 /// A name used as a dictionary key. Nearly all keys are a few bytes long
 /// and a document holds hundreds of thousands of them, so a short key is
-/// stored in place, in the room that a `Vec` would take.
+/// stored in place, in the room that a `Vec` takes on 64-bit targets.
 #[derive(Clone)]
 pub(crate) enum Key {
     Inline {
@@ -16,7 +16,9 @@ pub(crate) enum Key {
     Heap(Box<[u8]>),
 }
 
-const _: () = assert!(size_of::<Key>() == size_of::<Vec<u8>>());
+// The size of a `Vec` on 64-bit targets. On 32-bit ones a `Vec` takes 12
+// bytes, and with the allocation it points to about as much as a key.
+const _: () = assert!(size_of::<Key>() == 24);
 const _: () = assert!(INLINE_BYTES_MAX <= u8::MAX as usize);
 
 impl Key {

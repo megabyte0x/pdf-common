@@ -640,8 +640,7 @@ fn merge_loaded<W: Write>(
         };
         inputs.with_document(input, copy)?;
     }
-    let (_, found) = output.finish_to(writer, version)?;
-    let found = found.into_iter();
+    let found = output.finish_to(writer, version)?.into_iter();
     notes.extend(found.map(|(input, kind)| MergeNote { input, kind }));
     Ok(by_input(loading, &notes))
 }
