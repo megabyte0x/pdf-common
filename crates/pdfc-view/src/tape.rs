@@ -1,5 +1,6 @@
 //! Content streams read ahead of being run: operators with their operands,
 //! and the paths already put together.
+use crate::alike::Alike;
 use crate::lex::{Lexer, is_regular, is_space, number, plain_number};
 use crate::obj::{Name, Obj};
 use crate::path::{EMPTY, Path, Verb, grow};
@@ -7,6 +8,18 @@ use std::sync::Arc;
 
 /// Operands of one operator.
 const OPERANDS_MAX: usize = 1 << 16;
+
+/// Longer paths are taken to be of many subpaths written alike.
+const LONG_VERBS_MIN: usize = 64;
+
+// Whether what comes after an operator is likely to be written like what
+// came before it.
+fn ends_record(word: &[u8]) -> bool {
+    matches!(
+        word,
+        b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" | b"ET" | b"Q"
+    )
+}
 
 /// Puts a path together from the operators that build it.
 #[derive(Debug)]
@@ -44,6 +57,11 @@ impl Tracer {
         self.rect = false;
     }
 
+    // Whether the path has more in it than a record would.
+    fn is_long(&self) -> bool {
+        self.path.verbs.len() - self.from[0] > LONG_VERBS_MIN
+    }
+
     fn last(&self) -> Option<Verb> {
         if self.is_empty() {
             None
@@ -58,6 +76,13 @@ impl Tracer {
             self.path.verbs.pop();
             self.path.pts.pop();
         }
+    }
+
+    /// Starts a subpath of ordinary lines and curves.
+    #[inline]
+    pub(crate) fn begin(&mut self) {
+        self.rect = false;
+        self.unmove();
     }
 
     // After a close, drawing goes on from where the subpath began.
@@ -247,6 +272,7 @@ pub(crate) struct Tape {
     /// Where the operands without an operator begin.
     pub(crate) rest: [usize; 2],
     name: Option<Name>,
+    pub(crate) alike: Alike,
 }
 
 // A string or array that may go straight to a text operator.
@@ -267,6 +293,7 @@ impl Tape {
         self.runs.clear();
         self.tracer.clear();
         self.rest = [0; 2];
+        self.alike.restart();
     }
 
     // Reads the string whose delimiter is at `lex`.
@@ -466,6 +493,9 @@ impl Tape {
                     self.objs.truncate(self.rest[1]);
                     self.nums.truncate(self.rest[0]);
                     open = true;
+                    if data[begin..lex.pos] == *b"re" && self.tracer.is_long() {
+                        lex.pos = self.alike(data, lex.pos, stop, true);
+                    }
                     if lex.pos >= stop {
                         self.end_path(&mut open);
                         break End::More(lex.pos);
@@ -499,6 +529,9 @@ impl Tape {
             held = Held::Nothing;
             self.ops.push(op);
             self.rest = [self.nums.len(), self.objs.len()];
+            if ends_record(&data[begin..lex.pos]) {
+                lex.pos = self.alike(data, lex.pos, stop, false);
+            }
             if lex.pos >= stop {
                 return End::More(lex.pos);
             }
@@ -512,8 +545,8 @@ impl Tape {
     // or a little further. Returns where the first segment that is not
     // starts.
     fn segments(&mut self, data: &[u8], mut at: usize, stop: usize) -> usize {
-        let t = &mut self.tracer;
         while at < stop {
+            let t = &mut self.tracer;
             let mut n = [0.0; 6];
             let mut count = 0;
             let mut p = at;
@@ -551,11 +584,15 @@ impl Tape {
                 _ => return at,
             };
             at = p + 1;
+            // Paths of many subpaths.
+            if op == b'h' && self.tracer.is_long() {
+                at = self.alike(data, at, stop, true);
+            }
         }
         at
     }
 
-    fn end_path(&mut self, open: &mut bool) {
+    pub(crate) fn end_path(&mut self, open: &mut bool) {
         if std::mem::take(open) {
             let run = self.tracer.cut();
             self.ops.push(Op::Path(self.runs.len() as u32));
