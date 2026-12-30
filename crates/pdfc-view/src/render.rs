@@ -153,6 +153,8 @@ struct Band<'b> {
     out: Option<&'b mut [u8]>,
     // Batches painted here so far.
     batches: usize,
+    // Threads that wait for that.
+    waiting: u32,
 }
 
 /// A batch on its way to the page.
@@ -228,6 +230,7 @@ impl<'b> Stage<'b> {
                         layers: Vec::new(),
                         out: Some(out),
                         batches: 0,
+                        waiting: 0,
                     };
                     (Mutex::new(band), Condvar::new())
                 })
@@ -312,7 +315,9 @@ impl<'b> Stage<'b> {
             let mut band = lock(band);
             // Another thread may still be painting an earlier batch here.
             while band.batches < job.number {
+                band.waiting += 1;
                 band = wait(painted, band);
+                band.waiting -= 1;
             }
             self.band(k, job, &mut band, painter);
             band.batches += 1;
@@ -320,8 +325,12 @@ impl<'b> Stage<'b> {
                 self.late.store(true, Ordering::Relaxed);
             }
             self.partly.fetch_add(painter.partly(), Ordering::Relaxed);
+            // Most batches leave most bands alone, and nobody waits there.
+            let waiting = band.waiting > 0;
             drop(band);
-            painted.notify_all();
+            if waiting {
+                painted.notify_all();
+            }
             if job.done_bands.fetch_add(1, Ordering::AcqRel) + 1 == self.bands.len() {
                 let mut queue = lock(&self.queue);
                 queue.done += 1;
