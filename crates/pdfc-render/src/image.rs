@@ -211,8 +211,8 @@ impl Samples {
                         codecs::jpx(&data, width, height, expected, budget)?;
                     if infer {
                         space = match components {
-                            1 => Space::Gray,
-                            3 => Space::Rgb,
+                            1 => profiles.device(Space::Gray),
+                            3 => profiles.device(Space::Rgb),
                             _ => return Err(Error::Unsupported("JPX color space")),
                         };
                         decode = space.decode(8, None)?;
@@ -298,7 +298,8 @@ pub(super) fn decode(
     profiles: &mut Profiles,
 ) -> Result<Image> {
     let intent = if s.dict.has(b"Intent") {
-        Intent::read(s.dict.get_deref(b"Intent", ctx.doc)?)?
+        let named = s.dict.get_deref(b"Intent", ctx.doc)?;
+        style.intent.named(named)?
     } else {
         style.intent
     };

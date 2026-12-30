@@ -73,6 +73,20 @@ pub enum Annotations {
     NormalAppearance,
 }
 
+/// What to do with the output intents of the page or the document, which
+/// say what printing condition it is prepared for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OutputIntents {
+    /// Convert device colours without them.
+    #[default]
+    Ignore,
+    /// Convert `DeviceGray`, `DeviceRGB` and `DeviceCMYK` with the embedded
+    /// profile that has as many components, as PDF/A and PDF/X expect. The
+    /// intents of a page (PDF 2.0) take the place of the document's.
+    /// Palettes, and black that was never set, keep the plain conversion.
+    Convert,
+}
+
 /// Configuration for [`render_with_options`] and [`render_with_report`].
 #[derive(Clone, Copy, Debug)]
 pub struct RenderOptions<'a> {
@@ -90,6 +104,8 @@ pub struct RenderOptions<'a> {
     pub annotations: Annotations,
     /// Optional-content visibility policy.
     pub optional_content: OptionalContent,
+    /// Output intent policy.
+    pub output_intents: OutputIntents,
 }
 
 impl Default for RenderOptions<'_> {
@@ -102,6 +118,7 @@ impl Default for RenderOptions<'_> {
             background: Color::WHITE,
             annotations: Annotations::Ignore,
             optional_content: OptionalContent::Reject,
+            output_intents: OutputIntents::Ignore,
         }
     }
 }
@@ -252,6 +269,12 @@ pub fn render_with_report(
         sub_depth: 0,
         report: RenderReport::default(),
     };
+    if options.output_intents == OutputIntents::Convert {
+        let budget = &mut shared.image_bytes;
+        shared
+            .profiles
+            .use_output_intents(doc, page.dict(), budget)?;
+    }
     let mut canvas = Canvas::new(width, height).map_err(|_| Error::Limit("page allocation"))?;
     canvas.clear(options.background);
     let mut surface = Surface::new(canvas, device, Transform::IDENTITY);
@@ -551,7 +574,7 @@ impl<'a> Surface<'a> {
                 self.saved.push(self.style.clone());
                 self.canvas.save();
                 if let Event::Begin(d) = event {
-                    self.begin_form(shared, ctx, d)?;
+                    self.begin_form(shared, ctx, d, false)?;
                 }
             }
             Event::Restore | Event::End => {
@@ -1675,6 +1698,7 @@ impl<'a> Surface<'a> {
         shared: &mut Shared<'a, '_>,
         ctx: Context<'a>,
         d: &Dictionary<'_>,
+        whole: bool,
     ) -> Result<()> {
         let [x, y, r, t] = numbers(d.get_deref(b"BBox", ctx.doc)?.as_array()?)?;
         let matrix = ctx.matrix.then(self.device);
@@ -1688,7 +1712,7 @@ impl<'a> Surface<'a> {
         };
         self.forms.push(FormFrame {
             current: mem::take(&mut self.current),
-            group: group.is_some(),
+            group: group.is_some() || whole,
             pattern_space: self.pattern_space,
             text_clip: mem::take(&mut self.text_clip),
             has_text_clip: mem::replace(&mut self.has_text_clip, false),
@@ -1698,6 +1722,7 @@ impl<'a> Surface<'a> {
             hidden_depth: self.hidden_depth,
         });
         self.pattern_space = ctx.matrix;
+        let mut flags = [false; 2];
         if let Some(obj) = group {
             let g = obj.as_dict()?;
             if g.get(b"S")?.as_name()? != b"Transparency" {
@@ -1714,14 +1739,18 @@ impl<'a> Surface<'a> {
                     return Err(invalid("group color space"));
                 }
             }
+            flags = [b"I".as_slice(), b"K"]
+                .map(|key| g.get(key).and_then(Object::as_bool).unwrap_or(false));
+        }
+        if group.is_some() || whole {
             shared.charge_offscreen(self.area())?;
             if self.area() * (self.canvas.group_depth() as u64 + 1) > 32_000_000 {
                 return Err(Error::Limit("group pixels"));
             }
             self.canvas
                 .push_group(Group {
-                    isolated: g.get(b"I").and_then(Object::as_bool).unwrap_or(false),
-                    knockout: g.get(b"K").and_then(Object::as_bool).unwrap_or(false),
+                    isolated: flags[0],
+                    knockout: flags[1],
                     alpha: self.style.alpha[0],
                     blend_mode: self.style.blend,
                     soft_mask: self.style.soft_mask.as_deref().cloned(),
@@ -1976,7 +2005,9 @@ impl<'a> Surface<'a> {
                 }
             }
             b"MP" | b"DP" | b"i" | b"BX" | b"EX" => {}
-            _ => self.style.set(ctx, k, a, self.pattern_space)?,
+            _ => self
+                .style
+                .set(ctx, k, a, self.pattern_space, &shared.profiles)?,
         }
         Ok(())
     }
@@ -2085,11 +2116,19 @@ impl<'a> Surface<'a> {
             } else {
                 None
             };
+            // PDF 2.0: the appearance is painted as a group with this mode.
+            let blend = if annot.has(b"BM") {
+                let mode = style::blend_value(annot.get(b"BM")?, doc)?;
+                (mode != BlendMode::Normal).then_some(mode)
+            } else {
+                None
+            };
             let ctx = Context::new(doc, resources, annot_matrix);
             self.saved.push(self.style.clone());
             self.style = Style::default();
+            self.style.blend = blend.unwrap_or(BlendMode::Normal);
             self.canvas.save();
-            self.begin_form(shared, ctx, sd)?;
+            self.begin_form(shared, ctx, sd, blend.is_some())?;
             let run_res = self.run_stream(shared, ctx, stream, 1, false);
             let frame = self.forms.pop().ok_or(invalid("form stack"))?;
             if frame.group {

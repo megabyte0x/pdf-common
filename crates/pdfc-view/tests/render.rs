@@ -237,3 +237,31 @@ fn damage_is_no_reason_to_panic() {
         }
     }
 }
+
+#[test]
+fn an_annotation_is_blended_as_one_group() {
+    // Yellow on the left half, and over the lower half an annotation that
+    // paints cyan twice, the second time over itself.
+    let paint = "0 1 1 rg 0 0 100 50 re f 0 1 1 rg 0 0 100 50 re f";
+    let shown = |mode: &str, group: &str| {
+        let form = format!(
+            "<< /Subtype /Form /BBox [0 0 100 50] {group} /Length {} >>\nstream\n{paint}\nendstream",
+            paint.len()
+        );
+        let annotation =
+            format!("<< /Subtype /Highlight /Rect [0 0 100 50] /AP << /N 5 0 R >> {mode} >>");
+        let file = file("", "1 1 0 rg 0 0 50 100 re f", &[&form, &annotation], true);
+        let file = String::from_utf8(file).unwrap();
+        // The table is found again by reading the file through.
+        let file = file.replace("/Type /Page /Parent", "/Type /Page /Annots [6 0 R] /Parent");
+        let image = draw(file.into_bytes(), 100, &RenderOptions::default());
+        [at(&image, 25, 25), at(&image, 75, 25), at(&image, 25, 75)]
+    };
+    let (cyan, green, yellow) = ([0, 255, 255], [0, 255, 0], [255, 255, 0]);
+    let group = "/Group << /S /Transparency /I true >>";
+    for group in ["", group] {
+        assert_eq!(shown("", group), [cyan, cyan, yellow]);
+        assert_eq!(shown("/BM /Multiply", group), [green, cyan, yellow]);
+        assert_eq!(shown("/BM /Normal", group), [cyan, cyan, yellow]);
+    }
+}

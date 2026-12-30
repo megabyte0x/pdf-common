@@ -66,6 +66,7 @@ pub mod boxes;
 pub mod collection;
 mod copy;
 pub mod doc;
+pub mod elements;
 mod error;
 pub mod forms;
 pub mod geom;
@@ -101,6 +102,7 @@ mod support;
 mod tag_index;
 pub mod text;
 pub mod viewer;
+pub mod views3d;
 pub mod xmp;
 pub mod xobject;
 

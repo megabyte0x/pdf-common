@@ -1,13 +1,13 @@
 //! Resolve PDF color spaces once, then convert paint and image samples alike.
 use crate::function;
-use crate::style::Intent;
+use crate::style::{Conversion, Intent};
 use pdfc_color::{
     AlternateSpace, CalGray, DeviceN, IccTransform, Indexed, Lab, MAX_DEVICEN_COMPONENTS,
     MAX_PROFILE_BYTES, RenderingIntent, Separation,
 };
 use pdfc_content::{Context, check_stream, invalid, numbers};
-use pdfc_core::{Error, Object, ObjectId, Result, Stream};
-use pdfc_raster::Color;
+use pdfc_core::{Dictionary, Document, Error, Object, ObjectId, Result, Stream};
+use pdfc_raster::{Color, Transform};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 pub(super) const MAX_COMPONENTS: usize = MAX_DEVICEN_COMPONENTS;
@@ -32,16 +32,19 @@ pub(super) struct IccSpace {
     ranges: [[f64; 2]; 4],
     raw: Vec<u8>,
     cache_enabled: bool,
-    transforms: RefCell<[Option<IccTransform>; 4]>,
+    /// By intent; the second half with black point compensation.
+    transforms: RefCell<[Option<IccTransform>; 8]>,
 }
 
-fn intent_slot(intent: RenderingIntent) -> usize {
-    match intent {
+fn slot_of(conversion: Conversion) -> usize {
+    let intent = match conversion.intent {
         RenderingIntent::Perceptual => 0,
         RenderingIntent::RelativeColorimetric => 1,
         RenderingIntent::Saturation => 2,
-        RenderingIntent::AbsoluteColorimetric => 3,
-    }
+        // Never compensated.
+        RenderingIntent::AbsoluteColorimetric => return 3,
+    };
+    intent + if conversion.compensate { 4 } else { 0 }
 }
 
 impl IccSpace {
@@ -52,12 +55,14 @@ impl IccSpace {
         relative: IccTransform,
         cache_enabled: bool,
     ) -> Self {
+        let mut transforms = [const { None }; 8];
+        transforms[1] = Some(relative);
         Self {
             components,
             ranges,
             raw,
             cache_enabled,
-            transforms: RefCell::new([None, Some(relative), None, None]),
+            transforms: RefCell::new(transforms),
         }
     }
 
@@ -65,7 +70,7 @@ impl IccSpace {
         self.components
     }
 
-    pub(super) fn to_srgb(&self, intent: RenderingIntent, samples: &[f32]) -> Result<[u8; 3]> {
+    pub(super) fn to_srgb(&self, conversion: Conversion, samples: &[f32]) -> Result<[u8; 3]> {
         if samples.len() != self.components || samples.iter().any(|v| !v.is_finite()) {
             return Err(invalid("ICC component count"));
         }
@@ -74,12 +79,16 @@ impl IccSpace {
             let [lo, hi] = self.ranges[i];
             clamped[i] = v.clamp(lo as f32, hi as f32);
         }
-        let slot = intent_slot(intent);
+        let slot = slot_of(conversion);
         let mut guard = self.transforms.borrow_mut();
         if guard[slot].is_none() {
+            let parse = if conversion.compensate {
+                IccTransform::parse_compensated
+            } else {
+                IccTransform::parse_with_limit
+            };
             let mut transform =
-                IccTransform::parse_with_limit(&self.raw, intent, MAX_PROFILE_BYTES)
-                    .map_err(color_error)?;
+                parse(&self.raw, conversion.intent, MAX_PROFILE_BYTES).map_err(color_error)?;
             if transform.components() != self.components {
                 return Err(invalid("ICC component mismatch"));
             }
@@ -287,9 +296,71 @@ const PAGE_CACHED_TRANSFORMS: usize = 256;
 pub(super) struct Profiles {
     parsed: HashMap<ObjectId, Rc<IccSpace>>,
     bytes: usize,
+    /// What stands for the gray, RGB and CMYK device spaces, from the
+    /// output intents.
+    device: [Option<Rc<IccSpace>>; 3],
 }
 
 impl Profiles {
+    /// Takes the profiles of the page's output intents, or without any of
+    /// the document's, for the device spaces they describe. The first
+    /// profile for a space counts.
+    pub(super) fn use_output_intents(
+        &mut self,
+        doc: &Document<'_>,
+        page: &Dictionary<'_>,
+        budget: &mut u64,
+    ) -> Result<()> {
+        const INTENTS_MAX: usize = 64;
+        let holder = if page.has(b"OutputIntents") {
+            page
+        } else {
+            doc.catalog()?
+        };
+        if !holder.has(b"OutputIntents") {
+            return Ok(());
+        }
+        let ctx = Context::new(doc, None, Transform::IDENTITY);
+        let intents = holder.get_deref(b"OutputIntents", doc)?.as_array()?;
+        for intent in intents.iter().take(INTENTS_MAX) {
+            let intent = doc.dereference(intent).as_dict()?;
+            let Ok(profile) = intent
+                .get(b"DestOutputProfile")
+                .and_then(Object::as_reference)
+            else {
+                continue;
+            };
+            let count = doc.get_object(profile)?.as_stream()?;
+            let slot = match count.dict.get_deref(b"N", doc)?.as_i64()? {
+                1 => 0,
+                3 => 1,
+                4 => 2,
+                // A profile for more inks says nothing of a device space.
+                _ => continue,
+            };
+            if self.device[slot].is_none()
+                && let Space::Icc(space) = self.resolve(ctx, profile, budget)?
+            {
+                self.device[slot] = Some(space);
+            }
+        }
+        Ok(())
+    }
+
+    /// `space`, or for a device space the profile that stands for it.
+    pub(super) fn device(&self, space: Space) -> Space {
+        let slot = match space {
+            Space::Gray => 0,
+            Space::Rgb => 1,
+            Space::Cmyk => 2,
+            _ => return space,
+        };
+        match &self.device[slot] {
+            Some(profile) => Space::Icc(Rc::clone(profile)),
+            None => space,
+        }
+    }
+
     fn resolve(&mut self, ctx: Context<'_>, id: ObjectId, budget: &mut u64) -> Result<Space> {
         if let Some(space) = self.parsed.get(&id) {
             return Ok(Space::Icc(Rc::clone(space)));
@@ -444,9 +515,9 @@ impl Space {
         depth: u8,
     ) -> Result<Self> {
         match name {
-            b"DeviceGray" => Ok(Self::Gray),
-            b"DeviceRGB" => Ok(Self::Rgb),
-            b"DeviceCMYK" => Ok(Self::Cmyk),
+            b"DeviceGray" => Ok(profiles.device(Self::Gray)),
+            b"DeviceRGB" => Ok(profiles.device(Self::Rgb)),
+            b"DeviceCMYK" => Ok(profiles.device(Self::Cmyk)),
             b"Pattern" => Ok(Self::Pattern(None)),
             _ => {
                 let resource = ctx
@@ -502,9 +573,9 @@ impl Space {
             (obj.as_name()?, &[][..])
         };
         match (kind, args) {
-            (b"DeviceGray", []) => Ok(Self::Gray),
-            (b"DeviceRGB", []) => Ok(Self::Rgb),
-            (b"DeviceCMYK", []) => Ok(Self::Cmyk),
+            (b"DeviceGray", []) => Ok(profiles.device(Self::Gray)),
+            (b"DeviceRGB", []) => Ok(profiles.device(Self::Rgb)),
+            (b"DeviceCMYK", []) => Ok(profiles.device(Self::Cmyk)),
             (b"Pattern", []) => Ok(Self::Pattern(None)),
             (b"Pattern", [underlying]) => {
                 let base = Self::resolve_depth(ctx, underlying, budget, profiles, depth + 1)?;
@@ -818,11 +889,9 @@ mod tests {
                 .map_err(color_error)?;
             profiles.insert(id, 3, [[0., 1.]; 4], data.to_vec(), transform)?;
             let space = &profiles.parsed[&id];
+            let relative = Intent::default().resolve_icc()?;
             for _ in 0..=256 {
-                assert_eq!(
-                    space.to_srgb(RenderingIntent::RelativeColorimetric, &pixel)?,
-                    expected
-                );
+                assert_eq!(space.to_srgb(relative, &pixel)?, expected);
             }
             assert_eq!(space.cache_bytes(), if number <= 256 { 6144 } else { 0 });
         }

@@ -133,6 +133,9 @@ pub(crate) struct SourceStructure<'a> {
     pub(crate) roles: Vec<(Vec<u8>, Object<'a>)>,
     pub(crate) classes: Vec<(Vec<u8>, Object<'a>)>,
     pub(crate) namespaces: Vec<ObjectId>,
+    /// Pronunciation lexicons and files associated with the whole tree, as
+    /// file specifications (`ROOT_FILES`).
+    pub(crate) files: [Vec<Object<'a>>; 2],
     /// Bookmarks and named destinations, only for a page selection: those
     /// of a whole document are carried by `crate::level`.
     pub(crate) outline: SourceOutline,
@@ -218,6 +221,14 @@ fn read_entries<'a>(
         .unwrap_or_default()
 }
 
+/// The lists of file specifications that a tree root can hold.
+const ROOT_FILES: [&[u8]; 2] = [b"PronunciationLexicon", b"AF"];
+
+fn read_list<'a>(document: &Document<'a>, root: &Dictionary<'a>, key: &[u8]) -> Vec<Object<'a>> {
+    let items = root.get_deref(key, document).and_then(Object::as_array);
+    items.cloned().unwrap_or_default()
+}
+
 /// The structure tree root of a tagged document, with its id.
 pub(crate) fn tree_root<'s, 'a>(
     document: &'s Document<'a>,
@@ -278,6 +289,7 @@ impl<'a> SourceStructure<'a> {
             roles: read_entries(document, tree, b"RoleMap"),
             classes: read_entries(document, tree, b"ClassMap"),
             namespaces,
+            files: ROOT_FILES.map(|key| read_list(document, tree, key)),
             outline: SourceOutline::default(),
             destinations: Vec::new(),
             facts: read_facts(document, catalog, whole),
@@ -314,6 +326,7 @@ impl<'a> SourceStructure<'a> {
             .values()
             .chain(self.classes.iter().map(|(_, value)| value))
             .chain(self.destinations.iter().map(|(_, value)| value))
+            .chain(self.files.iter().flatten())
     }
 
     /// Objects reachable only from the structure tree root or the catalog.
@@ -496,6 +509,8 @@ pub(crate) struct StructureOutput<'a> {
     chains: Vec<(ObjectId, ObjectId)>,
     visible: i64,
     destinations: BTreeMap<Vec<u8>, Object<'a>>,
+    /// The lists of `ROOT_FILES`, those of every input in turn.
+    files: [Vec<Object<'a>>; 2],
     facts: Vec<Facts>,
     common_language: Option<Vec<u8>>,
     /// Set when untagged inputs are merged in as well: the result has
@@ -562,6 +577,7 @@ impl<'a> StructureOutput<'a> {
             chains: Vec::new(),
             visible: 0,
             destinations: BTreeMap::new(),
+            files: [Vec::new(), Vec::new()],
             facts: Vec::new(),
             common_language,
             partial: false,
@@ -829,6 +845,13 @@ impl<'a> StructureOutput<'a> {
             rename_uses(&edits.renames, &mut value);
             self.classes.insert(name, value);
         }
+        for (own, files) in self.files.iter_mut().zip(source.files) {
+            for file in files {
+                let mut file = file.into_owned();
+                remap(&mut file);
+                own.push(file);
+            }
+        }
         for (name, value) in source.destinations {
             let mut value = value.into_owned();
             let renamed = edits.renames.destinations.get(&name).cloned();
@@ -896,6 +919,11 @@ impl<'a> StructureOutput<'a> {
         }
         if !self.namespaces.is_empty() {
             root.set("Namespaces", references(&self.namespaces));
+        }
+        for (key, files) in ROOT_FILES.into_iter().zip(std::mem::take(&mut self.files)) {
+            if !files.is_empty() {
+                root.set(key, Object::Array(files));
+            }
         }
         document.objects.insert(self.root, Object::Dictionary(root));
         catalog.set("StructTreeRoot", self.root);
@@ -1011,8 +1039,8 @@ fn edit_element(edits: &SourceEdits, old_id: ObjectId, element: &mut Dictionary<
     }
 }
 
-/// Renames strings where they are used: element IDs in table `/Headers` and
-/// structure destinations (`/SD`), destination names in `/Dest` and in the
+/// Renames strings where they are used: element IDs in table `/Headers`, in
+/// lists that go on (`/ContinuedFrom`) and in structure destinations (`/SD`), destination names in `/Dest` and in the
 /// `/D` of `GoTo` actions.
 fn rename_uses(renames: &Renames, object: &mut Object<'_>) {
     if renames.ids.is_empty() && renames.destinations.is_empty() {
@@ -1041,6 +1069,9 @@ fn rename_uses(renames: &Renames, object: &mut Object<'_>) {
             for header in headers {
                 rename(&renames.ids, header);
             }
+        }
+        if let Ok(before) = dict.get_mut(b"ContinuedFrom") {
+            rename(&renames.ids, before);
         }
         if let Ok(Object::Array(destination)) = dict.get_mut(b"SD")
             && let Some(target) = destination.first_mut()
