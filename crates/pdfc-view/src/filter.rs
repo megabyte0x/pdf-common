@@ -424,16 +424,23 @@ impl Source for Predictor<'_> {
                 self.done = true;
             }
             if self.png {
-                if self.prev.len() < self.row {
-                    self.prev.resize(have.max(self.row.min(have + head)), 0);
-                }
                 let bpp = (self.colors * self.bpc).div_ceil(8);
-                unfilter_png(kind, &mut out[at..], &self.prev, bpp);
-                self.prev.clear();
-                self.prev.extend_from_slice(&out[at..]);
+                let (before, row) = out[start..].split_at_mut(at - start);
+                if before.len() >= self.row {
+                    // The row before is still there.
+                    unfilter_png(kind, row, &before[before.len() - self.row..], bpp);
+                } else {
+                    self.prev.resize(self.row.max(have), 0);
+                    unfilter_png(kind, row, &self.prev, bpp);
+                }
             } else {
                 unfilter_tiff(&mut out[at..], self.colors, self.bpc, self.columns);
             }
+        }
+        if self.png && !self.done {
+            // At least one whole row came.
+            self.prev.clear();
+            self.prev.extend_from_slice(&out[out.len() - self.row..]);
         }
         out.len() - start
     }

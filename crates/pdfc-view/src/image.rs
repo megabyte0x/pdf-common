@@ -27,6 +27,10 @@ const SQUEEZED_BYTES_MIN: usize = 1 << 23;
 const SQUEEZED_TIMES_MIN: f64 = 1.9;
 /// Decoded bytes that are kept meanwhile, besides those in use.
 const WINDOW_BYTES: usize = 1 << 17;
+/// Bytes the thread that decodes meanwhile hands over at once, and how often
+/// before it waits.
+const HANDED_BYTES: usize = 1 << 18;
+const HANDED_AHEAD: usize = 3;
 
 /// The parts of an image dictionary that say how to read its samples.
 #[derive(Clone, Debug)]
@@ -1857,10 +1861,48 @@ impl Image {
     /// larger than its place, whose samples need not all be kept.
     fn squeezed(&self, o: Opened<'_>, bounds: Box4, x: Spans, y: Spans) -> Option<Sampled> {
         let convert = Converter::new(&self.header, &o.rows, &o.space, &[]);
-        let (w, h, stride) = (o.rows.w, o.rows.h, o.rows.stride);
-        let From::Pipe(mut pipe, data, _) = o.rows.from else {
+        let Opened { rows, .. } = o;
+        let size = (rows.w, rows.h, rows.stride);
+        let From::Pipe(mut pipe, data, _) = rows.from else {
             return None;
         };
+        // One thread decodes while this one scales.
+        std::thread::scope(|scope| {
+            let (hand, handed) = std::sync::mpsc::sync_channel::<Vec<u8>>(HANDED_AHEAD);
+            let (give_back, used) = std::sync::mpsc::channel::<Vec<u8>>();
+            scope.spawn(move || {
+                loop {
+                    let mut part = used.try_recv().unwrap_or_default();
+                    part.clear();
+                    while part.len() < HANDED_BYTES && pipe.pull(&mut part) > 0 {}
+                    if part.is_empty() || hand.send(part).is_err() {
+                        return;
+                    }
+                }
+            });
+            let mut pull = |data: &mut Vec<u8>| {
+                let Ok(part) = handed.recv() else {
+                    return false;
+                };
+                data.extend_from_slice(&part);
+                // The other thread may be done already.
+                let _ = give_back.send(part);
+                true
+            };
+            Self::scaled(convert, size, data, &mut pull, bounds, x, y)
+        })
+    }
+
+    // Scales an image whose bytes `pull` appends, until it returns `false`.
+    fn scaled(
+        convert: Converter,
+        (w, h, stride): (usize, usize, usize),
+        data: Vec<u8>,
+        pull: &mut dyn FnMut(&mut Vec<u8>) -> bool,
+        bounds: Box4,
+        x: Spans,
+        y: Spans,
+    ) -> Option<Sampled> {
         let channels = convert.channels;
         let (across, down) = (x.sources.len(), y.sources.len());
         let mut s = Sampled {
@@ -1899,7 +1941,7 @@ impl Image {
                     raw.data.drain(..used * stride);
                     raw.start += used;
                 }
-                let more = pipe.pull(&mut raw.data) > 0;
+                let more = pull(&mut raw.data);
                 if !more {
                     // A last row cut short is filled up.
                     let rows = raw.data.len().div_ceil(stride);
