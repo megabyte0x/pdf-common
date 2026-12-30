@@ -56,6 +56,8 @@ ENGLISH = {
     "portada": "first page", "aleatoria": "random page", "honda": "deep page", "zoom": "zoomed in",
     "scroll": "next page", "salto": "first page", "gigante": "giant plan",
 }  # fmt: skip
+# Pages named for each of these tests, those with the lowest marks.
+SLOWEST = 8
 REAL = {"pasar": "page after page", "abrir": "opening", "ampliar": "zoomed in"}
 
 
@@ -372,13 +374,17 @@ def real_pdfs(arena):
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(one, names))
     took, _, _ = internet.reloj(READER, corpus["sesiones"])
-    marks = {}
+    marks, slowest = {}, []
     for test, reference in corpus["velocidad"].items():
-        pages = [internet.nota_pagina(took[test][q], v) if q in took[test] else 0.0 for q, v in reference.items()]
-        marks[test] = internet.nota_prueba(pages)
+        pages = {q: internet.nota_pagina(took[test][q], v) if q in took[test] else 0.0 for q, v in reference.items()}
+        marks[test] = internet.nota_prueba(list(pages.values()))
+        worst = sorted((q for q in pages if pages[q] < 1), key=pages.get)[:SLOWEST]
+        slowest += ["  %-10s %s" % (REAL[test], ", ".join("%s %s ms (%.0f)" % (q, took[test].get(q), 100 * pages[q]) for q in worst))] if worst else []
     theirs = published_interactivity(arena)["notas"]
     say("%-28s %.2f%%  (%s)" % ("Interactivity, real PDFs", 100 * sum(marks.values()) / len(marks),
         ", ".join("%s %.1f, emiPDF %.1f" % (REAL[k], 100 * v, 100 * theirs[k]) for k, v in marks.items())))
+    if slowest:
+        say("The pages with the lowest marks (PDF, page, time, mark):\n" + "\n".join(slowest))
     return {"milliseconds": took, "marks": marks}
 
 
