@@ -29,6 +29,7 @@ use pdfc_core::{Dictionary, Document, Object, ObjectId, StringFormat};
 
 use crate::merge::MergeNoteKind;
 use crate::nametree::{read_name_tree, read_number_tree};
+use crate::text::decode_text;
 
 /// Most bookmarks counted in one merge input.
 pub const MERGE_OUTLINE_ITEMS_MAX: usize = 1 << 18;
@@ -45,7 +46,7 @@ const TREE: usize = 0;
 const DICT: usize = 1;
 
 /// Catalog entries that make an input take the document-level path.
-const DOCUMENT_LEVEL_KEYS: [&[u8]; 10] = [
+const DOCUMENT_LEVEL_KEYS: [&[u8]; 14] = [
     b"Outlines",
     b"Names",
     b"Dests",
@@ -56,7 +57,14 @@ const DOCUMENT_LEVEL_KEYS: [&[u8]; 10] = [
     b"URI",
     b"PageLabels",
     b"StructTreeRoot",
+    b"OpenAction",
+    b"AA",
+    b"Threads",
+    b"Collection",
 ];
+/// What a document does when it opens, and at other events. A merge keeps
+/// these of its first input.
+const EVENT_KEYS: [&str; 2] = ["OpenAction", "AA"];
 
 /// `true` when the catalog of `document` holds anything this module (or
 /// the tag merger) carries.
@@ -70,7 +78,21 @@ pub(crate) fn has_document_level(document: &Document<'_>) -> bool {
     })
 }
 
-type Entries<'a> = Vec<(Vec<u8>, Object<'a>)>;
+/// The base address of relative links that the catalog of `document`
+/// declares.
+pub(crate) fn base_of(document: &Document<'_>) -> Option<Vec<u8>> {
+    document
+        .catalog()
+        .ok()?
+        .get_deref(b"URI", document)
+        .and_then(Object::as_dict)
+        .and_then(|uri| uri.get_deref(b"Base", document)?.as_str())
+        .ok()
+        .filter(|base| !base.is_empty())
+        .map(<[u8]>::to_vec)
+}
+
+pub(crate) type Entries<'a> = Vec<(Vec<u8>, Object<'a>)>;
 
 /// Bookmarks of one input.
 #[derive(Debug, Default)]
@@ -129,6 +151,12 @@ pub(crate) struct SourceLevel<'a> {
     associated: Vec<Object<'a>>,
     base: Option<Vec<u8>>,
     labels: Vec<(i64, Object<'a>)>,
+    /// The values of [`EVENT_KEYS`].
+    events: Vec<(&'static str, Object<'a>)>,
+    /// Article threads.
+    threads: Vec<Object<'a>>,
+    /// The collection dictionary.
+    pub(crate) collection: Option<Dictionary<'a>>,
 }
 
 /// Destination names that copied objects of one input use.
@@ -230,6 +258,12 @@ impl<'a> SourceLevel<'a> {
             form: read_form(document, catalog),
             layers: read_layers(document, catalog),
             associated: array_of(document, catalog, b"AF"),
+            threads: array_of(document, catalog, b"Threads"),
+            collection: catalog
+                .get_deref(b"Collection", document)
+                .and_then(Object::as_dict)
+                .ok()
+                .cloned(),
             ..Self::default()
         };
         if let Ok(names) = catalog
@@ -266,22 +300,38 @@ impl<'a> SourceLevel<'a> {
                 .map(<[u8]>::to_vec);
             level.intents.push((subtype, intent));
         }
-        level.base = catalog
-            .get_deref(b"URI", document)
-            .and_then(Object::as_dict)
-            .and_then(|uri| uri.get_deref(b"Base", document)?.as_str())
-            .ok()
-            .filter(|base| !base.is_empty())
-            .map(<[u8]>::to_vec);
+        level.base = base_of(document);
         if let Some(labels) = catalog.get_optional(b"PageLabels") {
             level.labels = read_number_tree(document, labels);
         }
         level
     }
 
-    /// The base address of relative links, if the input declares one.
-    pub(crate) fn base(&self) -> Option<&[u8]> {
-        self.base.as_deref()
+    /// Adds what the document does at its own events, which a merge keeps
+    /// of its first input.
+    pub(crate) fn read_events(&mut self, document: &Document<'a>) {
+        let Ok(catalog) = document.catalog() else {
+            return;
+        };
+        for key in EVENT_KEYS {
+            if let Some(value) = catalog.get_optional(key.as_bytes())
+                && !document.dereference(value).is_null()
+            {
+                self.events.push((key, value.clone()));
+            }
+        }
+    }
+
+    /// The document's own events, which may use named destinations.
+    pub(crate) fn events(&self) -> impl Iterator<Item = &Object<'a>> {
+        self.events.iter().map(|(_, value)| value)
+    }
+
+    /// The attachments: their names and file specifications.
+    pub(crate) fn attachments_mut(&mut self) -> Option<&mut Entries<'a>> {
+        let mut trees = self.trees.iter_mut();
+        let found = trees.find(|(key, _)| key == b"EmbeddedFiles");
+        found.map(|(_, entries)| entries)
     }
 
     /// Objects that copied objects may reference but that are replaced.
@@ -334,6 +384,13 @@ impl<'a> SourceLevel<'a> {
             .chain(self.intents.iter().map(|(_, intent)| intent))
             .chain(&self.associated)
             .chain(self.labels.iter().map(|(_, label)| label))
+            .chain(self.events())
+            .chain(&self.threads)
+            .chain(
+                self.collection
+                    .iter()
+                    .flat_map(|dict| dict.iter().map(|(_, value)| value)),
+            )
     }
 }
 
@@ -825,7 +882,10 @@ pub(crate) struct LevelOutput<'a> {
     /// First and last top-level bookmark of each input, as output ids.
     chains: Vec<(ObjectId, ObjectId)>,
     visible: i64,
-    destinations: BTreeMap<Vec<u8>, Object<'a>>,
+    /// The named destinations. There can be tens of thousands, and they
+    /// wait until all inputs are merged, so each is held in PDF syntax: a
+    /// fraction of the size of an [`Object`] with its array.
+    destinations: BTreeMap<Box<[u8]>, Box<[u8]>>,
     /// Names that some input uses without defining them.
     reserved: HashSet<Vec<u8>>,
     trees: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, Object<'a>>>,
@@ -837,6 +897,13 @@ pub(crate) struct LevelOutput<'a> {
     common_base: Option<Vec<u8>>,
     labels: Vec<(i64, Object<'a>)>,
     labelled: bool,
+    events: Vec<(&'static str, Object<'a>)>,
+    threads: Vec<Object<'a>>,
+    /// The collection of the only input that is one, and that input.
+    collection: Option<(usize, Dictionary<'a>)>,
+    /// The attachment to open first: its input and its name there, then
+    /// in the output.
+    pub(crate) initial: Option<(usize, Vec<u8>)>,
     pages: i64,
     sources: usize,
     notes: Vec<(usize, MergeNoteKind)>,
@@ -860,6 +927,10 @@ impl<'a> LevelOutput<'a> {
             common_base,
             labels: Vec::new(),
             labelled: false,
+            events: Vec::new(),
+            threads: Vec::new(),
+            collection: None,
+            initial: None,
             pages: 0,
             sources: 0,
             notes: Vec::new(),
@@ -870,7 +941,7 @@ impl<'a> LevelOutput<'a> {
     /// need. `new_id` gives the output id of a copied source object.
     pub(crate) fn begin_source(
         &mut self,
-        source: &SourceLevel<'a>,
+        source: &SourceLevel<'_>,
         uses: NamedUses,
         new_id: impl Fn(ObjectId) -> Option<ObjectId>,
     ) -> LevelEdits {
@@ -913,7 +984,7 @@ impl<'a> LevelOutput<'a> {
     /// name tree of the output.
     fn rename_destinations(
         &mut self,
-        source: &SourceLevel<'a>,
+        source: &SourceLevel<'_>,
         uses: &[BTreeSet<Vec<u8>>; 2],
         edits: &mut LevelEdits,
     ) {
@@ -952,7 +1023,7 @@ impl<'a> LevelOutput<'a> {
             // A name this input uses but does not define must stay undefined.
             let undefined = |name: &&Vec<u8>| !own[kind].contains(name.as_slice());
             for name in uses[kind].iter().filter(undefined) {
-                if defined.contains_key(name) || other.contains(name.as_slice()) {
+                if defined.contains_key(name.as_slice()) || other.contains(name.as_slice()) {
                     let renamed = fresh(name, &taken);
                     taken.insert(renamed.clone());
                     edits.renames[kind].insert(name.clone(), renamed.clone());
@@ -967,7 +1038,7 @@ impl<'a> LevelOutput<'a> {
 
     fn begin_form(
         &mut self,
-        form: &SourceForm<'a>,
+        form: &SourceForm<'_>,
         position: usize,
         new_id: &impl Fn(ObjectId) -> Option<ObjectId>,
         edits: &mut LevelEdits,
@@ -1053,12 +1124,14 @@ impl<'a> LevelOutput<'a> {
     /// its page count; `remap` rewrites references to output ids.
     pub(crate) fn finish_source(
         &mut self,
-        source: SourceLevel<'a>,
+        source: SourceLevel<'_>,
         edits: &LevelEdits,
         pages: usize,
-        remap: impl Fn(&mut Object<'a>),
+        remap: impl Fn(&mut Object<'_>),
     ) {
-        let carry = |mut value: Object<'a>| {
+        // The value outlives the file it comes from.
+        let carry = |value: Object<'_>| -> Object<'a> {
+            let mut value = value.into_owned();
             remap(&mut value);
             edits.rewrite(&mut value);
             value
@@ -1069,19 +1142,34 @@ impl<'a> LevelOutput<'a> {
             for (name, value) in entries {
                 let name = edits.renames[kind].get(&name).cloned().unwrap_or(name);
                 self.destinations
-                    .entry(name)
-                    .or_insert_with(|| carry(value));
+                    .entry(name.into())
+                    .or_insert_with(|| carry(value).to_bytes().into());
             }
         }
+        let mut collection = source.collection;
+        if let Some(dict) = &collection
+            && let Ok(Object::String(initial, _)) = dict.get(b"D")
+        {
+            self.initial = Some((self.sources, initial.clone()));
+        }
         for (key, entries) in source.trees {
+            let files = key == b"EmbeddedFiles";
             let own: HashSet<Vec<u8>> = entries.iter().map(|(name, _)| name.clone()).collect();
             let output = self.trees.entry(key).or_default();
             let before: HashSet<Vec<u8>> = output.keys().cloned().collect();
             for (name, value) in entries {
                 let name = if before.contains(&name) {
-                    fresh_name(&name, position, |candidate| {
+                    let fresh = fresh_name(&name, position, |candidate| {
                         output.contains_key(candidate) || own.contains(candidate)
-                    })
+                    });
+                    if files
+                        && let Some((input, initial)) = &mut self.initial
+                        && *input == self.sources
+                        && decode_text(initial) == decode_text(&name)
+                    {
+                        initial.clone_from(&fresh);
+                    }
+                    fresh
                 } else {
                     name
                 };
@@ -1118,6 +1206,19 @@ impl<'a> LevelOutput<'a> {
                 self.intents.push((subtype, carry(intent)));
             }
         }
+        if let Some(dict) = &mut collection {
+            if let Some((_, initial)) = &self.initial {
+                dict.set("D", Object::string_literal(initial.clone()));
+            }
+            let dict = dict.iter().map(|(key, value)| (key, carry(value.clone())));
+            self.collection = Some((self.sources, dict.collect()));
+        }
+        let events = source.events.into_iter();
+        self.events
+            .extend(events.map(|(key, value)| (key, carry(value))));
+        let threads = source.threads.into_iter().map(carry);
+        self.threads
+            .extend(threads.filter(|thread| !thread.is_null()));
         let associated = source.associated.into_iter().map(carry);
         self.associated
             .extend(associated.filter(|file| !file.is_null()));
@@ -1142,11 +1243,11 @@ impl<'a> LevelOutput<'a> {
 
     fn finish_layers(
         &mut self,
-        layers: SourceLayers<'a>,
-        carry: impl Fn(Object<'a>) -> Object<'a>,
+        layers: SourceLayers<'_>,
+        carry: impl Fn(Object<'_>) -> Object<'a>,
     ) {
         let output = self.layers.get_or_insert_default();
-        let list = |items: Vec<Object<'a>>| {
+        let list = |items: Vec<Object<'_>>| {
             let items = items.into_iter().map(&carry);
             items.filter(|item| !item.is_null()).collect::<Vec<_>>()
         };
@@ -1160,13 +1261,21 @@ impl<'a> LevelOutput<'a> {
         output.radio.extend(list(layers.radio));
         output.intents.extend(layers.intents);
         if output.list_mode.is_none() {
-            output.list_mode = layers.list_mode;
+            output.list_mode = layers.list_mode.map(Object::into_owned);
         }
         for config in layers.configs {
             if let Object::Dictionary(config) = carry(config) {
                 output.configs.push((before, after, config));
             }
         }
+    }
+
+    /// The objects that hold the document's own events. Whether they lead
+    /// anywhere is looked up by [`LevelOutput::write`], so they must still
+    /// be in the output document then.
+    pub(crate) fn event_ids(&self) -> impl Iterator<Item = ObjectId> {
+        let events = self.events.iter();
+        events.filter_map(|(_, value)| value.as_reference().ok())
     }
 
     /// Writes everything into `document` and its entries into `catalog`,
@@ -1180,10 +1289,15 @@ impl<'a> LevelOutput<'a> {
         let destinations = std::mem::take(&mut self.destinations);
         let mut names = Dictionary::new();
         if !destinations.is_empty() {
-            names.set("Dests", write_name_tree(document, destinations));
+            // What `to_bytes` wrote always reads back.
+            let entries = destinations.into_iter().map(|(name, value)| {
+                let value = Object::parse(&value).unwrap_or(Object::Null);
+                (name.into_vec(), value)
+            });
+            names.set("Dests", write_name_tree(document, entries));
         }
         for (key, entries) in std::mem::take(&mut self.trees) {
-            names.set(key, write_name_tree(document, entries));
+            names.set(key, write_name_tree(document, entries.into_iter()));
         }
         if !names.is_empty() {
             catalog.set("Names", names);
@@ -1215,7 +1329,35 @@ impl<'a> LevelOutput<'a> {
             let labels = Dictionary::from_iter([("Nums", Object::Array(nums))]);
             catalog.set("PageLabels", labels);
         }
+        for (key, value) in std::mem::take(&mut self.events) {
+            let lost = |items: &Vec<Object<'_>>| items.first().is_none_or(Object::is_null);
+            // A destination whose page is not there opens nothing.
+            if !value.is_null() && !document.dereference(&value).as_array().is_ok_and(lost) {
+                catalog.set(key, value);
+            }
+        }
+        if !self.threads.is_empty() {
+            let threads = Object::Array(std::mem::take(&mut self.threads));
+            catalog.set("Threads", document.add_object(threads));
+        }
+        if let Some((input, mut collection)) = self.collection.take() {
+            if input > 0 {
+                // The merged document opens as its first input did, with
+                // its pages and not with a list of files.
+                collection.set("View", Object::name("H"));
+            }
+            catalog.set("Collection", collection);
+        }
         self.notes
+    }
+
+    /// The first and last bookmark of the input added last, if it has any
+    /// (else of an earlier one). They are chained by
+    /// [`LevelOutput::write`], so they must still be in the output
+    /// document then.
+    pub(crate) fn last_chain_ends(&self) -> impl Iterator<Item = ObjectId> {
+        let last = self.chains.last();
+        last.into_iter().flat_map(|&(first, last)| [first, last])
     }
 
     fn write_outline(&self, document: &mut Document<'a>, catalog: &mut Dictionary<'a>) {
@@ -1331,20 +1473,18 @@ fn write_layers<'a>(
 /// are split into nodes of [`NAME_TREE_NODE_ENTRIES`].
 fn write_name_tree<'a>(
     document: &mut Document<'a>,
-    entries: BTreeMap<Vec<u8>, Object<'a>>,
+    entries: impl ExactSizeIterator<Item = (Vec<u8>, Object<'a>)>,
 ) -> ObjectId {
     let text = |name: &[u8]| Object::String(name.to_vec(), StringFormat::Literal);
     let limits = |first: &[u8], last: &[u8]| Object::Array(vec![text(first), text(last)]);
     if entries.len() <= NAME_TREE_NODE_ENTRIES {
-        let names = entries
-            .into_iter()
-            .flat_map(|(name, value)| [text(&name), value]);
+        let names = entries.flat_map(|(name, value)| [text(&name), value]);
         let root = Dictionary::from_iter([("Names", Object::Array(names.collect()))]);
         return document.add_object(root);
     }
     // Leaves first, then levels of intermediate nodes up to the root.
     let mut level: Vec<(Vec<u8>, Vec<u8>, ObjectId)> = Vec::new();
-    let mut entries = entries.into_iter().peekable();
+    let mut entries = entries.peekable();
     // Every pass takes at least one entry.
     while let Some((first, _)) = entries.peek() {
         let (first, mut last) = (first.clone(), first.clone());
@@ -1457,7 +1597,7 @@ mod tests {
                 )
             })
             .collect();
-        let root = write_name_tree(&mut document, entries);
+        let root = write_name_tree(&mut document, entries.into_iter());
         let dict = document.get_dictionary(root).unwrap();
         assert!(!dict.has(b"Limits") && !dict.has(b"Names"));
         assert_eq!(dict.get(b"Kids").unwrap().as_array().unwrap().len(), 2);
@@ -1466,7 +1606,7 @@ mod tests {
         assert!(read.is_sorted_by(|a, b| a.0 < b.0));
         let small = write_name_tree(
             &mut document,
-            BTreeMap::from([(b"a".to_vec(), Object::Null)]),
+            BTreeMap::from([(b"a".to_vec(), Object::Null)]).into_iter(),
         );
         assert!(document.get_dictionary(small).unwrap().has(b"Names"));
     }

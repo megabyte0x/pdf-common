@@ -13,10 +13,10 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
+use pdfc_core::{Dictionary, Document, Object, ObjectId, StringFormat};
 
 use crate::merge::MergeError;
-use crate::metadata::{read_info, xml_escape};
+use crate::metadata::xml_escape;
 use crate::nametree::read_number_tree;
 use crate::xmp::read_properties;
 
@@ -35,7 +35,7 @@ const PARENT_TREE_LEAF_ENTRIES: usize = 256;
 pub const PDF2_NAMESPACE: &str = "http://iso.org/pdf2/ssn";
 /// Namespace of the PDF/UA identification schema.
 pub const PDFUA_ID_NAMESPACE: &str = "http://www.aiim.org/pdfua/ns/id/";
-const DC_NAMESPACE: &str = "http://purl.org/dc/elements/1.1/";
+pub(crate) const DC_NAMESPACE: &str = "http://purl.org/dc/elements/1.1/";
 
 /// Standard structure types of PDF 1.7 (ISO 32000-1 §14.8.4), sorted.
 #[rustfmt::skip]
@@ -105,9 +105,7 @@ fn unsupported(message: &'static str) -> MergeError {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Facts {
     language: Option<Vec<u8>>,
-    display_title: bool,
     suspects: bool,
-    title: Option<String>,
     /// `pdfuaid:part` and `pdfuaid:rev`, for whole documents only.
     identifier: Option<(String, Option<String>)>,
 }
@@ -135,6 +133,9 @@ pub(crate) struct SourceStructure<'a> {
     pub(crate) roles: Vec<(Vec<u8>, Object<'a>)>,
     pub(crate) classes: Vec<(Vec<u8>, Object<'a>)>,
     pub(crate) namespaces: Vec<ObjectId>,
+    /// Pronunciation lexicons and files associated with the whole tree, as
+    /// file specifications (`ROOT_FILES`).
+    pub(crate) files: [Vec<Object<'a>>; 2],
     /// Bookmarks and named destinations, only for a page selection: those
     /// of a whole document are carried by `crate::level`.
     pub(crate) outline: SourceOutline,
@@ -220,6 +221,14 @@ fn read_entries<'a>(
         .unwrap_or_default()
 }
 
+/// The lists of file specifications that a tree root can hold.
+const ROOT_FILES: [&[u8]; 2] = [b"PronunciationLexicon", b"AF"];
+
+fn read_list<'a>(document: &Document<'a>, root: &Dictionary<'a>, key: &[u8]) -> Vec<Object<'a>> {
+    let items = root.get_deref(key, document).and_then(Object::as_array);
+    items.cloned().unwrap_or_default()
+}
+
 /// The structure tree root of a tagged document, with its id.
 pub(crate) fn tree_root<'s, 'a>(
     document: &'s Document<'a>,
@@ -280,6 +289,7 @@ impl<'a> SourceStructure<'a> {
             roles: read_entries(document, tree, b"RoleMap"),
             classes: read_entries(document, tree, b"ClassMap"),
             namespaces,
+            files: ROOT_FILES.map(|key| read_list(document, tree, key)),
             outline: SourceOutline::default(),
             destinations: Vec::new(),
             facts: read_facts(document, catalog, whole),
@@ -316,6 +326,7 @@ impl<'a> SourceStructure<'a> {
             .values()
             .chain(self.classes.iter().map(|(_, value)| value))
             .chain(self.destinations.iter().map(|(_, value)| value))
+            .chain(self.files.iter().flatten())
     }
 
     /// Objects reachable only from the structure tree root or the catalog.
@@ -403,6 +414,19 @@ pub(crate) fn walk_elements(
     Ok((nodes, index_of))
 }
 
+/// The language that `catalog` declares for `document`.
+pub(crate) fn catalog_language(
+    document: &Document<'_>,
+    catalog: &Dictionary<'_>,
+) -> Option<Vec<u8>> {
+    catalog
+        .get_deref(b"Lang", document)
+        .and_then(Object::as_str)
+        .ok()
+        .filter(|language| !language.is_empty())
+        .map(<[u8]>::to_vec)
+}
+
 fn read_facts(document: &Document<'_>, catalog: &Dictionary<'_>, whole: bool) -> Facts {
     let flag = |holder: &[u8], key: &[u8]| {
         catalog
@@ -412,19 +436,13 @@ fn read_facts(document: &Document<'_>, catalog: &Dictionary<'_>, whole: bool) ->
             .unwrap_or(false)
     };
     let mut facts = Facts {
-        language: catalog
-            .get_deref(b"Lang", document)
-            .and_then(Object::as_str)
-            .ok()
-            .filter(|language| !language.is_empty())
-            .map(<[u8]>::to_vec),
-        display_title: flag(b"ViewerPreferences", b"DisplayDocTitle"),
+        language: catalog_language(document, catalog),
         suspects: flag(b"MarkInfo", b"Suspects"),
-        title: read_info(document)
-            .remove("Title")
-            .filter(|title| !title.is_empty()),
         ..Facts::default()
     };
+    if !whole {
+        return facts;
+    }
     let Some(properties) =
         crate::metadata::read_xmp(document).and_then(|packet| read_properties(&packet).ok())
     else {
@@ -436,11 +454,8 @@ fn read_facts(document: &Document<'_>, catalog: &Dictionary<'_>, whole: bool) ->
             .find(|p| p.namespace == namespace && p.name == name && !p.value.is_empty())
             .map(|p| p.value.clone())
     };
-    facts.title = find(DC_NAMESPACE, "title").or(facts.title);
-    if whole {
-        facts.identifier =
-            find(PDFUA_ID_NAMESPACE, "part").map(|part| (part, find(PDFUA_ID_NAMESPACE, "rev")));
-    }
+    facts.identifier =
+        find(PDFUA_ID_NAMESPACE, "part").map(|part| (part, find(PDFUA_ID_NAMESPACE, "rev")));
     facts
 }
 
@@ -476,7 +491,11 @@ pub(crate) struct StructureOutput<'a> {
     outline: ObjectId,
     several: bool,
     top: Vec<ObjectId>,
-    nums: Vec<(i64, Object<'a>)>,
+    /// The parent tree. A long tagged document has a list with every tag
+    /// of every page here, which waits until all inputs are merged, so
+    /// each value is held in PDF syntax: a fraction of the size of an
+    /// array of [`Object`]s.
+    nums: Vec<(i64, Box<[u8]>)>,
     next_key: i64,
     ids: BTreeMap<Vec<u8>, ObjectId>,
     roles: BTreeMap<Vec<u8>, Object<'a>>,
@@ -490,6 +509,8 @@ pub(crate) struct StructureOutput<'a> {
     chains: Vec<(ObjectId, ObjectId)>,
     visible: i64,
     destinations: BTreeMap<Vec<u8>, Object<'a>>,
+    /// The lists of `ROOT_FILES`, those of every input in turn.
+    files: [Vec<Object<'a>>; 2],
     facts: Vec<Facts>,
     common_language: Option<Vec<u8>>,
     /// Set when untagged inputs are merged in as well: the result has
@@ -556,6 +577,7 @@ impl<'a> StructureOutput<'a> {
             chains: Vec::new(),
             visible: 0,
             destinations: BTreeMap::new(),
+            files: [Vec::new(), Vec::new()],
             facts: Vec::new(),
             common_language,
             partial: false,
@@ -574,8 +596,8 @@ impl<'a> StructureOutput<'a> {
     /// Source objects that stand for an object the output already has.
     pub(crate) fn shared_ids(
         &self,
-        document: &Document<'a>,
-        source: &SourceStructure<'a>,
+        document: &Document<'_>,
+        source: &SourceStructure<'_>,
     ) -> Vec<(ObjectId, ObjectId)> {
         let mut shared = vec![(source.root, self.wrapper.unwrap_or(self.root))];
         shared.extend(source.outline.root.map(|id| (id, self.outline)));
@@ -593,8 +615,8 @@ impl<'a> StructureOutput<'a> {
     /// need. `new_id` gives the output id of a copied source object.
     pub(crate) fn begin_source(
         &mut self,
-        document: &Document<'a>,
-        source: &SourceStructure<'a>,
+        document: &Document<'_>,
+        source: &SourceStructure<'_>,
         new_id: impl Fn(ObjectId) -> Option<ObjectId>,
     ) -> SourceEdits {
         let mut renames = Renames::default();
@@ -625,7 +647,8 @@ impl<'a> StructureOutput<'a> {
                 value.clone_from(fresh);
             }
             let name = renames.roles.get(name).unwrap_or(name);
-            self.roles.entry(name.clone()).or_insert(target);
+            let entry = self.roles.entry(name.clone());
+            entry.or_insert_with(|| target.into_owned());
         }
         for (name, _) in &source.destinations {
             if self.destinations.contains_key(name) {
@@ -683,7 +706,7 @@ impl<'a> StructureOutput<'a> {
     /// Renames the roles of `source` that would change the meaning of an
     /// element in another input: names mapped differently there, standard
     /// types given another meaning, and names mapped to a renamed one.
-    fn rename_roles(&self, source: &SourceStructure<'a>, renames: &mut Renames) {
+    fn rename_roles(&self, source: &SourceStructure<'_>, renames: &mut Renames) {
         let position = self.facts.len() + 1;
         let own: HashSet<&[u8]> = source
             .roles
@@ -722,7 +745,7 @@ impl<'a> StructureOutput<'a> {
 
     fn add_ids(
         &mut self,
-        source: &SourceStructure<'a>,
+        source: &SourceStructure<'_>,
         new_id: &impl Fn(ObjectId) -> Option<ObjectId>,
         renames: &mut Renames,
     ) {
@@ -751,7 +774,7 @@ impl<'a> StructureOutput<'a> {
     }
 
     /// Applies `edits` to a copy whose references are already remapped.
-    pub(crate) fn edit(edits: &mut SourceEdits, old_id: ObjectId, copy: &mut Object<'a>) {
+    pub(crate) fn edit(edits: &mut SourceEdits, old_id: ObjectId, copy: &mut Object<'_>) {
         Self::renumber(edits, copy);
         if edits.elements.contains(&old_id)
             && let Object::Dictionary(element) = copy
@@ -762,8 +785,8 @@ impl<'a> StructureOutput<'a> {
     }
 
     /// Moves `/StructParent` and `/StructParents` to unused keys.
-    fn renumber(edits: &mut SourceEdits, copy: &mut Object<'a>) {
-        let mut shift = |dict: &mut Dictionary<'a>| {
+    fn renumber<'s>(edits: &mut SourceEdits, copy: &mut Object<'s>) {
+        let mut shift = |dict: &mut Dictionary<'s>| {
             for name in [b"StructParents".as_slice(), b"StructParent"] {
                 let Ok(old) = dict.get(name).and_then(Object::as_i64) else {
                     continue;
@@ -776,7 +799,7 @@ impl<'a> StructureOutput<'a> {
                 }
             }
         };
-        let mut shift_items = |items: &mut Vec<Object<'a>>| {
+        let mut shift_items = |items: &mut Vec<Object<'s>>| {
             for item in items {
                 if let Object::Dictionary(dict) = item {
                     shift(dict);
@@ -800,18 +823,20 @@ impl<'a> StructureOutput<'a> {
     /// are copied. `remap` rewrites references to output ids.
     pub(crate) fn finish_source(
         &mut self,
-        source: SourceStructure<'a>,
+        source: SourceStructure<'_>,
         edits: &SourceEdits,
-        remap: impl Fn(&mut Object<'a>),
+        remap: impl Fn(&mut Object<'_>),
     ) {
         let mut parents = source.parents;
         for old in &edits.used {
-            if let (Some(&key), Some(mut value)) = (edits.keys.get(old), parents.remove(old)) {
+            if let (Some(&key), Some(value)) = (edits.keys.get(old), parents.remove(old)) {
+                let mut value = value.into_owned();
                 remap(&mut value);
-                self.nums.push((key, value));
+                self.nums.push((key, value.to_bytes().into()));
             }
         }
-        for (name, mut value) in source.classes {
+        for (name, value) in source.classes {
+            let mut value = value.into_owned();
             let name = edits.renames.classes.get(&name).cloned().unwrap_or(name);
             if !has_reference(&value) {
                 self.plain_classes.insert(name.clone(), value.clone());
@@ -820,7 +845,15 @@ impl<'a> StructureOutput<'a> {
             rename_uses(&edits.renames, &mut value);
             self.classes.insert(name, value);
         }
-        for (name, mut value) in source.destinations {
+        for (own, files) in self.files.iter_mut().zip(source.files) {
+            for file in files {
+                let mut file = file.into_owned();
+                remap(&mut file);
+                own.push(file);
+            }
+        }
+        for (name, value) in source.destinations {
+            let mut value = value.into_owned();
             let renamed = edits.renames.destinations.get(&name).cloned();
             remap(&mut value);
             rename_uses(&edits.renames, &mut value);
@@ -854,7 +887,13 @@ impl<'a> StructureOutput<'a> {
             root.set("K", references(&self.top));
         }
         self.nums.sort_unstable_by_key(|(key, _)| *key);
-        let parents = write_parent_tree(document, std::mem::take(&mut self.nums));
+        // What `to_bytes` wrote always reads back.
+        let entries = std::mem::take(&mut self.nums).into_iter();
+        let entries = entries.map(|(key, value)| {
+            let value = Object::parse(&value).unwrap_or(Object::Null);
+            (key, value)
+        });
+        let parents = write_parent_entries(document, entries);
         root.set("ParentTree", parents);
         root.set("ParentTreeNextKey", self.next_key);
         if !self.roles.is_empty() {
@@ -881,6 +920,11 @@ impl<'a> StructureOutput<'a> {
         if !self.namespaces.is_empty() {
             root.set("Namespaces", references(&self.namespaces));
         }
+        for (key, files) in ROOT_FILES.into_iter().zip(std::mem::take(&mut self.files)) {
+            if !files.is_empty() {
+                root.set(key, Object::Array(files));
+            }
+        }
         document.objects.insert(self.root, Object::Dictionary(root));
         catalog.set("StructTreeRoot", self.root);
         if !self.destinations.is_empty() {
@@ -893,7 +937,16 @@ impl<'a> StructureOutput<'a> {
             catalog.set("Names", Dictionary::from_iter([("Dests", tree)]));
         }
         self.write_outline(document, catalog);
-        self.write_facts(document, catalog);
+        self.write_facts(catalog);
+    }
+
+    /// The first and last bookmark of the input added last, if it has any
+    /// (else of an earlier one). They are chained by
+    /// [`StructureOutput::write`], so they must still be in the output
+    /// document then.
+    pub(crate) fn last_chain_ends(&self) -> impl Iterator<Item = ObjectId> {
+        let last = self.chains.last();
+        last.into_iter().flat_map(|&(first, last)| [first, last])
     }
 
     fn write_outline(&self, document: &mut Document<'a>, catalog: &mut Dictionary<'a>) {
@@ -921,7 +974,7 @@ impl<'a> StructureOutput<'a> {
         catalog.set("Outlines", self.outline);
     }
 
-    fn write_facts(&self, document: &mut Document<'a>, catalog: &mut Dictionary<'a>) {
+    fn write_facts(&self, catalog: &mut Dictionary<'a>) {
         let mut marked = Dictionary::from_iter([("Marked", Object::Boolean(!self.partial))]);
         if self.facts.iter().any(|facts| facts.suspects) {
             marked.set("Suspects", true);
@@ -930,30 +983,15 @@ impl<'a> StructureOutput<'a> {
         if let Some(language) = &self.common_language {
             catalog.set("Lang", Object::string_literal(language.clone()));
         }
-        if !self.partial && self.facts.iter().all(|facts| facts.display_title) {
-            let shown = Dictionary::from_iter([("DisplayDocTitle", Object::Boolean(true))]);
-            catalog.set("ViewerPreferences", shown);
-        }
-        let title = self.facts.iter().find_map(|facts| facts.title.as_deref());
-        let identifier = self.facts.first().and_then(|facts| {
-            let same = |other: &Facts| other.identifier == facts.identifier;
-            (!self.partial && self.facts.iter().all(same))
-                .then_some(&facts.identifier)?
-                .as_ref()
-        });
-        if title.is_none() && identifier.is_none() {
-            return;
-        }
-        let packet = accessibility_xmp(
-            title,
-            identifier.map(|(part, rev)| (part.as_str(), rev.as_deref())),
-        );
-        let header = Dictionary::from_iter([
-            ("Type", Object::name("Metadata")),
-            ("Subtype", Object::name("XML")),
-        ]);
-        let stream = document.add_object(Stream::new(header, packet));
-        catalog.set("Metadata", stream);
+    }
+
+    /// The part and revision of PDF/UA that the output may claim: the one
+    /// that every input states, when nothing in the output is untagged.
+    pub(crate) fn identifier(&self) -> Option<(String, Option<String>)> {
+        let first = self.facts.first()?;
+        let same = |other: &Facts| other.identifier == first.identifier;
+        let holds = !self.partial && self.facts.iter().all(same);
+        holds.then(|| first.identifier.clone()).flatten()
     }
 }
 
@@ -1001,8 +1039,8 @@ fn edit_element(edits: &SourceEdits, old_id: ObjectId, element: &mut Dictionary<
     }
 }
 
-/// Renames strings where they are used: element IDs in table `/Headers` and
-/// structure destinations (`/SD`), destination names in `/Dest` and in the
+/// Renames strings where they are used: element IDs in table `/Headers`, in
+/// lists that go on (`/ContinuedFrom`) and in structure destinations (`/SD`), destination names in `/Dest` and in the
 /// `/D` of `GoTo` actions.
 fn rename_uses(renames: &Renames, object: &mut Object<'_>) {
     if renames.ids.is_empty() && renames.destinations.is_empty() {
@@ -1032,6 +1070,9 @@ fn rename_uses(renames: &Renames, object: &mut Object<'_>) {
                 rename(&renames.ids, header);
             }
         }
+        if let Ok(before) = dict.get_mut(b"ContinuedFrom") {
+            rename(&renames.ids, before);
+        }
         if let Ok(Object::Array(destination)) = dict.get_mut(b"SD")
             && let Some(target) = destination.first_mut()
         {
@@ -1056,9 +1097,17 @@ pub fn write_parent_tree<'a>(
     entries: Vec<(i64, Object<'a>)>,
 ) -> ObjectId {
     debug_assert!(entries.is_sorted_by(|a, b| a.0 < b.0));
+    write_parent_entries(document, entries.into_iter())
+}
+
+/// As [`write_parent_tree`], for entries made one at a time.
+fn write_parent_entries<'a>(
+    document: &mut Document<'a>,
+    entries: impl ExactSizeIterator<Item = (i64, Object<'a>)>,
+) -> ObjectId {
     let split = entries.len() > PARENT_TREE_LEAF_ENTRIES;
     let mut kids = Vec::with_capacity(entries.len() / PARENT_TREE_LEAF_ENTRIES + 1);
-    let mut entries = entries.into_iter().peekable();
+    let mut entries = entries.peekable();
     // Every pass takes at least one entry, except the only pass of an empty tree.
     loop {
         let first = entries.peek().map_or(0, |(key, _)| *key);

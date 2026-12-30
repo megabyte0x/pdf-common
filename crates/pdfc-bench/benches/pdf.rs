@@ -158,6 +158,7 @@ fn load_encrypted(h: &mut Harness) {
         let settings = EncryptionSettings {
             algorithm,
             seed: Some(b"load-encrypted bench".to_vec()),
+            integrity_check: false,
             ..EncryptionSettings::aes256(b"", b"owner")
         };
         let pdf = document.save_encrypted(&settings).expect("encrypt");
@@ -178,6 +179,25 @@ fn load_encrypted(h: &mut Harness) {
     }
 }
 
+/// Checking a loaded document against the object model of PDF. No other
+/// library here does the same job, so the race has only our side.
+fn check_model(h: &mut Harness, fixtures: &[(&str, Vec<u8>)]) {
+    for (name, pdf) in fixtures {
+        let document = pdfc_core::Document::load(pdf).expect("load");
+        let options = pdfc_check::Options::default();
+        let report = pdfc_check::check(&document, &options);
+        assert!(
+            report.conforms(),
+            "check-model/{name}: {:?}",
+            report.findings.first()
+        );
+        let mut group = h.group(format!("check-model/{name}"));
+        group.ours("pdfc-check", || {
+            pdfc_check::check(black_box(&document), black_box(&options))
+        });
+    }
+}
+
 fn main() {
     pdfc_bench::check_industry_refs();
     let fixtures = fixtures();
@@ -187,5 +207,6 @@ fn main() {
     size_analysis(&mut h, &fixtures);
     merge(&mut h, &fixtures);
     rotate(&mut h, &fixtures);
+    check_model(&mut h, &fixtures);
     h.finish();
 }

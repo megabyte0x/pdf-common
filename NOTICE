@@ -14,3 +14,8 @@ next to them:
   original code copyright 2014 Foxit Software Inc. BSD 3-Clause License.
 - Tables made from Adobe's cmap-resources and mapping-resources-pdf.
   Copyright 1990-2023 Adobe. BSD 3-Clause License.
+
+crates/pdfc-check/src/model.tsv is made from the Arlington PDF Model
+(https://github.com/pdf-association/arlington-pdf-model). Copyright 2021-2026
+PDF Association, Inc. Apache License 2.0. Its files are joined into one and
+its Note column is left out.

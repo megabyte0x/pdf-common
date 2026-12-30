@@ -74,6 +74,59 @@ impl DeveloperExtension {
         }
     }
 
+    /// ISO/TS 32003:2023, AES-GCM encryption (`/AESV4`), declared with the
+    /// address of its page at ISO as the standard's registry gives it.
+    #[must_use]
+    pub fn aes_gcm() -> Self {
+        Self {
+            url: Some("https://www.iso.org/standard/45876.html".to_owned()),
+            ..Self::iso(32003, ":2023")
+        }
+    }
+
+    /// ISO/TS 32004:2024, integrity protection of encrypted documents (a
+    /// message authentication code over the whole file).
+    #[must_use]
+    pub fn integrity_protection() -> Self {
+        Self {
+            url: Some("https://www.iso.org/standard/45877.html".to_owned()),
+            ..Self::iso(32004, ":2024")
+        }
+    }
+
+    /// ISO/TS 24064:2023, STEP AP 242 models in 3D and rich media
+    /// annotations. The registry of extensions gives its revision as
+    /// `1:2023`.
+    #[must_use]
+    pub fn step() -> Self {
+        Self {
+            url: Some("https://www.iso.org/standard/77686.html".to_owned()),
+            ..Self::iso(24064, "1:2023")
+        }
+    }
+
+    /// ISO/TS 32007:2024, glTF models in rich media annotations. The
+    /// registry of extensions gives its revision as `1:2024`.
+    #[must_use]
+    pub fn gltf() -> Self {
+        Self {
+            url: Some("https://www.iso.org/standard/45880.html".to_owned()),
+            ..Self::iso(32007, "1:2024")
+        }
+    }
+
+    /// The PDF Association's extension to PDF 2.0 that adds the
+    /// `BrotliDecode` stream filter ("Brotli compression in PDF"), filed
+    /// under the `PDFa` prefix as that document says.
+    #[must_use]
+    pub fn brotli() -> Self {
+        Self {
+            url: Some("https://pdfa.org/resource/extension-brotli".to_owned()),
+            revision: Some("2026".to_owned()),
+            ..Self::new("PDFa", "2.0", 1)
+        }
+    }
+
     fn check(&self) -> OpsResult<()> {
         let texts = [
             Some(self.prefix.as_str()),
@@ -175,6 +228,24 @@ pub fn read_extensions(document: &Document<'_>) -> Vec<DeveloperExtension> {
     found
 }
 
+/// The extensions of `document` that still hold for pages copied out of
+/// it into a new, unencrypted document: all but the two that describe
+/// how the file itself is encrypted and protected.
+pub(crate) fn carried_extensions(document: &Document<'_>) -> Vec<DeveloperExtension> {
+    let mut extensions = read_extensions(document);
+    extensions.retain(|extension| {
+        let file_level = [
+            DeveloperExtension::aes_gcm(),
+            DeveloperExtension::integrity_protection(),
+        ];
+        let same = |other: &DeveloperExtension| {
+            other.prefix == extension.prefix && other.level == extension.level
+        };
+        !file_level.iter().any(same)
+    });
+    extensions
+}
+
 /// Declares `extension` in the catalog's `/Extensions` dictionary. An
 /// extension that is already declared (same prefix, base version and
 /// level) is left as it is.
@@ -268,6 +339,9 @@ pub struct UpgradeReport {
     /// Standard 14 fonts left without those entries, because their
     /// encoding is not one the built-in width tables are keyed by.
     pub fonts_left_incomplete: usize,
+    /// Embedded TrueType-based CID fonts given `/CIDToGIDMap /Identity`,
+    /// which PDF 2.0 requires to be written and older versions assume.
+    pub cid_maps_added: usize,
     /// Retired features that are still in the document, by name, with how
     /// often each was seen. They are kept because removing them would
     /// change the document: a reader of PDF 2.0 ignores them.
@@ -346,6 +420,7 @@ pub fn upgrade(document: &mut Document<'_>) -> OpsResult<UpgradeReport> {
     move_info_to_xmp(document, &mut report)?;
     let mut left: HashMap<RetiredFeature, usize> = HashMap::new();
     let mut incomplete_fonts = Vec::new();
+    let mut unmapped_fonts = Vec::new();
     for (&id, object) in &mut document.objects {
         let (dict, is_stream) = match object {
             Object::Dictionary(dict) => (dict, false),
@@ -356,6 +431,23 @@ pub fn upgrade(document: &mut Document<'_>) -> OpsResult<UpgradeReport> {
         note_retired(dict, &mut left);
         if let Some(font) = bare_standard_font(dict) {
             incomplete_fonts.push((id, font));
+        }
+        let cid_true_type = dict.has_type(b"Font")
+            && matches!(dict.get_optional(b"Subtype"), Some(Object::Name(name)) if name == b"CIDFontType2")
+            && !dict.has(b"CIDToGIDMap");
+        if cid_true_type && let Some(descriptor) = dict.get_optional(b"FontDescriptor") {
+            unmapped_fonts.push((id, descriptor.clone().into_owned()));
+        }
+    }
+    for (id, descriptor) in unmapped_fonts {
+        // Only an embedded font has glyph numbers to map to.
+        let embedded = document
+            .dereference(&descriptor)
+            .as_dict()
+            .is_ok_and(|descriptor| descriptor.has(b"FontFile2"));
+        if embedded && let Ok(font) = document.get_dictionary_mut(id) {
+            font.set("CIDToGIDMap", Object::name("Identity"));
+            report.cid_maps_added += 1;
         }
     }
     for (id, font) in incomplete_fonts {
@@ -395,6 +487,14 @@ const XMP_MIRRORS: [(&str, &str, &str); 6] = [
     ("Producer", "http://ns.adobe.com/pdf/1.3/", "Producer"),
     ("Creator", "http://ns.adobe.com/xap/1.0/", "CreatorTool"),
 ];
+
+/// Moves what a PDF 2.0 document states in retired `/Info` entries into
+/// its metadata packet. An entry that an existing packet does not repeat
+/// stays where it is.
+pub(crate) fn settle_info(document: &mut Document<'_>) {
+    // Fails only without a catalog, which leaves nothing to move to.
+    let _ = move_info_to_xmp(document, &mut UpgradeReport::default());
+}
 
 fn move_info_to_xmp(document: &mut Document<'_>, report: &mut UpgradeReport) -> OpsResult<()> {
     let info = read_info(document);
@@ -464,9 +564,13 @@ fn move_info_to_xmp(document: &mut Document<'_>, report: &mut UpgradeReport) -> 
 /// Removes the retired keys that carry no information; returns how many.
 fn remove_retired_keys(dict: &mut Dictionary<'_>, is_stream: bool) -> usize {
     let mut removed = 0;
-    // `/ProcSet` only ever appears in a resource dictionary.
+    // `/ProcSet` only ever appears in a resource dictionary: one that is an
+    // object of its own, or one written inside its page, form or pattern.
     if dict.has(b"ProcSet") && dict.type_name().is_none() {
         removed += usize::from(dict.remove(b"ProcSet").is_some());
+    }
+    if let Ok(Object::Dictionary(resources)) = dict.get_mut(b"Resources") {
+        removed += usize::from(resources.remove(b"ProcSet").is_some());
     }
     let subtype = match dict.get_optional(b"Subtype") {
         Some(Object::Name(name)) => name.as_slice(),
@@ -560,4 +664,175 @@ fn bare_standard_font(dict: &Dictionary<'_>) -> Option<BareFont> {
     } else {
         BareFont::UnknownWidths
     })
+}
+
+/// What [`compress_streams_with_brotli`] did.
+#[cfg(feature = "brotli")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BrotliReport {
+    /// Streams that now use `BrotliDecode`.
+    pub streams: usize,
+    /// Their size before, in bytes as stored.
+    pub bytes_before: usize,
+    /// Their size after.
+    pub bytes_after: usize,
+}
+
+/// Recompresses the streams of a PDF 2.0 document with Brotli where that
+/// makes them smaller, and declares the extension in the catalog.
+///
+/// Streams without a filter and streams with `FlateDecode` alone are
+/// taken; a predictor stays as it is, since `BrotliDecode` takes the same
+/// parameters. XMP metadata stays readable as text, and cross-reference
+/// and object streams are written by the saver with `FlateDecode`, so that
+/// a reader finds the catalog (and the extension in it) without Brotli.
+///
+/// `BrotliDecode` is an extension to PDF 2.0 ("Brotli compression in
+/// PDF", PDF Association). Readers without it cannot show the document.
+///
+/// # Errors
+/// [`OpsError::Invalid`] when the document is not PDF 2.0 (raise it with
+/// [`upgrade`] first) or has no catalog; [`OpsError::Unsupported`] when it
+/// is still encrypted.
+#[cfg(feature = "brotli")]
+pub fn compress_streams_with_brotli(document: &mut Document<'_>) -> OpsResult<BrotliReport> {
+    if !document.effective_version().starts_with('2') {
+        return Err(OpsError::Invalid(
+            "Brotli streams need a PDF 2.0 document".to_owned(),
+        ));
+    }
+    if document.is_encrypted() {
+        return Err(OpsError::Unsupported("recompressing an encrypted document"));
+    }
+    let inflate = pdfc_flate::InflateOptions {
+        max_output: pdfc_core::DEFAULT_MAX_DECODED_STREAM,
+        verify_checksum: false,
+        allow_truncated: false,
+    };
+    let mut report = BrotliReport::default();
+    for object in document.objects.values_mut() {
+        let Object::Stream(stream) = object else {
+            continue;
+        };
+        if [&b"XRef"[..], b"ObjStm", b"Metadata"]
+            .iter()
+            .any(|kind| stream.dict.has_type(kind))
+        {
+            continue;
+        }
+        let raw = match stream.dict.get_optional(b"Filter") {
+            None => None,
+            Some(Object::Name(name)) if name == b"FlateDecode" => Some(()),
+            Some(Object::Array(filters)) if matches!(filters.as_slice(), [Object::Name(name)] if name == b"FlateDecode") => {
+                Some(())
+            }
+            Some(_) => continue,
+        };
+        let packed = match raw {
+            None => pdfc_brotli::compress(&stream.content),
+            Some(()) => match pdfc_flate::zlib_decompress_with(&stream.content, &inflate) {
+                Ok(plain) => pdfc_brotli::compress(&plain),
+                // A stream that does not inflate cleanly is left alone.
+                Err(_) => continue,
+            },
+        };
+        if packed.len() >= stream.content.len() {
+            continue;
+        }
+        report.streams += 1;
+        report.bytes_before += stream.content.len();
+        report.bytes_after += packed.len();
+        stream.dict.set("Filter", Object::name("BrotliDecode"));
+        stream.set_content(packed);
+    }
+    if report.streams > 0 {
+        add_extension(document, &DeveloperExtension::brotli())?;
+    }
+    Ok(report)
+}
+
+/// What [`remove_xfa`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct XfaRemoval {
+    /// The form carried XFA data, and it was removed.
+    pub removed: bool,
+    /// How many ordinary form fields the document still has. With none,
+    /// the form existed only as XFA: the pages then usually hold nothing
+    /// but a notice that the reader cannot show the form.
+    pub fields_left: usize,
+    /// The catalog's `/NeedsRendering` flag, which marks a document whose
+    /// pages a reader has to build from the XFA data, was removed.
+    pub needs_rendering_removed: bool,
+}
+
+fn form_dictionary<'s, 'a>(document: &'s Document<'a>) -> Option<&'s Dictionary<'a>> {
+    let catalog = document.catalog().ok()?;
+    document
+        .dereference(catalog.get(b"AcroForm").ok()?)
+        .as_dict()
+        .ok()
+}
+
+/// Whether the document's form carries XFA data, which PDF 2.0 retired.
+#[must_use]
+pub fn has_xfa(document: &Document<'_>) -> bool {
+    form_dictionary(document).is_some_and(|form| form.has(b"XFA"))
+}
+
+/// Removes the XFA data of the document's form, leaving its ordinary
+/// form fields in place, and the catalog's `/NeedsRendering` flag.
+///
+/// XFA is a second description of a form that PDF 2.0 retired. Where a
+/// form has both descriptions, readers that know XFA show that one, and
+/// removing it makes every reader show the ordinary fields. The XFA
+/// streams stay in the file until [`crate::doc::remove_unused_objects`]
+/// runs.
+///
+/// # Errors
+/// [`OpsError::Invalid`] for a document without a catalog.
+pub fn remove_xfa(document: &mut Document<'_>) -> OpsResult<XfaRemoval> {
+    let catalog_id = catalog_id(document)?;
+    let mut report = XfaRemoval::default();
+    if let Some(form) = form_dictionary(document) {
+        report.fields_left = form
+            .get(b"Fields")
+            .map(|fields| document.dereference(fields))
+            .and_then(Object::as_array)
+            .map_or(0, Vec::len);
+        report.removed = form.has(b"XFA");
+    }
+    let catalog = document
+        .get_dictionary_mut(catalog_id)
+        .map_err(|_| invalid("the catalog is not a dictionary"))?;
+    report.needs_rendering_removed = catalog.remove(b"NeedsRendering").is_some();
+    if !report.removed {
+        return Ok(report);
+    }
+    let holder = catalog.get(b"AcroForm").cloned();
+    match holder {
+        Ok(Object::Reference(id)) => {
+            if let Ok(form) = document.get_dictionary_mut(id) {
+                form.remove(b"XFA");
+            }
+        }
+        _ => {
+            if let Ok(Object::Dictionary(form)) = catalog.get_mut(b"AcroForm") {
+                form.remove(b"XFA");
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// Refuses a document that is not PDF 2.0, for a feature that only
+/// PDF 2.0 has.
+pub(crate) fn require_pdf20(document: &Document<'_>) -> OpsResult<()> {
+    if document.is_pdf20() {
+        Ok(())
+    } else {
+        Err(OpsError::Unsupported(
+            "this is a PDF 2.0 feature and the document is an earlier version; \
+             call pdf20::upgrade first",
+        ))
+    }
 }

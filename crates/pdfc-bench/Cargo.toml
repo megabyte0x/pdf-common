@@ -40,13 +40,16 @@ pdfc-content.workspace = true
 pdfc-office.workspace = true
 pdfc-compress.workspace = true
 pdfc-build.workspace = true
+pdfc-check.workspace = true
 pdfc-core.workspace = true
 pdfc-crypto.workspace = true
 pdfc-sign.workspace = true
 pdfc-encoding.workspace = true
 pdfc-flate.workspace = true
+pdfc-brotli.workspace = true
 pdfc-jpeg.workspace = true
-pdfc-ops.workspace = true
+# With Brotli streams, so that the parity tests cover the filter.
+pdfc-ops = { workspace = true, features = ["brotli"] }
 pdfc-zip.workspace = true
 pdfc-png.workspace = true
 pdfc-webp.workspace = true

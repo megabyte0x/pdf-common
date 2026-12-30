@@ -41,7 +41,5 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
-src/brotli/ contains code components of RFC 7932, Copyright (c) 2016 IETF
-Trust and the persons identified as the document authors, available under the
-Simplified BSD License described in section 4.e of the Trust Legal Provisions
-(https://trustee.ietf.org/license-info).
+WOFF2 fonts are decompressed by the pdfc-brotli crate, which carries the
+notices for the Brotli format (RFC 7932) and its built-in dictionary.

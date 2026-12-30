@@ -90,8 +90,10 @@ mod encryption;
 mod error;
 mod filters;
 mod incremental;
+mod key;
 mod lexer;
 mod object;
+mod object_writer;
 mod parser;
 mod reader;
 mod stream;
@@ -100,10 +102,15 @@ pub mod xref;
 
 pub use dictionary::Dictionary;
 pub use document::{Document, MAX_PAGE_TREE_DEPTH};
+pub use encryption::integrity::Integrity;
+pub use encryption::recipients::{
+    CertificateEncryption, EnvelopeKey, KeyDecrypter, KeyTransport, Recipients,
+};
 pub use encryption::write::{EncryptionAlgorithm, EncryptionSettings, Permissions};
 pub use encryption::{DecryptionInfo, PasswordKind};
 pub use error::{Error, Result};
 pub use object::{Object, ObjectId, StringFormat};
+pub use object_writer::ObjectWriter;
 pub use parser::DEFAULT_MAX_NESTING;
 pub use reader::LoadOptions;
 pub use stream::{DEFAULT_MAX_DECODED_STREAM, DecodeOptions, Decoded, Stream};

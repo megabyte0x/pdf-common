@@ -5,12 +5,12 @@ use crate::interp::{Interp, Output, Shared};
 use crate::layers::Layers;
 use crate::list::{BAND_ROWS, Batch, Box4, Shape};
 use crate::obj::Obj;
-use crate::paint::{Layer, Painter};
+use crate::paint::{Layer, Painter, SMALL_ITEMS, Small};
 use crate::path::{Back, Matrix};
 use crate::sync::lock;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Pixels along a side of the result.
@@ -34,10 +34,15 @@ const THREADS_MAX: usize = 64;
 const BATCHES_AHEAD: usize = 2;
 /// Painted batches whose memory is kept.
 const BATCHES_SPARE_MAX: usize = BATCHES_AHEAD + 2;
+/// Of batches with room for fewer points, more are kept.
+const BATCH_SMALL_POINTS: usize = 1 << 17;
+const SMALL_SPARE_MAX: usize = 64;
 /// How much more work each batch holds than the one before, and how much is
 /// always enough (counted as in `BATCH_WORK_MIN`).
 const BATCH_WORK_STEP: usize = 1000;
 const BATCH_WORK_ENOUGH: usize = 200_000;
+/// With fewer runs of items than this, small shapes are worked out one by one.
+const SMALL_RUNS_MIN: usize = 2;
 /// Stack of the threads: contents nest inside one another.
 const STACK_BYTES: usize = 8 << 20;
 
@@ -55,6 +60,10 @@ pub struct RenderOptions {
     pub refine: Option<Duration>,
     /// Leave out annotations.
     pub without_annotations: bool,
+    /// Pixels per point. The page then lies in the upper left corner of the
+    /// image at exactly this scale, and what it does not reach stays white.
+    /// Without it, the page is stretched over the image.
+    pub scale: Option<f64>,
 }
 
 /// A drawn page.
@@ -104,6 +113,8 @@ struct Size {
     fine: u32,
     // How far the page is moved, in samples.
     shift: [f64; 2],
+    // With one thread, it is the one that asks.
+    here: bool,
 }
 
 /// Adds to each pixel's `sums` the `fine` by `fine` samples made for it.
@@ -152,6 +163,10 @@ struct Job {
     // Items whose edges several bands need.
     wide: Vec<u32>,
     next_wide: AtomicUsize,
+    // What small items cover, for every `SMALL_ITEMS` of them; none when
+    // there are few.
+    small: Vec<OnceLock<Small>>,
+    next_small: AtomicUsize,
     number: usize,
     last: bool,
     next_shader: AtomicUsize,
@@ -232,7 +247,8 @@ impl<'b> Stage<'b> {
         if let Some(Job { mut batch, .. }) = Arc::into_inner(job) {
             batch.clear();
             let mut spare = lock(&self.spare);
-            if spare.len() < BATCHES_SPARE_MAX {
+            let small = batch.pts.capacity() < BATCH_SMALL_POINTS && spare.len() < SMALL_SPARE_MAX;
+            if small || spare.len() < BATCHES_SPARE_MAX {
                 spare.push(batch);
             }
         }
@@ -282,6 +298,13 @@ impl<'b> Stage<'b> {
             painter.outline_whole(batch, *i);
         }
         loop {
+            let run = job.next_small.fetch_add(1, Ordering::Relaxed);
+            let Some(small) = job.small.get(run) else {
+                break;
+            };
+            small.get_or_init(|| painter.small(batch, run));
+        }
+        loop {
             let k = job.next_band.fetch_add(1, Ordering::Relaxed);
             let Some((band, painted)) = self.bands.get(k) else {
                 return;
@@ -328,7 +351,7 @@ impl<'b> Stage<'b> {
         {
             layers.push(Layer::paper(b, out));
         }
-        painter.batch(&job.batch, items, layers);
+        painter.batch(&job.batch, items, &job.small, layers);
         if job.last {
             while layers.len() > 1 {
                 painter.pop(layers);
@@ -426,11 +449,18 @@ impl Press<'_, '_> {
     /// are written out.
     pub(crate) fn paint(&mut self, batch: Batch, last: bool) {
         let (bins, wide) = self.sort(&batch);
+        let runs = if batch.items.len() < SMALL_RUNS_MIN * SMALL_ITEMS {
+            0
+        } else {
+            batch.items.len().div_ceil(SMALL_ITEMS)
+        };
         let job = Job {
             batch,
             bins,
             wide,
             next_wide: AtomicUsize::new(0),
+            small: std::iter::repeat_with(OnceLock::new).take(runs).collect(),
+            next_small: AtomicUsize::new(0),
             number: self.sent,
             last,
             next_shader: AtomicUsize::new(0),
@@ -467,6 +497,12 @@ fn threads_of(options: &RenderOptions) -> usize {
     .min(THREADS_MAX)
 }
 
+fn start(name: &str) -> std::thread::Builder {
+    std::thread::Builder::new()
+        .name(name.into())
+        .stack_size(STACK_BYTES)
+}
+
 impl Document {
     /// Draws a page stretched over `width` by `height` pixels.
     ///
@@ -501,6 +537,62 @@ impl Document {
         image: &mut Bitmap,
         options: &RenderOptions,
     ) -> Result<(), Error> {
+        self.render_on(page, image, options, false)
+    }
+
+    /// Draws many pages, numbered from 1, each at `scale` pixels per point,
+    /// with a page on every thread for as long as there are enough of them.
+    /// This is quicker than one page after another, whose threads often wait
+    /// for the page to be read.
+    ///
+    /// `each` gets a page as soon as it is drawn, on the thread that drew it
+    /// and so in any order. [`RenderOptions::scale`] is not looked at.
+    pub fn render_pages(
+        self: &Arc<Self>,
+        pages: &[usize],
+        scale: f64,
+        options: &RenderOptions,
+        each: impl Fn(usize, Result<&Bitmap, Error>) + Sync,
+    ) {
+        let threads = threads_of(options);
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let mut image = Bitmap::default();
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&number) = pages.get(i) else {
+                    return;
+                };
+                let options = RenderOptions {
+                    // The last pages share the threads that have no other.
+                    threads: (threads / (pages.len() - i)).max(1),
+                    scale: Some(scale),
+                    ..*options
+                };
+                let drawn = self.page(number).and_then(|page| {
+                    let (w, h) = page.size();
+                    [image.width, image.height] =
+                        [w, h].map(|v| (v * scale).round().max(1.0) as u32);
+                    self.render_on(&page, &mut image, &options, true)
+                });
+                each(number, drawn.map(|()| &image));
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 0..threads.min(pages.len()) {
+                let _ = start("page").spawn_scoped(s, work);
+            }
+        });
+    }
+
+    // `here` when this thread has the stack to read a page.
+    fn render_on(
+        self: &Arc<Self>,
+        page: &Page,
+        image: &mut Bitmap,
+        options: &RenderOptions,
+        here: bool,
+    ) -> Result<(), Error> {
         let (width, height) = (image.width, image.height);
         if width == 0 || height == 0 || width > SIDE_MAX || height > SIDE_MAX {
             return Err(Error::PageSize);
@@ -512,6 +604,7 @@ impl Document {
             pixels: [width, height],
             fine: 1,
             shift: [0.0; 2],
+            here,
         };
         let mut first = {
             // A page that is mostly edges need not be finished before it is
@@ -560,6 +653,7 @@ impl Document {
                 pixels,
                 fine,
                 shift,
+                here: false,
             };
             let samples = self.pass(page, size, Some(until), u64::MAX, options, Vec::new());
             if !samples.complete {
@@ -646,11 +740,6 @@ impl Document {
                 home: &self.painters,
             }
         };
-        let start = |name: &str| {
-            std::thread::Builder::new()
-                .name(name.into())
-                .stack_size(STACK_BYTES)
-        };
         let mut shared = Shared::default();
         shared.deadline = limit;
         shared.threads = threads;
@@ -667,6 +756,10 @@ impl Document {
             let shared = &mut shared;
             // The reader paints as well when nobody else does.
             let read = || self.draw(page, size, options, press, shared);
+            if size.here && threads == 1 {
+                let read = std::panic::AssertUnwindSafe(read);
+                return std::panic::catch_unwind(read).unwrap_or(false);
+            }
             let reader = start("read").spawn_scoped(s, read);
             for _ in 1..threads {
                 let _ = start("paint").spawn_scoped(s, || stage.serve(&mut hire().painter));
@@ -697,7 +790,14 @@ impl Document {
         let [width, height] = size.pixels.map(|v| v * size.fine);
         let b = page.bounds;
         let (w, h) = (b[2] - b[0], b[3] - b[1]);
-        let [fw, fh] = scaled(page, [width, height], f64::from(size.fine));
+        let [fw, fh] = match options.scale {
+            Some(k) if k.is_finite() && k > 0.0 => {
+                let (w, h) = page.size();
+                let k = k * f64::from(size.fine);
+                [w * k, h * k]
+            }
+            _ => scaled(page, [width, height], f64::from(size.fine)),
+        };
         // User space has y up, pixels have it down.
         let base = Matrix::translate(-b[0], -b[1]);
         let turn = match page.rotate {

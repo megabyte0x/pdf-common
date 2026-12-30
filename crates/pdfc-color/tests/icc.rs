@@ -1302,3 +1302,78 @@ fn convert_u8_is_independent_of_chunking() -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// Some profiles in old PDF files have tags that do not start on a multiple
+/// of four, which readers put up with.
+#[test]
+fn icc_transform_reads_unaligned_tags() -> Result<(), Error> {
+    let whole = include_bytes!("data/rgb_lut8_xyz.icc");
+    let count = word(whole, 128);
+    let start = 132 + 12 * count;
+    let mut moved = whole[..start].to_vec();
+    moved.extend_from_slice(&[0; 2]);
+    moved.extend_from_slice(&whole[start..]);
+    for i in 0..count {
+        let at = 132 + 12 * i + 4;
+        let offset = word(whole, at) as u32 + 2;
+        moved[at..at + 4].copy_from_slice(&offset.to_be_bytes());
+    }
+    let size = moved.len() as u32;
+    moved[..4].copy_from_slice(&size.to_be_bytes());
+    let intent = RenderingIntent::RelativeColorimetric;
+    let (a, b) = (
+        IccTransform::parse(whole, intent)?,
+        IccTransform::parse(&moved, intent)?,
+    );
+    for c in [[0.1, 0.5, 0.9], [0.8, 0.2, 0.4]] {
+        assert_eq!(a.to_srgb(&c)?, b.to_srgb(&c)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn compensation_maps_the_darkest_colour_to_black() -> Result<(), Error> {
+    let profiles: [(&[u8], usize); 3] = [
+        (include_bytes!("data/rgb_mab_lab.icc"), 3),
+        (include_bytes!("data/cmyk_lut16_lab.icc"), 4),
+        (include_bytes!("data/gray_v2.icc"), 1),
+    ];
+    for (profile, components) in profiles {
+        let darkest = vec![if components == 4 { 1.0 } else { 0.0 }; components];
+        let white = vec![if components == 4 { 0.0 } else { 1.0 }; components];
+        for intent in [
+            RenderingIntent::Perceptual,
+            RenderingIntent::RelativeColorimetric,
+            RenderingIntent::Saturation,
+        ] {
+            let plain = IccTransform::parse(profile, intent)?;
+            let stretched = IccTransform::parse_compensated(profile, intent, MAX_PROFILE_BYTES)?;
+            let black = stretched.to_srgb(&darkest)?;
+            assert!(black.iter().all(|value| *value <= 4), "{black:?}");
+            assert_eq!(stretched.to_srgb(&white)?, plain.to_srgb(&white)?);
+            // Bytes and numbers agree, and nothing gets lighter.
+            let pixels: Vec<u8> = (0..=255_u8).flat_map(|v| vec![v; components]).collect();
+            let (mut before, mut after) = (vec![0; 768], vec![0; 768]);
+            plain.convert_u8(&pixels, &mut before)?;
+            stretched.convert_u8(&pixels, &mut after)?;
+            for (index, pixel) in pixels.chunks_exact(components).enumerate() {
+                let samples: Vec<f32> = pixel.iter().map(|b| f32::from(*b) / 255.0).collect();
+                let single = stretched.to_srgb(&samples)?;
+                for (channel, value) in single.into_iter().enumerate() {
+                    let at = index * 3 + channel;
+                    assert!(after[at].abs_diff(value) <= 1);
+                    assert!(after[at] <= before[at].saturating_add(1), "{index}");
+                }
+            }
+        }
+        // The medium as it is stays as it is.
+        let absolute = RenderingIntent::AbsoluteColorimetric;
+        let plain = IccTransform::parse(profile, absolute)?;
+        let same = IccTransform::parse_compensated(profile, absolute, MAX_PROFILE_BYTES)?;
+        assert_eq!(same.to_srgb(&darkest)?, plain.to_srgb(&darkest)?);
+    }
+    let dark = include_bytes!("data/rgb_mab_lab.icc");
+    let intent = RenderingIntent::RelativeColorimetric;
+    assert!(IccTransform::parse(dark, intent)?.to_srgb(&[0.; 3])?[0] > 10);
+    Ok(())
+}

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use pdfc_core::{Decoded, Dictionary, Document, Object, Stream};
+use pdfc_core::{Decoded, Dictionary, Document, Object, ObjectId, Stream};
 
 use crate::doc::catalog_id;
 use crate::error::{OpsResult, invalid};
@@ -75,9 +75,25 @@ pub fn clear_info(document: &mut Document<'_>) {
 /// The decoded XMP packet, if the catalog has one.
 #[must_use]
 pub fn read_xmp(document: &Document<'_>) -> Option<Vec<u8>> {
-    let catalog = document.catalog().ok()?;
+    packet_of(document, document.catalog().ok()?)
+}
+
+/// The decoded XMP packet that describes the object `id` alone: a page, a
+/// font, an image or any other dictionary or stream with `/Metadata`
+/// (ISO 32000-2 §14.3.2).
+#[must_use]
+pub fn read_object_xmp(document: &Document<'_>, id: ObjectId) -> Option<Vec<u8>> {
+    let dict = match document.objects.get(&id)? {
+        Object::Dictionary(dict) => dict,
+        Object::Stream(stream) => &stream.dict,
+        _ => return None,
+    };
+    packet_of(document, dict)
+}
+
+fn packet_of(document: &Document<'_>, dict: &Dictionary<'_>) -> Option<Vec<u8>> {
     let stream = document
-        .dereference(catalog.get(b"Metadata").ok()?)
+        .dereference(dict.get(b"Metadata").ok()?)
         .as_stream()
         .ok()?;
     let options = pdfc_core::DecodeOptions {
@@ -96,14 +112,52 @@ pub fn read_xmp(document: &Document<'_>) -> Option<Vec<u8>> {
 /// [`crate::OpsError::Invalid`] without a catalog.
 pub fn set_xmp(document: &mut Document<'_>, xmp: &[u8]) -> OpsResult<()> {
     let catalog = catalog_id(document)?;
-    let mut dict = Dictionary::with_capacity(3);
-    dict.set("Type", Object::name("Metadata"));
-    dict.set("Subtype", Object::name("XML"));
-    let stream = document.add_object(Stream::new(dict, xmp.to_vec()));
-    document
-        .get_dictionary_mut(catalog)
-        .map_err(|_| invalid("the catalog is not a dictionary"))?
-        .set("Metadata", Object::Reference(stream));
+    set_object_xmp(document, catalog, Some(xmp))
+}
+
+/// Stores `xmp` as the metadata of the object `id` alone, replacing any
+/// previous one, or removes that with `None`.
+///
+/// # Errors
+/// [`crate::OpsError::Invalid`] when `id` is not a dictionary or stream,
+/// or is a metadata stream itself.
+///
+/// # Examples
+/// ```
+/// use pdfc_core::{Dictionary, Document, Object};
+/// use pdfc_ops::metadata::{read_object_xmp, set_object_xmp};
+/// let mut doc = Document::with_version("2.0");
+/// let page = doc.add_object(Dictionary::from_iter([("Type", Object::name("Page"))]));
+/// set_object_xmp(&mut doc, page, Some(b"<x:xmpmeta/>")).unwrap();
+/// assert_eq!(read_object_xmp(&doc, page).unwrap(), b"<x:xmpmeta/>");
+/// ```
+pub fn set_object_xmp(
+    document: &mut Document<'_>,
+    id: ObjectId,
+    xmp: Option<&[u8]>,
+) -> OpsResult<()> {
+    match document.objects.get(&id) {
+        Some(Object::Dictionary(_)) => {}
+        Some(Object::Stream(stream)) if !stream.dict.has_type(b"Metadata") => {}
+        _ => return Err(invalid("only a dictionary or stream can have metadata")),
+    }
+    let packet = xmp.map(|xmp| {
+        let mut dict = Dictionary::with_capacity(3);
+        dict.set("Type", Object::name("Metadata"));
+        dict.set("Subtype", Object::name("XML"));
+        document.add_object(Stream::new(dict, xmp.to_vec()))
+    });
+    let dict = match document.objects.get_mut(&id) {
+        Some(Object::Dictionary(dict)) => dict,
+        Some(Object::Stream(stream)) => &mut stream.dict,
+        _ => return Err(invalid("only a dictionary or stream can have metadata")),
+    };
+    match packet {
+        Some(packet) => dict.set("Metadata", Object::Reference(packet)),
+        None => {
+            dict.remove(b"Metadata");
+        }
+    }
     Ok(())
 }
 
@@ -113,10 +167,7 @@ pub fn set_xmp(document: &mut Document<'_>, xmp: &[u8]) -> OpsResult<()> {
 /// [`crate::OpsError::Invalid`] without a catalog.
 pub fn remove_xmp(document: &mut Document<'_>) -> OpsResult<()> {
     let catalog = catalog_id(document)?;
-    if let Ok(dict) = document.get_dictionary_mut(catalog) {
-        dict.remove(b"Metadata");
-    }
-    Ok(())
+    set_object_xmp(document, catalog, None)
 }
 
 pub(crate) fn xml_escape(text: &str) -> String {
@@ -196,7 +247,11 @@ fn push_element(body: &mut String, tag: &str, value: &str) {
 /// `/Info` entries, for documents that should carry both.
 #[must_use]
 pub fn xmp_from_info(document: &Document<'_>) -> Vec<u8> {
-    let info = read_info(document);
+    xmp_from_entries(&read_info(document))
+}
+
+/// As [`xmp_from_info`], from decoded `/Info` entries.
+pub(crate) fn xmp_from_entries(info: &BTreeMap<String, String>) -> Vec<u8> {
     let get = |key: &str| info.get(key).map(|v| xml_escape(v));
     let mut body = String::new();
     if let Some(title) = get("Title") {

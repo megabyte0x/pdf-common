@@ -170,6 +170,50 @@ fn run_file(path: &Path) -> usize {
                 assert_eq!(derived, expected, "{name}: test {}", fields[1]);
                 checked += 1;
             }
+            "W" => {
+                let (key, data, wrapped) = (unhex(fields[3]), unhex(fields[4]), unhex(fields[5]));
+                let cipher = pdfc_crypto::aes::Aes::new(&key).unwrap();
+                let opened = cipher.key_unwrap(&wrapped);
+                if fields[2] == "valid" {
+                    assert_eq!(
+                        opened.as_deref(),
+                        Ok(&data[..]),
+                        "{name}: test {}",
+                        fields[1]
+                    );
+                    assert_eq!(
+                        cipher.key_wrap(&data).unwrap(),
+                        wrapped,
+                        "{name}: test {}",
+                        fields[1]
+                    );
+                } else {
+                    assert!(opened.is_err(), "{name}: test {}", fields[1]);
+                }
+                checked += 1;
+            }
+            "A" => {
+                let value = |index: usize| unhex(fields[index]);
+                let (key, nonce, associated) = (value(3), value(4), value(5));
+                let (message, mut sealed) = (value(6), value(7));
+                sealed.extend(value(8));
+                let cipher = pdfc_crypto::aes::Aes::new(&key).unwrap();
+                let nonce: [u8; 12] = nonce.try_into().unwrap();
+                let opened = cipher.gcm_decrypt(&nonce, &associated, &sealed);
+                if fields[2] == "valid" {
+                    assert_eq!(
+                        opened.as_deref(),
+                        Ok(&message[..]),
+                        "{name}: test {}",
+                        fields[1]
+                    );
+                    let ours = cipher.gcm_encrypt(&nonce, &associated, &message).unwrap();
+                    assert_eq!(ours, sealed, "{name}: test {}", fields[1]);
+                } else {
+                    assert!(opened.is_err(), "{name}: test {}", fields[1]);
+                }
+                checked += 1;
+            }
             _ => {}
         }
     }
@@ -224,6 +268,12 @@ fn ecdsa() {
 fn hmac_and_hkdf() {
     run_matching("hmac_", 500);
     run_matching("hkdf_", 100);
+}
+
+#[test]
+fn aes_gcm_and_key_wrap() {
+    run_matching("aes_gcm", 100);
+    run_matching("aes_wrap", 100);
 }
 
 #[test]

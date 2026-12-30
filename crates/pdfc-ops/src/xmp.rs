@@ -7,6 +7,8 @@
 //! are skipped. It is a scanner for metadata checks, not an XML validator:
 //! document types and custom entities are refused.
 
+use std::ops::Range;
+
 use crate::error::{OpsError, OpsResult, invalid};
 
 /// Largest packet that is scanned, in bytes.
@@ -45,6 +47,8 @@ struct Element<'a> {
 struct Attribute<'a> {
     name: &'a str,
     value: String,
+    /// Where the attribute stands in the packet.
+    span: Range<usize>,
 }
 
 /// Lists the properties of `packet`.
@@ -65,7 +69,104 @@ pub fn read_properties(packet: &[u8]) -> OpsResult<Vec<XmpProperty>> {
         return Err(OpsError::Limit("XMP packet"));
     }
     let text = decode_packet(packet)?;
-    Scanner::default().scan(&text)
+    let mut scanner = Scanner::default();
+    scanner.scan(&text)?;
+    Ok(scanner.found)
+}
+
+/// A packet without some of its properties, and what is needed to add to
+/// it.
+#[derive(Clone, Debug)]
+pub(crate) struct Reduced {
+    /// The packet as UTF-8 text, without the padding at its end.
+    text: String,
+    /// Where the `rdf:RDF` element ends in `text`.
+    end: usize,
+    /// The prefix of the RDF namespace in the packet.
+    prefix: String,
+    /// The subject that the descriptions of the packet name.
+    about: String,
+    /// The properties that are left.
+    pub(crate) properties: Vec<XmpProperty>,
+}
+
+impl Reduced {
+    /// Reads `packet` and leaves out every property for which `drop`
+    /// answers `true`, given its namespace URI and name. Everything else
+    /// stays as the packet spells it.
+    ///
+    /// # Errors
+    /// As for [`read_properties`]; also [`OpsError::Invalid`] for a packet
+    /// without an `rdf:RDF` element.
+    pub(crate) fn read(packet: &[u8], drop: fn(&str, &str) -> bool) -> OpsResult<Self> {
+        if packet.len() > PACKET_BYTES_MAX {
+            return Err(OpsError::Limit("XMP packet"));
+        }
+        let source = decode_packet(packet)?;
+        let mut scanner = Scanner {
+            drop: Some(drop),
+            ..Scanner::default()
+        };
+        scanner.scan(&source)?;
+        let (end, prefix) = scanner.rdf.ok_or_else(|| invalid("XMP without RDF"))?;
+        let mut text = String::with_capacity(source.len());
+        let mut from = 0;
+        let mut kept_end = end;
+        // Cuts are in the order of the packet and do not overlap: an
+        // element is cut whole, and its attributes are no properties.
+        for cut in &scanner.cuts {
+            debug_assert!(from <= cut.start && cut.end <= source.len());
+            text.push_str(&source[from..cut.start]);
+            from = cut.end;
+            if cut.end <= end {
+                kept_end -= cut.len();
+            }
+        }
+        let rest = &source[from..];
+        // The padding that lets a program edit a packet in place.
+        match rest.rfind("<?xpacket") {
+            Some(trailer) if from + trailer > end => {
+                text.push_str(rest[..trailer].trim_ascii_end());
+                text.push('\n');
+                text.push_str(rest[trailer..].trim_ascii_end());
+            }
+            _ => text.push_str(rest.trim_ascii_end()),
+        }
+        debug_assert!(text[kept_end..].starts_with("</"));
+        Ok(Self {
+            text,
+            end: kept_end,
+            prefix,
+            about: scanner.about.unwrap_or_default(),
+            properties: scanner.found,
+        })
+    }
+
+    /// `true` when a property with a value is left.
+    pub(crate) fn has(&self, namespace: &str, name: &str) -> bool {
+        self.properties
+            .iter()
+            .any(|p| p.namespace == namespace && p.name == name && !p.value.is_empty())
+    }
+
+    /// The packet with one more description that holds `properties`:
+    /// elements whose namespaces are declared in `namespaces`, given as
+    /// attributes. The elements may use the prefix `rdf`.
+    pub(crate) fn with_description(&self, namespaces: &str, properties: &str) -> String {
+        let (before, after) = self.text.split_at(self.end);
+        let (tag, about) = (&self.prefix, crate::metadata::xml_escape(&self.about));
+        let colon = if tag.is_empty() { "" } else { ":" };
+        // Attributes need a prefix, which `rdf` always is here.
+        format!(
+            "{before}<{tag}{colon}Description xmlns:rdf=\"{RDF}\" rdf:about=\"{about}\" {namespaces}>\n\
+             {properties}  </{tag}{colon}Description>\n {after}"
+        )
+    }
+
+    /// The packet as it is.
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 fn decode_packet(packet: &[u8]) -> OpsResult<String> {
@@ -101,10 +202,27 @@ struct Scanner<'t> {
     /// `true` once an item of the current property was emitted.
     emitted: bool,
     found: Vec<XmpProperty>,
+    /// Length of the text, from which positions are counted.
+    length: usize,
+    /// Start and end of the tag being read.
+    tag: Range<usize>,
+    /// `true` for an end tag.
+    closing: bool,
+    /// Properties to leave out, by namespace and name.
+    drop: Option<fn(&str, &str) -> bool>,
+    /// Where the property being read starts, when it is left out.
+    dropping: Option<usize>,
+    /// Where the properties stand that are left out.
+    cuts: Vec<Range<usize>>,
+    /// Where `rdf:RDF` ends, and the prefix it uses.
+    rdf: Option<(usize, String)>,
+    /// The first `rdf:about`.
+    about: Option<String>,
 }
 
 impl<'t> Scanner<'t> {
-    fn scan(mut self, text: &'t str) -> OpsResult<Vec<XmpProperty>> {
+    fn scan(&mut self, text: &'t str) -> OpsResult<()> {
+        self.length = text.len();
         let mut rest = text;
         // Every pass consumes at least one byte of `rest`.
         while !rest.is_empty() {
@@ -114,6 +232,7 @@ impl<'t> Scanner<'t> {
             };
             self.characters(&rest[..start])?;
             let tag = &rest[start..];
+            self.tag.start = self.length - tag.len();
             rest = if tag.starts_with("<!--") {
                 after(tag, "-->")?
             } else if tag.starts_with("<?") {
@@ -128,6 +247,8 @@ impl<'t> Scanner<'t> {
                 return Err(OpsError::Unsupported("XMP document type"));
             } else if let Some(body) = tag.strip_prefix("</") {
                 let end = body.find('>').ok_or_else(|| invalid("XMP markup"))?;
+                self.tag.end = self.length - body[end + 1..].len();
+                self.closing = true;
                 self.close(body[..end].trim())?;
                 &body[end + 1..]
             } else {
@@ -136,7 +257,7 @@ impl<'t> Scanner<'t> {
             debug_assert!(rest.len() < before);
         }
         if self.open.is_empty() {
-            Ok(self.found)
+            Ok(())
         } else {
             Err(invalid("XMP elements are not closed"))
         }
@@ -195,8 +316,9 @@ impl<'t> Scanner<'t> {
             if attributes.len() >= ELEMENT_ATTRIBUTES_MAX {
                 return Err(OpsError::Limit("XMP attributes"));
             }
-            let (attribute, after) = parse_attribute(rest)?;
+            let (mut attribute, after) = parse_attribute(rest)?;
             debug_assert!(after.len() < rest.len());
+            attribute.span = self.length - rest.len()..self.length - after.len();
             attributes.push(attribute);
             rest = after;
         };
@@ -209,6 +331,8 @@ impl<'t> Scanner<'t> {
             }
         }
         self.open.push(Element { name, scope });
+        self.tag.end = self.length - rest.len();
+        self.closing = false;
         self.opened(name, &attributes)?;
         if empty {
             self.close(name)?;
@@ -227,11 +351,20 @@ impl<'t> Scanner<'t> {
             None => {
                 if uri == RDF && local == "Description" {
                     self.description = Some(depth);
+                    if self.about.is_none() {
+                        let about = attributes.iter().find(|attribute| {
+                            let (uri, _, local) = self.resolve(attribute.name);
+                            uri == RDF && local == "about"
+                        });
+                        self.about = about.map(|attribute| attribute.value.clone());
+                    }
                     self.attribute_properties(attributes)?;
                 }
             }
             Some(at) if depth == at + 1 => {
+                let dropped = self.drop.is_some_and(|drop| drop(uri, local));
                 self.property = Some((uri.to_owned(), prefix, local));
+                self.dropping = dropped.then_some(self.tag.start);
                 self.language = language;
                 self.text.clear();
                 self.emitted = false;
@@ -252,6 +385,10 @@ impl<'t> Scanner<'t> {
             if uri.is_empty() || uri == RDF || uri == XML || prefix == "xmlns" {
                 continue;
             }
+            if self.drop.is_some_and(|drop| drop(uri, local)) {
+                self.cuts.push(attribute.span.clone());
+                continue;
+            }
             let property = XmpProperty {
                 namespace: uri.to_owned(),
                 prefix: prefix.to_owned(),
@@ -265,6 +402,9 @@ impl<'t> Scanner<'t> {
     }
 
     fn push(&mut self, property: XmpProperty) -> OpsResult<()> {
+        if self.dropping.is_some() {
+            return Ok(());
+        }
         if self.found.len() >= PROPERTIES_MAX {
             return Err(OpsError::Limit("XMP properties"));
         }
@@ -303,7 +443,15 @@ impl<'t> Scanner<'t> {
                 }
                 if own {
                     self.property = None;
+                    if let Some(start) = self.dropping.take() {
+                        self.cuts.push(start..self.tag.end);
+                    }
                 }
+            }
+        } else if self.rdf.is_none() && self.drop.is_some() && self.closing {
+            let (uri, prefix, local) = self.resolve(element.name);
+            if uri == RDF && local == "RDF" {
+                self.rdf = Some((self.tag.start, prefix.to_owned()));
             }
         }
         self.namespaces.truncate(element.scope);
@@ -335,6 +483,7 @@ fn parse_attribute(text: &str) -> OpsResult<(Attribute<'_>, &str)> {
     let attribute = Attribute {
         name,
         value: unescape(&body[..end])?,
+        span: 0..0,
     };
     Ok((attribute, &body[end + 1..]))
 }

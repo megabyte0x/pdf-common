@@ -24,6 +24,8 @@
     // Moved around a lot, and large.
     clippy::vec_box
 )]
+mod ahead;
+mod alike;
 mod blend;
 mod color;
 mod crypt;
@@ -45,6 +47,7 @@ mod obj;
 mod paint;
 mod path;
 mod psfunc;
+mod quick;
 mod raster;
 mod render;
 mod shade;

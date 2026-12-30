@@ -14,6 +14,7 @@ exclude = ["tests/data/", "tests/pdf.rs", "tests/signing.rs", "tools/"]
 pdfc-core.workspace = true
 pdfc-crypto.workspace = true
 pdfc-encoding.workspace = true
+pdfc-ops.workspace = true
 
 [lints]
 workspace = true

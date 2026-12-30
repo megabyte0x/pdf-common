@@ -1,6 +1,6 @@
 //! zlib container (RFC 1950): two-byte header, raw DEFLATE data, Adler-32.
 
-use crate::{Adler32, InflateError, InflateOptions, deflate, inflate};
+use crate::{Adler32, Buffers, InflateError, InflateOptions, deflate, inflate};
 
 /// Compression method 8 (DEFLATE) with a 32 KiB window.
 const CMF: u8 = 0x78;
@@ -92,6 +92,27 @@ pub(crate) fn decompress_parts(
     let (status, adler) =
         inflate::decode_parts(body, options.max_output, options.verify_checksum, parts);
     trailer(body, options, status, adler)
+}
+
+/// Like [`decompress_parts`] with buffers, on several threads. The checksum
+/// is not looked at.
+pub(crate) fn decompress_split(
+    data: &[u8],
+    options: &InflateOptions,
+    threads: usize,
+    buffers: &mut dyn Buffers,
+) -> Result<(), InflateError> {
+    if options.verify_checksum {
+        return decompress_parts(data, options, inflate::Parts::Given(buffers));
+    }
+    let start = match check_header(data) {
+        Ok(start) => start,
+        Err(InflateError::UnexpectedEof) if options.allow_truncated => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let body = &data[start..];
+    let status = inflate::decode_split(body, options.max_output, threads, buffers);
+    trailer(body, options, status, None)
 }
 
 /// Checks how decoding `body` ended and, if asked to, the checksum after it.
