@@ -654,6 +654,10 @@ fn jpeg(
 
 // ------------------------------------------------------ color conversion
 
+/// Colors a converter remembers; a power of two, as the slots are told by
+/// the top bits of a product.
+const MEMO_COLORS: usize = 4096;
+
 /// Turns rows of samples into eight-bit gray or RGB, and opacity where a
 /// color key or a stencil gives it.
 #[derive(Clone)]
@@ -763,7 +767,8 @@ impl Converter {
             raw: Vec::new(),
             space: space.clone(),
             decode,
-            memo: vec![(u64::MAX, [0; 3]); 4096],
+            // Made when the first color is looked up: most images never do.
+            memo: Vec::new(),
         }
     }
 
@@ -905,6 +910,9 @@ impl Converter {
                 let max = f64::from((1u32 << self.bits.min(8)) - 1);
                 let mut c = [0.0; COMPONENTS_MAX];
                 let small = self.comps <= 7;
+                if small && self.memo.is_empty() {
+                    self.memo = vec![(u64::MAX, [0; 3]); MEMO_COLORS];
+                }
                 for p in self.raw.chunks_exact(self.comps) {
                     let mut key = 0u64;
                     if small {
