@@ -126,6 +126,9 @@ impl State {
     }
 }
 
+/// Two matrices and a box: where something is painted.
+type Spot = ([u64; 6], [u64; 6], Box4);
+
 /// What a run of the interpreter shares with the ones it starts.
 #[derive(Default)]
 pub(crate) struct Shared {
@@ -180,7 +183,7 @@ pub(crate) struct Interp<'a, 'b> {
     tlm: Matrix,
     text_clip: Vec<(Arc<Path>, Matrix)>,
     // The last shading painted as it is, and where that was.
-    shaded: Option<(Arc<Shading>, ([u64; 6], [u64; 6], Box4), Paint)>,
+    shaded: Option<(Arc<Shading>, Spot, Paint)>,
     // Within a text object, where its items start: batch and index.
     text_from: Option<(u64, usize)>,
     // Marked content that is hidden: how deep it began, and the depth now.
@@ -2384,7 +2387,17 @@ impl<'a, 'b> Interp<'a, 'b> {
         let Some(font) = self.state.font.take() else {
             return;
         };
-        self.show_in(&font, text, res);
+        // A very long string is painted as it is read.
+        for (i, part) in text.chunks(font.part_of(text)).enumerate() {
+            if i > 0 {
+                self.steps = CLOCK_STEPS;
+                if self.out_of_time() {
+                    break;
+                }
+                self.full();
+            }
+            self.show_in(&font, part, res);
+        }
         self.state.font = Some(font);
     }
 

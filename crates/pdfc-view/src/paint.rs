@@ -691,8 +691,12 @@ impl Painter {
             return false;
         };
         let b = item.bounds;
-        let layer = matches!(item.shape, Shape::Push(_) | Shape::Pop);
-        self.work += 1 + ((b[2] - b[0]).max(0) as usize >> 6) + if layer { 64 } else { 0 };
+        let parts = match &item.shape {
+            Shape::Push(_) | Shape::Pop => 64,
+            Shape::Glyphs { range, .. } | Shape::Dots(range) => (range[1] - range[0]) as usize >> 4,
+            _ => 0,
+        };
+        self.work += 1 + ((b[2] - b[0]).max(0) as usize >> 6) + parts;
         if self.work > 256 {
             self.work = 0;
             if Instant::now() > limit {

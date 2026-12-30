@@ -55,15 +55,17 @@ fn standard_fonts_need_nothing_else() {
 }
 
 #[test]
-fn substitutes_take_the_widths_of_the_document() {
+fn substitutes_are_as_narrow_as_the_document_says() {
     let of = |w: &str| {
         let font = format!(
             "/Subtype/TrueType/BaseFont/Foo-Bold/FirstChar 72/Widths[{w}]/Encoding/WinAnsiEncoding"
         );
         bounds(&load(&font, &[]), b"H")
     };
-    let (once, twice) = (of("722"), of("1444"));
-    assert!((twice[2] - 2.0 * once[2]).abs() <= 2.0 && (twice[3] - once[3]).abs() < 1.0);
+    let (once, half) = (of("722"), of("361"));
+    assert!((2.0 * half[2] - once[2]).abs() <= 2.0 && (half[3] - once[3]).abs() < 1.0);
+    // Letters that are to be wider stand apart instead, as in other viewers.
+    assert_eq!(of("1444"), once);
     // A width of zero, or none, leaves the glyph as it is.
     assert_eq!(of("0"), once);
 }
