@@ -7,28 +7,44 @@
 //! the output (links, `/P` back-pointers) set to `null`. Document-level
 //! structures (outlines, forms, names) are not carried over, except from a
 //! tagged document: its outputs keep the structure elements, bookmarks and
-//! named destinations that belong to their pages, the language and the
-//! title. They drop the PDF/UA identifier, since part of a conforming
+//! named destinations that belong to their pages. They drop the PDF/UA identifier, since part of a conforming
 //! document need not conform. A document whose structure tree is damaged is
 //! split as if it had no tags. Unlike
 //! [`crate::split`], which mirrors a stricter copier and refuses such
 //! documents, this accepts any readable, unencrypted PDF.
+//!
+//! Developer extensions, requirements, document parts, and what the source
+//! says about itself (information, metadata, viewer preferences) are kept
+//! as [`crate::split`] describes.
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use pdfc_core::{Dictionary, Document, Object, ObjectId};
 
+use crate::about::{About, opening_destination};
 use crate::doc::{self, page_list};
 use crate::error::{OpsError, OpsResult, invalid};
 use crate::merge::settle_structure_root;
 use crate::outline::{Bookmark, read_bookmarks};
+use crate::part_pages::{self, PartFilter, PartNodes};
+use crate::pdf20::{add_extension, carried_extensions};
 use crate::range::{MAX_SELECTED_PAGES, parse_page_range};
+use crate::requirements::{add_requirement, read_requirements};
 use crate::structure::{SourceEdits, StructureOutput, is_tagged};
 use crate::tag_index::{TagIndex, TagSelection};
 
 const CATALOG_ID: ObjectId = (1, 0);
 const PAGES_ID: ObjectId = (2, 0);
+
+/// Which references a copy does not follow, besides pages and the
+/// objects that are never copied.
+struct Follow<'s, 'a> {
+    /// Tags are chosen by the pages they belong to.
+    tags: Option<&'s TagIndex<'a>>,
+    /// Document parts without a chosen page.
+    parts: Option<&'s PartFilter<'s>>,
+}
 
 /// A parsed source document from which page subsets are written.
 #[derive(Debug)]
@@ -40,6 +56,11 @@ pub struct PageSubsetter<'a> {
     excluded: HashSet<ObjectId>,
     /// The tags, when the document has them.
     tags: Option<TagIndex<'a>>,
+    /// The document parts, when the document has them. Every page then
+    /// names its part.
+    parts: Option<PartNodes>,
+    /// What the document says about itself as a whole.
+    about: About<'a>,
 }
 
 impl<'a> PageSubsetter<'a> {
@@ -75,10 +96,11 @@ impl<'a> PageSubsetter<'a> {
 
     /// Wraps a checked document whose pages have no inherited attributes.
     pub(crate) fn from_parts(
-        document: Document<'a>,
+        mut document: Document<'a>,
         pages: Vec<ObjectId>,
         tags: Option<TagIndex<'a>>,
     ) -> Self {
+        let parts = part_pages::mark_pages(&mut document, &pages).into_nodes();
         let page_set: HashSet<ObjectId> = pages.iter().copied().collect();
         let mut excluded = HashSet::new();
         if let Ok(root) = doc::catalog_id(&document) {
@@ -93,11 +115,13 @@ impl<'a> PageSubsetter<'a> {
             }
         }
         Self {
+            about: About::read(&document, pages.len()).settled(),
             document,
             pages,
             page_set,
             excluded,
             tags,
+            parts,
         }
     }
 
@@ -135,12 +159,12 @@ impl<'a> PageSubsetter<'a> {
         }
         let Some(tags) = &self.tags else {
             let plan = self.plan(indices, None);
-            return Ok(self.build(plan, None));
+            return Ok(self.build(plan, None, indices));
         };
         let chosen: HashSet<ObjectId> = indices.iter().map(|&index| self.pages[index]).collect();
         let selection = tags.select(&self.document, &chosen);
         let plan = self.plan(indices, Some((tags, &selection)));
-        Ok(self.build(plan, Some(selection)))
+        Ok(self.build(plan, Some(selection), indices))
     }
 
     /// [`PageSubsetter::subset_document`], saved compactly.
@@ -165,6 +189,15 @@ impl<'a> PageSubsetter<'a> {
             order: Vec::new(),
             tag_roots: [(0, 0); 2],
             parents: BTreeMap::new(),
+        };
+        // Document parts without a chosen page stay behind.
+        let filter = self.parts.as_ref().map(|parts| {
+            let chosen: Vec<ObjectId> = indices.iter().map(|&index| self.pages[index]).collect();
+            parts.filter(&self.document, &chosen)
+        });
+        let follow = |tags| Follow {
+            tags,
+            parts: filter.as_ref(),
         };
         let mut queue = VecDeque::new();
         for &index in indices {
@@ -215,7 +248,13 @@ impl<'a> PageSubsetter<'a> {
             for value in source.extra_values().chain(values) {
                 collect_references(value, false, &mut references);
             }
-            self.enqueue(&references, index, &mut plan, &mut next, &mut queue);
+            self.enqueue(
+                &references,
+                &follow(index),
+                &mut plan,
+                &mut next,
+                &mut queue,
+            );
         }
         // Each id is queued once, on its first insertion into `id_map`.
         while let Some(old) = queue.pop_front() {
@@ -228,7 +267,13 @@ impl<'a> PageSubsetter<'a> {
             }
             references.clear();
             collect_references(object, self.page_set.contains(&old), &mut references);
-            self.enqueue(&references, index, &mut plan, &mut next, &mut queue);
+            self.enqueue(
+                &references,
+                &follow(index),
+                &mut plan,
+                &mut next,
+                &mut queue,
+            );
         }
         plan
     }
@@ -238,7 +283,7 @@ impl<'a> PageSubsetter<'a> {
     fn enqueue(
         &self,
         references: &[ObjectId],
-        tags: Option<&TagIndex<'a>>,
+        follow: &Follow<'_, 'a>,
         plan: &mut Plan<'a>,
         next: &mut u32,
         queue: &mut VecDeque<ObjectId>,
@@ -248,7 +293,8 @@ impl<'a> PageSubsetter<'a> {
                 || self.page_set.contains(&target)
                 || self.excluded.contains(&target)
                 || !self.document.objects.contains_key(&target)
-                || tags.is_some_and(|index| index.has(target))
+                || follow.tags.is_some_and(|index| index.has(target))
+                || follow.parts.is_some_and(|parts| parts.drops(target))
             {
                 continue;
             }
@@ -259,7 +305,12 @@ impl<'a> PageSubsetter<'a> {
         }
     }
 
-    fn build(&self, mut plan: Plan<'a>, tags: Option<TagSelection<'a>>) -> Document<'a> {
+    fn build(
+        &self,
+        mut plan: Plan<'a>,
+        tags: Option<TagSelection<'a>>,
+        indices: &[usize],
+    ) -> Document<'a> {
         // The header alone can understate the version: the catalog may
         // raise it, and the output has a new catalog.
         let mut output = Document::with_version(self.document.effective_version());
@@ -309,10 +360,30 @@ impl<'a> PageSubsetter<'a> {
             output.max_id = output.max_id.max(plan.tag_roots[1].0);
             tags.write(&plan, &mut output, &mut catalog);
         }
+        let new_page = |page: ObjectId| {
+            let copied = self.page_set.contains(&page);
+            copied.then(|| plan.id_map.get(&page).copied()).flatten()
+        };
+        if let Some(opening) = opening_destination(&self.document, new_page) {
+            catalog.set("OpenAction", opening);
+        }
         output
             .objects
             .insert(CATALOG_ID, Object::Dictionary(catalog));
         output.trailer.set("Root", Object::Reference(CATALOG_ID));
+        // What the source declares about itself holds for its pages. A
+        // declaration the version cannot hold is left out.
+        for extension in carried_extensions(&self.document) {
+            let _ = add_extension(&mut output, &extension);
+        }
+        for requirement in read_requirements(&self.document) {
+            let _ = add_requirement(&mut output, &requirement);
+        }
+        if self.parts.is_some() {
+            part_pages::rebuild(&mut output, &plan.kids);
+        }
+        let about = self.about.of_pages(indices.iter().copied());
+        about.write(&mut output, None);
         output
     }
 
@@ -343,7 +414,7 @@ struct Tags<'a> {
 
 impl<'a> Tags<'a> {
     fn write(mut self, plan: &Plan<'a>, output: &mut Document<'a>, catalog: &mut Dictionary<'a>) {
-        let remap = |value: &mut Object<'a>| remap_references(value, &plan.id_map);
+        let remap = |value: &mut Object<'_>| remap_references(value, &plan.id_map);
         self.structure
             .finish_source(self.selection.structure, &self.edits, remap);
         self.structure.write(output, catalog);

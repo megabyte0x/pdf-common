@@ -46,7 +46,9 @@ pub(crate) fn file_key(
                 .map(|key| (key, PasswordKind::Owner))
                 .ok_or(Error::Decryption("incorrect password"))
         }
-        5 | 6 => {
+        5..=7 => {
+            // Revision 7 (AES-GCM, ISO/TS 32003) derives its key as
+            // revision 6 does.
             // SASLprep normalisation is not applied; passwords are used as
             // given (UTF-8), truncated to 127 bytes.
             let password = &password[..password.len().min(127)];
@@ -347,6 +349,10 @@ pub(crate) struct ModernSalts {
 /// Inputs of Algorithms 8, 9 and 10, owned so they can move to a thread.
 #[derive(Clone)]
 pub(crate) struct ModernRequest {
+    /// AES-GCM (`/V 6`, `/R 7`, `/AESV4`) in place of AES-256 in CBC mode.
+    pub(crate) gcm: bool,
+    /// `/KDFSalt` for an integrity code (ISO/TS 32004).
+    pub(crate) integrity_salt: Option<[u8; 32]>,
     pub(crate) file_key: [u8; 32],
     pub(crate) user_password: Vec<u8>,
     pub(crate) owner_password: Vec<u8>,

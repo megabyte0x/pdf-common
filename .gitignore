@@ -3,3 +3,4 @@
 /bench-output
 node_modules/
 crates/pdfc-bench/.venv/
+__pycache__/

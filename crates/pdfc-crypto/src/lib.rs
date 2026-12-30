@@ -117,6 +117,7 @@ mod bigint;
 pub mod ec;
 pub mod eddsa;
 pub mod hash;
+pub mod legacy;
 pub mod md5;
 pub mod random;
 pub mod rc4;

@@ -1,0 +1,100 @@
+# Changelog
+
+All crates share one version. Until 1.0 the API can change between versions; changes that can break a build are listed under each version.
+
+## Unreleased
+
+### Added
+
+- **Merging with little memory.** `merge_files` reads the inputs one at a time and writes the result as it is made; `merge_fetched` does the same for inputs from anywhere, and `merge_pdfs_to` for inputs in memory. One merge of 589 files (290 MB) peaks at 72 MB instead of 1.2 GB, with the same result as `merge_pdfs`.
+- In `pdfc-core`: `ObjectWriter` writes a PDF one object at a time, `Document::load_catalog` reads the catalog of a file without the rest, and `Object::parse` reads one object.
+- **Merging and splitting keep what a document says about itself.** Title, author and other document information, XMP metadata, viewer preferences, page mode and layout, and language. A merge takes information and metadata from the first input with a title, and preferences where all inputs agree. Claims that hold for one file only, such as a PDF/A identifier, are left out.
+- **Merging keeps portfolios.** Several collections become one, with the columns and folders of all.
+- **Merging keeps the open action** of the first input, and every article thread.
+- **Visible signatures.** `signing::sign_visible` in `pdfc-sign` shows a signature on a page, as text or as a page of another PDF.
+- **Encrypted files can be signed.** The functions of `pdfc_sign::signing` take a `PdfFile` with a password as well as plain bytes. `Document::save_incremental_with_password` in `pdfc-core` appends a revision to an encrypted file.
+- **Encryption for certificates.** `doc::save_encrypted_for` and `doc::open_with_certificate` in `pdfc-ops` write and open files that open with the private key of a certificate instead of a password. The key stays with the caller.
+- `pdfc-crypto` encrypts short keys with RSA (PKCS #1 v1.5 and OAEP) and decrypts triple DES and RC2, for old files only.
+- **Signature fields.** `pdfc_sign::field` reads and writes locks and seed values, adds empty signature fields, and `Signature::broken_locks` names locked fields that were changed after signing.
+- **Tags.** `pdfc_ops::elements` lists the tags of a document and writes what PDF 2.0 added: pronunciation, namespaces, references between elements, new attributes, and links that lead to an element. Merging and splitting keep pronunciation lexicons.
+- **Drawing by the entries of PDF 2.0.** `pdfc-render` and `pdfc-view` paint an annotation with its blend mode. `pdfc-render` applies black point compensation where a page asks for it, and converts device colors with the output intents when `RenderOptions::output_intents` says so.
+- `pdfc_color::IccTransform::parse_compensated` converts with black point compensation (ISO 18619).
+- **3D views.** `pdfc_ops::views3d` reads and writes cameras, lighting, render modes, cross sections, parts and measurements, and the action that sends a command to rich media.
+- `annotations::read_path` and `set_path` for outlines with curves, and mixing hints and spectral data in `intents`.
+- `pdfc_sign::attest` reads usage rights and reads and writes legal attestations.
+- `metadata::read_object_xmp` and `set_object_xmp` read and write the metadata of a single page, font, image or other object.
+- `pdfc_view::Document::render_pages` draws many pages with one on every thread, which is quicker than one page after another. `RenderOptions::scale` draws a page at an exact scale from its upper left corner.
+
+### Changed
+
+- **Drawing pages is faster.** On one core of a Linux machine, `pdfc-view` draws pages of 612 real files in less than half the time of 0.1.1 in all, and a typical file in about a sixth less. With several threads in a page the total falls by a third. The most is gained on scans, on pictures with soft edges or many pixels, and on pages with many transparency groups.
+- `pdfc_view::RenderOptions` has a new field, `scale`. Code that names every field has to add it, or end with `..RenderOptions::default()`.
+- `pdfc-jpeg` averages the samples of a picture decoded at 1/2, 1/4 or 1/8 size. It used to pick single samples, so thin strokes in scans could vanish. Pictures decoded at these sizes come out a little different than before.
+- `merge_pdfs` holds the parsed objects of one input at a time instead of all inputs. The objects of a merged file come in another order than before.
+- A parsed `Document` takes about 30% less memory, and loading takes about 14% fewer instructions.
+- Files made by merging or splitting now hold the author and other information of their source, which they did not before. Use `metadata::clear_info` and `metadata::remove_xmp` where that is not wanted.
+- `pdfc_sign::signing::sign` now refuses to fill a signature field whose seed values it would not keep to, and applies the field's lock.
+
+### Fixed
+
+- A stream that names its own crypt filter is encrypted the way a reader decrypts it. Before, its content came back unreadable from `save_encrypted`.
+- ICC profiles whose tables do not start at a multiple of four bytes are read. Twelve profiles in our real files are like that.
+- `viewer::read_viewer_preferences` reads preferences that are stored as references.
+- An entry whose name is empty keeps its value when a document is saved. Some checkboxes use such a name for one of their states.
+- `pdfc-view` draws pictures thinner than a pixel, such as rules in tables, and no longer takes a CMYK profile for the standard one when only its shadows differ.
+
+## 0.1.1
+
+### Security
+
+**Update if you encrypt PDFs with AES-256.** In 0.1.0, a PDF saved with AES-256, a user password and an empty owner password could be opened with no password at all, because the empty string counted as the owner password. The code is in `pdfc-core`; `pdfc-ops` and the `pdf` group of `pdfc` reach it through `save_encrypted`.
+
+- 0.1.1 uses the user password in place of an empty owner password.
+- Files that 0.1.0 wrote this way stay open to anyone. Encrypt them again with 0.1.1.
+- Files saved with RC4 or AES-128, and files saved with an owner password of their own, were not affected.
+
+### New crates
+
+- **`pdfc-ua`**: reads a PDF's tags, checks a file against PDF/UA-1 and PDF/UA-2, and tags a file that has none.
+- **`pdfc-sign`**: verifies the digital signatures and timestamps of a PDF, including revoked certificates and what was changed after a signature, and signs through a signer you supply. It holds no keys.
+- **`pdfc-check`**: checks every object of a PDF against the object model of PDF 2.0 (the Arlington PDF Model).
+- **`pdfc-view`**: draws any page the way a viewer does, including damaged files and very heavy pages, on all cores. `pdfc-render` stays as it is.
+- **`pdfc-brotli`**: Brotli compression and decompression, taken out of `pdfc-font` and given an encoder.
+
+`pdfc` has four new groups, all off by default like the rest: `accessibility`, `signatures`, `check` and `brotli`.
+
+### Added
+
+- **Accessible PDFs.** `pdfc-build` creates tagged PDF/UA-1 and PDF/UA-2 documents, with form fields, comments and other annotations. Merging, splitting and page extraction keep tags, bookmarks and named destinations. See `docs/ACCESSIBILITY.md`.
+- **Merging real-world files.** `merge_pdfs` keeps bookmarks, links, form fields, attachments and layers, and accepts files that need repair and files that were saved more than once.
+- **Writing PDF 2.0.** Any document can be declared and saved as PDF 2.0, and every operation keeps the version it was given.
+- **Encryption.** AES-256 passwords are prepared the way PDF 2.0 asks (SASLprep), so the same password works across keyboards and systems. AES-GCM encryption and an integrity code over the whole encrypted file are new, both extensions to PDF 2.0.
+- **Signed files.** `Document::save_incremental` in `pdfc-core` adds a revision and leaves the original bytes as they are, so existing signatures stay valid. `pdfc-crypto` checks RSA, ECDSA and EdDSA signatures.
+- **Forms.** `pdfc_ops::forms` lists the fields of a form, sets their values and draws what each field shows.
+- **The document-level objects of PDF 2.0.** Associated files, document parts, collections with folders, requirements and viewer preferences can be read and written. Document parts, requirements and developer extensions stay with their pages through merge, split and page edits. Merge and split do not carry collections or viewer preferences yet, and a split does not carry files associated with the whole document. XFA data can be removed from a form.
+- **3D models, rich media and map data** can be listed, taken out and created as data. Nothing is drawn or played.
+- **How annotations and graphics states are painted in PDF 2.0**, and output intents of a document or a single page, can be read and written as data: blend mode and opacities of an annotation, black point compensation, what a stamp is. Nothing draws with them yet.
+- **Brotli streams** in PDFs can be read and written with the `brotli` feature.
+- **Images.** `pdfc-jbig2` and `pdfc-jpx` decode every kind of JBIG2 and JPEG 2000 image that PDFs hold.
+
+`docs/PDF20.md` says how much of PDF 2.0 is covered and what is left.
+
+### Changes that can break a build or change a result
+
+- `pdfc_core::EncryptionSettings` has a new public field, `integrity_check`. Code that writes the struct out field by field needs to add it; the constructors, such as `EncryptionSettings::aes256`, are unchanged.
+- `pdfc_core::EncryptionAlgorithm` has a new variant, `Aes256Gcm`. A `match` over every variant needs a new arm.
+- `pdfc_ops::doc::OpenReport` has a new public field, `integrity`.
+- `pdfc_ops::doc::open`, `doc::open_with_password` and `rotate_pdf_right_angle` now refuse a signed PDF with `Unsupported("signed PDF")`, because rewriting it breaks its signatures. 0.1.0 accepted it and left a broken signature behind. To rewrite one anyway, pass `SignaturePolicy::Remove` to `open_with_signatures` or `rotate_pdf_right_angle_with`.
+- `pdfc-ops` refuses an encrypted file whose integrity code does not match, or is missing where the file calls for one.
+- A file saved with AES-256 always allows extraction for accessibility, as PDF 2.0 requires.
+
+### Known limits
+
+- The new signature, AES-GCM and Brotli code is correct against the reference tools but slower than them. `docs/PDF20.md` has the figures.
+- Form filling draws letters outside Western European languages as a question mark for now.
+- Signing draws no visible signature and cannot sign an encrypted file.
+- Tagging an existing PDF proposes tags. A person still has to check them and describe the pictures.
+
+## 0.1.0
+
+First public release: 27 library crates and `pdfc`, which installs them in groups. They read, write, render and convert PDFs, and handle the image, font and archive formats PDFs depend on. The library crates use no third-party code.

@@ -8,9 +8,17 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 
+[features]
+default = []
+# Reads and writes streams compressed with Brotli (the `BrotliDecode`
+# filter, a PDF Association extension to PDF 2.0). Off by default: the
+# format's built-in dictionary adds about 120 KB to a binary.
+brotli = ["dep:pdfc-brotli"]
+
 [dependencies]
 pdfc-flate.workspace = true
 pdfc-crypto.workspace = true
+pdfc-brotli = { workspace = true, optional = true }
 
 [lints]
 workspace = true

@@ -8,6 +8,7 @@ The libraries pdf-common rebuilds, what each crate covers, and where each one st
 | --- | --- | --- | --- | --- |
 | lopdf 0.47 | MIT | Load, page tree, xref inspection, encryption detection, `save_modern` | `pdfc-core` | Done |
 | flate2, miniz_oxide, zlib-rs, adler2, crc32fast | MIT/Apache-2.0, Zlib | FlateDecode streams, object-stream output | `pdfc-flate` | Done |
+| brotli, brotli-decompressor | BSD-3-Clause/MIT | BrotliDecode streams (PDF 2.0 extension), WOFF2 | `pdfc-brotli` | Done; the encoder is near zlib level 6 in size, not near quality 11 |
 | aes, cbc, ecb, md-5, sha2 (and RC4) | MIT/Apache-2.0 | Standard Security Handler | `pdfc-crypto` | Done |
 | weezl | MIT/Apache-2.0 | LZWDecode | `pdfc-core` (filters) | Done |
 | nom | MIT | Lexer/parser | `pdfc-core` (hand-written parser) | Done |
@@ -59,6 +60,7 @@ The libraries pdf-common rebuilds, what each crate covers, and where each one st
 | PyMuPDF | AGPL-3.0-only | Page boxes, redaction, image and font inventory | `pdfc-ops` | Redaction covers vector paths and shadings visually without removing them. Full text extraction and conversion pending |
 | Ghostscript | AGPL-3.0-only | Compression, PDF/A, rasterising | `pdfc-compress` | Stream recompression, JPEG downsampling, font subsetting and a [closed PDF/A subset](MEG-117.md). Rasterising is in `pdfc-render` |
 | veraPDF | GPL-3.0 or MPL-2.0 | PDF/UA-1 and PDF/UA-2 validation | `pdfc-ua` | [Covered rules and gaps](ACCESSIBILITY.md). No PDF/A profiles. `pdfc_ua::tagging` adds tags, but nothing else is repaired |
+| Arlington PDF Model checker | Apache-2.0 | Checking the objects of a file against the model of PDF | `pdfc-check` | [What is checked and what is not](PDF20.md#checking-a-file-against-the-model). The model's data is carried; its checker is not used. Rules the model states with functions this crate does not implement are counted, not judged |
 | PDFBox, iText | Apache-2.0, AGPL-3.0 | Merging and splitting tagged files | `pdfc-ops` | Tags, bookmarks and named destinations are kept |
 | krilla | MIT or Apache-2.0 | Creating tagged PDF/UA files | `pdfc-build` | [Tags for text, lists, tables, links, notes, figures, form fields and annotations](ACCESSIBILITY.md) |
 | Tesseract | Apache-2.0 | Printed text recognition with fast and best LSTM models | `pdfc-ocr` | Requires external traineddata. Word lists are supplied by the caller, not read from traineddata. No legacy engine or script detection |

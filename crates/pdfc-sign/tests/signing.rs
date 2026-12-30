@@ -9,18 +9,30 @@
 
 use std::path::PathBuf;
 
-use pdfc_core::Document;
+use pdfc_core::{
+    Dictionary, Document, EncryptionAlgorithm, EncryptionSettings, Integrity, Object, ObjectId,
+    Stream,
+};
 use pdfc_crypto::hash::HashAlgorithm;
-use pdfc_sign::SignError;
 use pdfc_sign::algorithm::SignatureScheme;
+use pdfc_sign::attest::{
+    LegalAttestation, UsageRights, legal_attestation, set_legal_attestation, usage_rights,
+};
 use pdfc_sign::changes::LaterChanges;
 use pdfc_sign::encode::{self, SignerIdentity};
+use pdfc_sign::field::{
+    FieldLock, Locked, NewSignatureField, Seed, SeedCertificate, SeedKind, SeedTimestamp,
+    SeedValues, SignaturePolicy, add_signature_field, signature_fields,
+};
 use pdfc_sign::pdf::{Report, VerifyOptions, signatures};
 use pdfc_sign::revocation::RevocationStatus;
 use pdfc_sign::signing::{
-    SigningOptions, ValidationData, add_validation_data, prepare, sign, timestamp_document,
+    SigningOptions, ValidationData, add_validation_data, prepare, prepare_visible, sign,
+    sign_visible, timestamp_document,
 };
+use pdfc_sign::visible::{Look, Place, Visible, description};
 use pdfc_sign::x509::Certificate;
+use pdfc_sign::{PdfFile, SignError};
 
 /// 2026-12-29 12:00 UTC, when the test certificates were made.
 const NOW: i64 = 1_798_545_600;
@@ -799,4 +811,1153 @@ fn folder_of_files_to_sign() {
         lines.push(format!("{name}\t{outcome}"));
     }
     std::fs::write(report_path, lines.join("\n") + "\n").unwrap();
+}
+
+// ----- signatures that show on a page -----------------------------------------
+
+fn numbers<const N: usize>(values: [i64; N]) -> Object<'static> {
+    Object::Array(values.map(Object::Integer).to_vec())
+}
+
+fn dict<const N: usize>(entries: [(&str, Object<'static>); N]) -> Dictionary<'static> {
+    entries.into_iter().collect()
+}
+
+/// A document of `rotations.len()` empty pages, each with a rotation.
+fn blank(rotations: &[i64]) -> Document<'static> {
+    let mut doc = Document::with_version("1.7");
+    let root = doc.new_object_id();
+    let kids = rotations.iter().map(|&rotate| {
+        let content = doc.add_object(Stream::new(Dictionary::new(), b"0 0 9 9 re f".to_vec()));
+        let page = doc.add_object(dict([
+            ("Type", Object::name("Page")),
+            ("Parent", Object::Reference(root)),
+            ("MediaBox", numbers([0, 0, 400, 300])),
+            ("Rotate", Object::Integer(rotate)),
+            ("Resources", Object::Dictionary(Dictionary::new())),
+            ("Contents", Object::Reference(content)),
+        ]));
+        Object::Reference(page)
+    });
+    let kids: Vec<Object<'static>> = kids.collect();
+    let count = Object::Integer(kids.len() as i64);
+    let pages = dict([
+        ("Type", Object::name("Pages")),
+        ("Kids", Object::Array(kids)),
+        ("Count", count),
+    ]);
+    doc.objects.insert(root, pages.into());
+    let catalog = doc.add_object(dict([
+        ("Type", Object::name("Catalog")),
+        ("Pages", Object::Reference(root)),
+    ]));
+    doc.trailer.set("Root", catalog);
+    doc
+}
+
+fn root_id(doc: &Document<'_>) -> ObjectId {
+    doc.trailer.get(b"Root").unwrap().as_reference().unwrap()
+}
+
+impl Bench {
+    fn show(
+        &self,
+        file: &[u8],
+        options: &SigningOptions<'_>,
+        visible: &Visible<'_>,
+    ) -> Result<Vec<u8>, SignError> {
+        let chain = [self.intermediate.as_slice()];
+        sign_visible(
+            file,
+            options,
+            visible,
+            &self.signer.identity(&chain),
+            &mut |message| Ok(self.signer.sign(message)),
+            None,
+        )
+    }
+}
+
+/// What came after each signature of `file`.
+fn changes(file: &[u8]) -> Vec<LaterChanges> {
+    let doc = Document::load(file).unwrap();
+    signatures(&doc)
+        .iter()
+        .map(|signature| signature.later_changes(file, &doc).unwrap())
+        .collect()
+}
+
+fn field<'d>(doc: &'d Document<'_>, name: &str) -> &'d Dictionary<'d> {
+    let form = doc.catalog().unwrap().get_deref(b"AcroForm", doc).unwrap();
+    let fields = form.as_dict().unwrap().get_deref(b"Fields", doc).unwrap();
+    let mut fields = fields.as_array().unwrap().iter();
+    let found = fields.find_map(|field| {
+        let field = doc.dereference(field).as_dict().unwrap();
+        (field.get(b"T").unwrap().as_str().unwrap() == name.as_bytes()).then_some(field)
+    });
+    found.unwrap()
+}
+
+fn look<'d>(doc: &'d Document<'_>, name: &str) -> &'d Stream<'d> {
+    let looks = field(doc, name).get(b"AP").unwrap().as_dict().unwrap();
+    looks.get_deref(b"N", doc).unwrap().as_stream().unwrap()
+}
+
+fn drawn(doc: &Document<'_>, name: &str) -> String {
+    match look(doc, name)
+        .decode(&pdfc_core::DecodeOptions::default())
+        .unwrap()
+    {
+        pdfc_core::Decoded::Data(data) => String::from_utf8_lossy(&data).into_owned(),
+        pdfc_core::Decoded::Image { .. } => panic!("not an image"),
+    }
+}
+
+const SPOT: Place = Place {
+    page: 0,
+    rect: [40.0, 40.0, 240.0, 100.0],
+};
+
+fn stated() -> SigningOptions<'static> {
+    SigningOptions {
+        signer_name: Some("Ada (Lovelace)"),
+        reason: Some("Approval of the whole document in every part"),
+        location: Some("Z\u{fc}rich"),
+        time: Some(NOW),
+        ..SigningOptions::default()
+    }
+}
+
+#[test]
+fn a_signature_shows_its_text_and_verifies() {
+    let bench = Bench::new();
+    let options = stated();
+    let lines = description(&options);
+    assert_eq!(lines[1], "Date: 2026-12-29 12:00:00 UTC");
+    let file = blank(&[0, 90, 180, 270]).save();
+    for (page, turned) in [(0, None), (1, Some(1)), (2, Some(0)), (3, Some(-1))] {
+        let visible = Visible {
+            place: Some(Place { page, ..SPOT }),
+            look: Look::Text(&lines),
+            tooltip: None,
+        };
+        let signed = bench.show(&file, &options, &visible).unwrap();
+        keep(&format!("visible-text-{page}.pdf"), &signed);
+        let report = &bench.verify(&signed, NOW)[0];
+        assert!(report.is_intact(), "{report:?}");
+        assert!(report.covers_whole_file());
+        let doc = Document::load(&signed).unwrap();
+        let shown = field(&doc, "Signature1");
+        assert_eq!(shown.get(b"Rect").unwrap(), &numbers([40, 40, 240, 100]));
+        assert_eq!(shown.get(b"F").unwrap(), &Object::Integer(132));
+        assert_eq!(
+            shown.get(b"TU").unwrap().as_str().unwrap(),
+            b"Signature of Ada (Lovelace)"
+        );
+        let form = look(&doc, "Signature1");
+        let matrix = form.dict.get_optional(b"Matrix").map(|matrix| {
+            let matrix = matrix.as_array().unwrap();
+            matrix[1].as_i64().unwrap()
+        });
+        assert_eq!(matrix, turned, "page {page}");
+        // Upright: as wide as the reader sees the rectangle.
+        let sides = if page % 2 == 1 { [60, 200] } else { [200, 60] };
+        let sides = numbers([0, 0, sides[0], sides[1]]);
+        assert_eq!(form.dict.get(b"BBox").unwrap(), &sides);
+        let text = drawn(&doc, "Signature1");
+        assert!(text.contains("\\(Lovelace\\)"), "{text}");
+        assert!(text.contains("rich"));
+        // The widget is on its page.
+        let page = doc.get_dictionary(doc.page_ids()[page]).unwrap();
+        let annotations = page.get(b"Annots").unwrap().as_array().unwrap();
+        assert_eq!(annotations.len(), 1);
+    }
+}
+
+#[test]
+fn a_signature_shows_a_page_of_another_file() {
+    let bench = Bench::new();
+    // 300 wide and 400 high as it is displayed.
+    let stamp = blank(&[90]).save();
+    let visible = Visible {
+        place: Some(SPOT),
+        look: Look::Page {
+            pdf: &stamp,
+            page: 0,
+        },
+        tooltip: Some("Signature of the board"),
+    };
+    let file = blank(&[0]).save();
+    let signed = bench.show(&file, &stated(), &visible).unwrap();
+    keep("visible-page.pdf", &signed);
+    assert!(bench.verify(&signed, NOW)[0].is_intact());
+    let doc = Document::load(&signed).unwrap();
+    // Scaled to the height of 60 and centred in the width of 200.
+    assert_eq!(
+        drawn(&doc, "Signature1"),
+        "q 0.15 0 0 0.15 77.5 0 cm /Look Do Q"
+    );
+    let tooltip = field(&doc, "Signature1").get(b"TU").unwrap();
+    assert_eq!(tooltip.as_str().unwrap(), b"Signature of the board");
+    let form = look(&doc, "Signature1");
+    let resources = form.dict.get(b"Resources").unwrap().as_dict().unwrap();
+    let forms = resources.get(b"XObject").unwrap().as_dict().unwrap();
+    let inner = forms.get_deref(b"Look", &doc).unwrap().as_stream().unwrap();
+    assert!(inner.dict.has(b"BBox"));
+    // No page came along with the look.
+    let pages = doc
+        .objects
+        .values()
+        .filter(|object| object.as_dict().is_ok_and(|dict| dict.has_type(b"Page")));
+    assert_eq!(pages.count(), 1);
+    for (pdf, page) in [(&b"no pdf"[..], 0), (&stamp, 1)] {
+        let look = Look::Page { pdf, page };
+        let visible = Visible { look, ..visible };
+        let refused = prepare_visible(&file, &stated(), &visible).unwrap_err();
+        assert!(matches!(refused, SignError::Malformed(_)), "{refused:?}");
+    }
+}
+
+#[test]
+fn an_empty_field_is_signed_where_it_stands() {
+    let bench = Bench::new();
+    let make = |rect: Object<'static>, split: bool| {
+        let mut doc = blank(&[90]);
+        let page = doc.page_ids()[0];
+        let mut widget = dict([
+            ("Type", Object::name("Annot")),
+            ("Subtype", Object::name("Widget")),
+            ("Rect", rect),
+            ("P", Object::Reference(page)),
+            // Invisible, hidden and not printed.
+            ("F", Object::Integer(0b10_0011)),
+        ]);
+        let mut parts = dict([
+            ("FT", Object::name("Sig")),
+            ("T", Object::string_literal("Here")),
+        ]);
+        let (field, widget) = if split {
+            let field = doc.new_object_id();
+            widget.set("Parent", field);
+            let widget = doc.add_object(widget);
+            parts.set("Kids", Object::Array(vec![Object::Reference(widget)]));
+            doc.objects.insert(field, parts.into());
+            (field, widget)
+        } else {
+            for (key, value) in parts {
+                widget.set(key, value);
+            }
+            let widget = doc.add_object(widget);
+            (widget, widget)
+        };
+        let annotations = Object::Array(vec![Object::Reference(widget)]);
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", annotations);
+        let form = dict([("Fields", Object::Array(vec![Object::Reference(field)]))]);
+        let root = root_id(&doc);
+        doc.get_dictionary_mut(root).unwrap().set("AcroForm", form);
+        (doc.save(), widget)
+    };
+    let options = SigningOptions {
+        field_name: "Here",
+        ..stated()
+    };
+    let lines = description(&options);
+    let visible = |place| Visible {
+        place,
+        look: Look::Text(&lines),
+        tooltip: None,
+    };
+    for split in [false, true] {
+        let (file, widget) = make(numbers([240, 40, 40, 100]), split);
+        // Its own rectangle counts, not the place asked for.
+        let elsewhere = Some(Place {
+            rect: [0.0, 0.0, 9.0, 9.0],
+            ..SPOT
+        });
+        for place in [None, elsewhere] {
+            let signed = bench.show(&file, &options, &visible(place)).unwrap();
+            assert!(bench.verify(&signed, NOW)[0].is_intact());
+            let doc = Document::load(&signed).unwrap();
+            let widget = doc.get_dictionary(widget).unwrap();
+            assert_eq!(widget.get(b"F").unwrap(), &Object::Integer(4));
+            let looks = widget.get(b"AP").unwrap().as_dict().unwrap();
+            let look = looks.get_deref(b"N", &doc).unwrap().as_stream().unwrap();
+            assert_eq!(look.dict.get(b"BBox").unwrap(), &numbers([0, 0, 60, 200]));
+        }
+        // A field without an area needs a place, on its own page.
+        let (file, widget) = make(numbers([0, 0, 0, 0]), split);
+        assert!(prepare_visible(&file, &options, &visible(None)).is_err());
+        let signed = bench.show(&file, &options, &visible(Some(SPOT))).unwrap();
+        let doc = Document::load(&signed).unwrap();
+        let rect = doc.get_dictionary(widget).unwrap().get(b"Rect").unwrap();
+        assert_eq!(rect, &numbers([40, 40, 240, 100]));
+    }
+}
+
+#[test]
+fn unusable_places_and_texts_are_refused() {
+    let file = blank(&[0]).save();
+    let options = stated();
+    let lines = description(&options);
+    let refused = |place: Option<Place>, lines: &[String]| {
+        let look = Look::Text(lines);
+        let visible = Visible {
+            place,
+            look,
+            tooltip: None,
+        };
+        prepare_visible(&file, &options, &visible).unwrap_err()
+    };
+    let bad = [
+        None,
+        Some(Place { page: 1, ..SPOT }),
+        Some(Place {
+            rect: [0.0, 0.0, 0.5, 90.0],
+            ..SPOT
+        }),
+        Some(Place {
+            rect: [0.0, f64::NAN, 90.0, 90.0],
+            ..SPOT
+        }),
+        Some(Place {
+            rect: [0.0, 0.0, f64::INFINITY, 90.0],
+            ..SPOT
+        }),
+    ];
+    for place in bad {
+        let error = refused(place, &lines);
+        assert!(
+            matches!(error, SignError::Malformed(_)),
+            "{place:?}: {error:?}"
+        );
+    }
+    let small = Place {
+        rect: [0.0, 0.0, 20.0, 9.0],
+        ..SPOT
+    };
+    assert!(matches!(
+        refused(Some(small), &lines),
+        SignError::TooLarge(_)
+    ));
+    let other = ["\u{4f60}\u{597d}".to_owned()];
+    assert!(matches!(
+        refused(Some(SPOT), &other),
+        SignError::Unsupported(_)
+    ));
+}
+
+/// A tagged document: `pages` pages with one paragraph each. With
+/// `leaves`, its parent tree has a level below the root.
+fn tagged(pages: usize, leaves: bool) -> Document<'static> {
+    let mut doc = blank(&vec![0; pages]);
+    let root = doc.new_object_id();
+    let whole = doc.new_object_id();
+    let ids = doc.page_ids();
+    let mut nums = Vec::new();
+    let mut kids = Vec::new();
+    for (index, page) in ids.into_iter().enumerate() {
+        let element = Object::Reference(doc.add_object(dict([
+            ("Type", Object::name("StructElem")),
+            ("S", Object::name("P")),
+            ("P", Object::Reference(whole)),
+            ("Pg", Object::Reference(page)),
+            ("K", Object::Integer(0)),
+        ])));
+        let index = index as i64;
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("StructParents", index);
+        let list = doc.add_object(Object::Array(vec![element.clone()]));
+        nums.extend([Object::Integer(index), Object::Reference(list)]);
+        kids.push(element);
+    }
+    let limits = numbers([0, pages as i64 - 1]);
+    let mut tree = dict([("Nums", Object::Array(nums))]);
+    if leaves {
+        tree.set("Limits", limits);
+        let leaf = Object::Reference(doc.add_object(tree));
+        tree = dict([("Kids", Object::Array(vec![leaf]))]);
+    }
+    let tree = doc.add_object(tree);
+    let whole_dict = dict([
+        ("Type", Object::name("StructElem")),
+        ("S", Object::name("Document")),
+        ("P", Object::Reference(root)),
+        ("K", Object::Array(kids)),
+    ]);
+    doc.objects.insert(whole, whole_dict.into());
+    let root_dict = dict([
+        ("Type", Object::name("StructTreeRoot")),
+        ("K", Object::Reference(whole)),
+        ("ParentTree", Object::Reference(tree)),
+        ("ParentTreeNextKey", Object::Integer(pages as i64)),
+    ]);
+    doc.objects.insert(root, root_dict.into());
+    let catalog = root_id(&doc);
+    let catalog = doc.get_dictionary_mut(catalog).unwrap();
+    catalog.set("StructTreeRoot", root);
+    catalog.set("MarkInfo", dict([("Marked", Object::Boolean(true))]));
+    doc
+}
+
+#[test]
+fn a_visible_signature_in_a_tagged_document_gets_a_tag() {
+    let bench = Bench::new();
+    let lines = description(&stated());
+    let visible = Visible {
+        place: Some(Place { page: 1, ..SPOT }),
+        look: Look::Text(&lines),
+        tooltip: None,
+    };
+    for leaves in [false, true] {
+        let file = tagged(2, leaves).save();
+        let first = bench.show(&file, &stated(), &visible).unwrap();
+        let second = SigningOptions {
+            field_name: "Signature2",
+            ..stated()
+        };
+        let place = Some(SPOT);
+        let both = bench
+            .show(&first, &second, &Visible { place, ..visible })
+            .unwrap();
+        keep(&format!("visible-tagged-{leaves}.pdf"), &both);
+        let doc = Document::load(&both).unwrap();
+        let root = doc.catalog().unwrap().get_deref(b"StructTreeRoot", &doc);
+        let root = root.unwrap().as_dict().unwrap();
+        let tree = root.get(b"ParentTree").unwrap();
+        let entries = pdfc_ops::nametree::read_number_tree(&doc, tree);
+        let keys: Vec<i64> = entries.iter().map(|(key, _)| *key).collect();
+        assert_eq!(keys, [0, 1, 2]);
+        assert_eq!(root.get(b"ParentTreeNextKey").unwrap(), &Object::Integer(3));
+        let whole = root.get_deref(b"K", &doc).unwrap().as_dict().unwrap();
+        let kids = whole.get(b"K").unwrap().as_array().unwrap();
+        assert_eq!(kids.len(), 3);
+        assert_eq!(kids[2], entries[2].1);
+        let element = doc.dereference(&kids[2]).as_dict().unwrap();
+        assert_eq!(element.get(b"S").unwrap(), &Object::name("Form"));
+        let content = element.get(b"K").unwrap().as_dict().unwrap();
+        let shown = content.get_deref(b"Obj", &doc).unwrap().as_dict().unwrap();
+        assert_eq!(shown.get(b"T").unwrap().as_str().unwrap(), b"Signature1");
+        assert_eq!(shown.get(b"StructParent").unwrap(), &Object::Integer(2));
+        // Tags are left alone once a signature covers them.
+        assert!(!field(&doc, "Signature2").has(b"StructParent"));
+        // The first signature still holds, and the second is all that came
+        // after it.
+        let reports = bench.verify(&both, NOW);
+        let later = changes(&both);
+        assert_eq!(reports.len(), 2);
+        assert!(reports.iter().all(Report::is_intact));
+        assert_eq!(later[0], LaterChanges::FormFillingAndSigning);
+        assert_eq!(later[1], LaterChanges::None);
+    }
+}
+
+// ----- locks and seed values ----------------------------------------------------
+
+/// A form with two text fields, `total` and `note.text`, and a signature
+/// field `Boss` with `lock` and `seed`.
+fn form(lock: Option<FieldLock>, seed: Option<SeedValues>) -> Vec<u8> {
+    let mut doc = blank(&[0]);
+    let page = doc.page_ids()[0];
+    let text = |name: &str| {
+        dict([
+            ("Type", Object::name("Annot")),
+            ("Subtype", Object::name("Widget")),
+            ("FT", Object::name("Tx")),
+            ("T", Object::string_literal(name)),
+            ("Rect", numbers([10, 200, 90, 220])),
+            ("P", Object::Reference(page)),
+        ])
+    };
+    let total = doc.add_object(text("total"));
+    let note = doc.new_object_id();
+    let mut inner = text("text");
+    inner.set("Parent", note);
+    let inner = doc.add_object(inner);
+    let kids = Object::Array(vec![Object::Reference(inner)]);
+    let outer = dict([("T", Object::string_literal("note")), ("Kids", kids)]);
+    doc.objects.insert(note, outer.into());
+    let widgets = Object::Array(vec![Object::Reference(total), Object::Reference(inner)]);
+    doc.get_dictionary_mut(page).unwrap().set("Annots", widgets);
+    let fields = Object::Array(vec![Object::Reference(total), Object::Reference(note)]);
+    let root = root_id(&doc);
+    let root = doc.get_dictionary_mut(root).unwrap();
+    root.set("AcroForm", dict([("Fields", fields)]));
+    let field = NewSignatureField {
+        name: "Boss",
+        place: Some(SPOT),
+        tooltip: Some("Signature of the boss"),
+        lock,
+        seed,
+    };
+    add_signature_field(&mut doc, &field).unwrap();
+    doc.save()
+}
+
+/// Fills in the text field `name` in a new revision.
+fn fill(file: &[u8], name: &str, value: &str) -> Vec<u8> {
+    let mut doc = Document::load(file).unwrap();
+    for object in doc.objects.values_mut() {
+        if let Object::Dictionary(dict) = object
+            && dict
+                .get(b"T")
+                .is_ok_and(|own| own.as_str().is_ok_and(|own| own == name.as_bytes()))
+        {
+            dict.set("V", Object::string_literal(value));
+        }
+    }
+    doc.save_incremental(file).unwrap()
+}
+
+fn boss(options: &SigningOptions<'static>) -> SigningOptions<'static> {
+    SigningOptions {
+        field_name: "Boss",
+        ..options.clone()
+    }
+}
+
+fn broken(file: &[u8]) -> Vec<Vec<String>> {
+    let doc = Document::load(file).unwrap();
+    signatures(&doc)
+        .iter()
+        .map(|signature| signature.broken_locks(file, &doc))
+        .collect()
+}
+
+#[test]
+fn a_lock_is_applied_and_its_fields_are_watched() {
+    let bench = Bench::new();
+    let names = |names: &[&str]| {
+        names
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let cases = [
+        (Locked::All, names(&["total"]), names(&["note.text"])),
+        (Locked::Only(names(&["total"])), names(&["total"]), vec![]),
+        (
+            Locked::Only(names(&["note"])),
+            vec![],
+            names(&["note.text"]),
+        ),
+        (Locked::AllBut(names(&["note"])), names(&["total"]), vec![]),
+    ];
+    for (index, (fields, total, note)) in cases.into_iter().enumerate() {
+        let lock = FieldLock {
+            fields: fields.clone(),
+            permission: Some(2),
+        };
+        let file = form(Some(lock.clone()), None);
+        let signed = bench.sign(&file, &boss(&stated())).unwrap();
+        keep(&format!("lock-{index}.pdf"), &signed);
+        assert!(bench.verify(&signed, NOW)[0].is_intact());
+        let doc = Document::load(&signed).unwrap();
+        let known = signature_fields(&doc);
+        assert_eq!((known[0].name.as_str(), known[0].signed), ("Boss", true));
+        assert_eq!(known[0].lock, Some(lock.clone()));
+        assert_eq!(signatures(&doc)[0].field_lock(&doc), Some(lock));
+        assert_eq!(broken(&signed), [names(&[])]);
+        let filled = fill(&signed, "total", "7");
+        keep(&format!("lock-{index}-filled.pdf"), &filled);
+        assert_eq!(broken(&filled), [total], "{fields:?}");
+        assert_eq!(
+            broken(&fill(&signed, "text", "hello")),
+            [note],
+            "{fields:?}"
+        );
+        // Filled in and signed again: the lock is still broken.
+        let again = bench.sign(&filled, &stated()).unwrap();
+        assert_eq!(
+            broken(&again)[0].contains(&"total".to_owned()),
+            broken(&filled) != [names(&[])]
+        );
+        assert_eq!(broken(&again)[1], names(&[]));
+    }
+    // Without a lock nothing is watched.
+    let signed = bench.sign(&form(None, None), &boss(&stated())).unwrap();
+    assert_eq!(broken(&fill(&signed, "total", "7")), [names(&[])]);
+}
+
+#[allow(clippy::unnecessary_wraps)] // Every field it fills is optional.
+fn must<T>(value: T) -> Option<Seed<T>> {
+    Some(Seed {
+        value,
+        required: true,
+    })
+}
+
+fn listed(values: &[&str]) -> Vec<String> {
+    values.iter().map(|&value| value.to_owned()).collect()
+}
+
+#[test]
+fn seed_values_come_back_as_they_were_written() {
+    let bench = Bench::new();
+    let certificate = SeedCertificate {
+        subjects: must(vec![bench.signer.certificate.clone()]),
+        issuers: Some(Seed {
+            value: vec![bench.root.clone()],
+            required: false,
+        }),
+        subject_names: must(vec![
+            [("cn".to_owned(), "Zo\u{eb}".to_owned())]
+                .into_iter()
+                .collect(),
+        ]),
+        key_usages: must(listed(&["11XXXXXXX"])),
+        policies: must(vec![vec![0x2a, 3, 4]]),
+        url: Some("https://example.com/enrol".to_owned()),
+        signature_policy: Some(SignaturePolicy {
+            identifier: "1.3.6.1.4.1.32473.1".to_owned(),
+            hash: vec![0x5a; 32],
+            hash_algorithm: Some("SHA256".to_owned()),
+            commitments: listed(&["1.2.840.113549.1.9.16.6.1"]),
+        }),
+    };
+    let full = SeedValues {
+        filter: must("Adobe.PPKLite".to_owned()),
+        formats: must(listed(&["ETSI.CAdES.detached", "adbe.pkcs7.detached"])),
+        digests: must(listed(&["SHA256", "SHA512"])),
+        reasons: must(listed(&["Agreed", "Gepr\u{fc}ft"])),
+        kind: Some(SeedKind::Certification(2)),
+        timestamp: Some(SeedTimestamp {
+            url: "https://example.com/time".to_owned(),
+            required: true,
+        }),
+        attestations: Some(Seed {
+            value: listed(&["No scripts"]),
+            required: false,
+        }),
+        revocation: must(false),
+        lock_document: must(None),
+        appearance: Some(Seed {
+            value: "Company seal".to_owned(),
+            required: false,
+        }),
+        certificate: Some(certificate),
+    };
+    let nothing = SeedValues {
+        kind: Some(SeedKind::Approval),
+        // Required and empty: no reason may be given.
+        reasons: must(vec![]),
+        ..SeedValues::default()
+    };
+    let seeds = [full, nothing, SeedValues::default()];
+    for (index, seed) in seeds.into_iter().enumerate() {
+        let file = form(None, Some(seed.clone()));
+        keep(&format!("seed-{index}.pdf"), &file);
+        let doc = Document::load(&file).unwrap();
+        let known = signature_fields(&doc);
+        assert_eq!(known.len(), 1);
+        assert!(!known[0].signed);
+        assert_eq!(known[0].seed, Some(seed));
+    }
+}
+
+#[test]
+fn seed_values_bind_the_signer() {
+    let bench = Bench::new();
+    let other = data("time-authority.der");
+    let subject = Certificate::parse(&bench.signer.certificate)
+        .unwrap()
+        .subject;
+    let name = |value: &str| {
+        let name = [("cn".to_owned(), value.to_owned())];
+        vec![name.into_iter().collect()]
+    };
+    let own_name = subject.display_name().unwrap();
+    let by = |certificate: SeedCertificate| SeedValues {
+        certificate: Some(certificate),
+        ..SeedValues::default()
+    };
+    let reason = SigningOptions {
+        reason: Some("Agreed"),
+        ..SigningOptions::default()
+    };
+    let certify = SigningOptions {
+        certification: Some(2),
+        ..SigningOptions::default()
+    };
+    let silent = SigningOptions::default();
+    let seeds = SeedValues::default;
+    // What is asked for, with a signature that keeps to it, if one can,
+    // and one that does not.
+    let cases = [
+        (
+            SeedValues {
+                reasons: must(listed(&["Agreed"])),
+                ..seeds()
+            },
+            Some(&reason),
+            Some(&silent),
+        ),
+        (
+            SeedValues {
+                reasons: must(vec![]),
+                ..seeds()
+            },
+            Some(&silent),
+            Some(&reason),
+        ),
+        (
+            SeedValues {
+                kind: Some(SeedKind::Certification(2)),
+                ..seeds()
+            },
+            Some(&certify),
+            Some(&silent),
+        ),
+        (
+            SeedValues {
+                kind: Some(SeedKind::Approval),
+                ..seeds()
+            },
+            Some(&silent),
+            Some(&certify),
+        ),
+        (
+            SeedValues {
+                digests: must(listed(&["sha256"])),
+                ..seeds()
+            },
+            Some(&silent),
+            None,
+        ),
+        (
+            SeedValues {
+                digests: must(listed(&["SHA512"])),
+                ..seeds()
+            },
+            None,
+            Some(&silent),
+        ),
+        (
+            SeedValues {
+                formats: must(listed(&["adbe.pkcs7.detached"])),
+                ..seeds()
+            },
+            None,
+            Some(&silent),
+        ),
+        (
+            SeedValues {
+                filter: must("Other.Handler".to_owned()),
+                ..seeds()
+            },
+            None,
+            Some(&silent),
+        ),
+        (
+            SeedValues {
+                timestamp: Some(SeedTimestamp {
+                    url: "https://example.com".to_owned(),
+                    required: true,
+                }),
+                ..seeds()
+            },
+            None,
+            Some(&silent),
+        ),
+        (
+            by(SeedCertificate {
+                subjects: must(vec![bench.signer.certificate.clone()]),
+                ..SeedCertificate::default()
+            }),
+            Some(&silent),
+            None,
+        ),
+        (
+            by(SeedCertificate {
+                subjects: must(vec![other.clone()]),
+                ..SeedCertificate::default()
+            }),
+            None,
+            Some(&silent),
+        ),
+        // The intermediate certificate comes along; the root signed it.
+        (
+            by(SeedCertificate {
+                issuers: must(vec![bench.intermediate.clone()]),
+                ..SeedCertificate::default()
+            }),
+            Some(&silent),
+            None,
+        ),
+        (
+            by(SeedCertificate {
+                issuers: must(vec![other.clone(), bench.root.clone()]),
+                ..SeedCertificate::default()
+            }),
+            Some(&silent),
+            None,
+        ),
+        (
+            by(SeedCertificate {
+                issuers: must(vec![other]),
+                ..SeedCertificate::default()
+            }),
+            None,
+            Some(&silent),
+        ),
+        (
+            by(SeedCertificate {
+                subject_names: must(name(&own_name)),
+                ..SeedCertificate::default()
+            }),
+            Some(&silent),
+            None,
+        ),
+        (
+            by(SeedCertificate {
+                subject_names: must(name("Somebody else")),
+                ..SeedCertificate::default()
+            }),
+            None,
+            Some(&silent),
+        ),
+        (
+            by(SeedCertificate {
+                key_usages: must(listed(&["XXXXX1", "1"])),
+                ..SeedCertificate::default()
+            }),
+            Some(&silent),
+            None,
+        ),
+        (
+            by(SeedCertificate {
+                key_usages: must(listed(&["XXXXX1"])),
+                ..SeedCertificate::default()
+            }),
+            None,
+            Some(&silent),
+        ),
+    ];
+    for (seed, fits, clashes) in cases {
+        let file = form(None, Some(seed.clone()));
+        if let Some(options) = fits {
+            let options = SigningOptions {
+                field_name: "Boss",
+                ..options.clone()
+            };
+            let signed = bench.sign(&file, &options).unwrap();
+            assert!(bench.verify(&signed, NOW)[0].is_intact());
+        }
+        if let Some(options) = clashes {
+            let options = SigningOptions {
+                field_name: "Boss",
+                ..options.clone()
+            };
+            let refused = bench.sign(&file, &options).unwrap_err();
+            assert!(
+                matches!(refused, SignError::SeedValue(_)),
+                "{seed:?}: {refused:?}"
+            );
+        }
+    }
+    // A wish does not bind.
+    let wish = SeedValues {
+        reasons: Some(Seed {
+            value: listed(&["Agreed"]),
+            required: false,
+        }),
+        ..seeds()
+    };
+    assert!(bench.sign(&form(None, Some(wish)), &boss(&silent)).is_ok());
+}
+
+#[test]
+fn a_field_can_ask_for_the_whole_document_to_be_locked() {
+    let bench = Bench::new();
+    let seed = SeedValues {
+        lock_document: must(Some(true)),
+        ..SeedValues::default()
+    };
+    let signed = bench
+        .sign(&form(None, Some(seed)), &boss(&stated()))
+        .unwrap();
+    let doc = Document::load(&signed).unwrap();
+    let lock = signatures(&doc)[0].field_lock(&doc).unwrap();
+    assert_eq!((lock.fields, lock.permission), (Locked::All, Some(1)));
+    assert_eq!(broken(&fill(&signed, "total", "7")), [["total".to_owned()]]);
+}
+
+#[test]
+fn unusable_signature_fields_are_refused() {
+    let base = NewSignatureField {
+        name: "New",
+        place: None,
+        tooltip: None,
+        lock: None,
+        seed: None,
+    };
+    let lock = |permission| {
+        Some(FieldLock {
+            fields: Locked::All,
+            permission: Some(permission),
+        })
+    };
+    let certified = |permission| {
+        Some(SeedValues {
+            kind: Some(SeedKind::Certification(permission)),
+            ..SeedValues::default()
+        })
+    };
+    let file = form(None, None);
+    let bad = [
+        NewSignatureField {
+            name: "",
+            ..base.clone()
+        },
+        NewSignatureField {
+            name: "a.b",
+            ..base.clone()
+        },
+        NewSignatureField {
+            name: "total",
+            ..base.clone()
+        },
+        NewSignatureField {
+            name: "Boss",
+            ..base.clone()
+        },
+        NewSignatureField {
+            lock: lock(0),
+            ..base.clone()
+        },
+        NewSignatureField {
+            lock: lock(4),
+            ..base.clone()
+        },
+        NewSignatureField {
+            seed: certified(0),
+            ..base.clone()
+        },
+        NewSignatureField {
+            place: Some(Place { page: 1, ..SPOT }),
+            ..base.clone()
+        },
+    ];
+    for field in bad {
+        let mut doc = Document::load(&file).unwrap();
+        let before = doc.objects.len();
+        let refused = add_signature_field(&mut doc, &field).unwrap_err();
+        assert!(matches!(refused, SignError::Malformed(_)), "{field:?}");
+        assert_eq!(doc.objects.len(), before, "{field:?}");
+    }
+    let mut doc = Document::load(&file).unwrap();
+    add_signature_field(&mut doc, &base).unwrap();
+    let names: Vec<String> = signature_fields(&doc).into_iter().map(|f| f.name).collect();
+    assert_eq!(names, ["Boss", "New"]);
+    // A field that is no signature field cannot be signed.
+    let bench = Bench::new();
+    let options = SigningOptions {
+        field_name: "total",
+        ..stated()
+    };
+    assert!(bench.sign(&file, &options).is_err());
+}
+
+const CIPHERS: [EncryptionAlgorithm; 5] = [
+    EncryptionAlgorithm::Rc4_40,
+    EncryptionAlgorithm::Rc4_128,
+    EncryptionAlgorithm::Aes128,
+    EncryptionAlgorithm::Aes256,
+    EncryptionAlgorithm::Aes256Gcm,
+];
+
+fn locked_with(algorithm: EncryptionAlgorithm, user: &[u8]) -> EncryptionSettings {
+    EncryptionSettings {
+        algorithm,
+        seed: Some(b"signing tests".to_vec()),
+        ..EncryptionSettings::aes256(user, b"owner")
+    }
+}
+
+#[test]
+fn encrypted_files_are_signed() {
+    let bench = Bench::new();
+    let chain = [bench.intermediate.as_slice()];
+    let anchors = [Certificate::parse(&bench.root).unwrap()];
+    let verify = VerifyOptions {
+        anchors: &anchors,
+        now: Some(NOW),
+        ..VerifyOptions::default()
+    };
+    let lines = ["Signed in confidence".to_owned()];
+    let visible = Visible {
+        place: Some(Place {
+            page: 0,
+            rect: [20.0, 20.0, 180.0, 80.0],
+        }),
+        look: Look::Text(&lines),
+        tooltip: None,
+    };
+    for (index, algorithm) in CIPHERS.into_iter().enumerate() {
+        for modern in [false, true] {
+            let plain = blank(&[0]);
+            let settings = locked_with(algorithm, b"user");
+            let original = if modern {
+                plain.save_modern_encrypted(&settings).unwrap()
+            } else {
+                plain.save_encrypted(&settings).unwrap()
+            };
+            let by = |bytes, password| PdfFile { bytes, password };
+            let signed_by = |file: PdfFile<'_>, name| {
+                let options = SigningOptions {
+                    field_name: name,
+                    reason: Some("Told to nobody"),
+                    ..SigningOptions::default()
+                };
+                sign_visible(
+                    file,
+                    &options,
+                    &visible,
+                    &bench.signer.identity(&chain),
+                    &mut |message| Ok(bench.signer.sign(message)),
+                    None,
+                )
+            };
+            for password in [b"".as_slice(), b"wrong"] {
+                let refused = signed_by(by(&original, password), "First");
+                assert_eq!(refused.unwrap_err(), SignError::Password);
+            }
+            let first = signed_by(by(&original, b"user"), "First").unwrap();
+            let second = signed_by(by(&first, b"owner"), "Second").unwrap();
+            let certificates = [bench.root.as_slice()];
+            let data = ValidationData {
+                certificates: &certificates,
+                ..ValidationData::default()
+            };
+            let last = add_validation_data(by(&second, b"user"), &data).unwrap();
+            assert!(last.starts_with(&second) && second.starts_with(&first));
+            assert!(first.starts_with(&original));
+            for secret in [&b"Told to nobody"[..], b"in confidence", b"pdfc test root"] {
+                assert!(!last.windows(secret.len()).any(|bytes| bytes == secret));
+            }
+            keep(
+                &format!("encrypted-{index}-{}.pdf", u8::from(modern)),
+                &last,
+            );
+
+            let mut document = Document::load(&last).unwrap();
+            document.decrypt(b"user").unwrap();
+            assert_eq!(document.xref_recovery, None);
+            let found = signatures(&document);
+            assert_eq!(found.len(), 2);
+            for signature in &found {
+                let report = signature.verify(&last, &verify);
+                assert_eq!(report.integrity, Ok(()), "{algorithm:?}");
+                assert!(matches!(report.trust, Some(Ok(_))), "{algorithm:?}");
+                assert_eq!(signature.reason.as_deref(), Some("Told to nobody"));
+            }
+            assert_eq!(
+                found[0].later_changes(by(&last, b"user"), &document),
+                Some(LaterChanges::FormFillingAndSigning)
+            );
+            assert_eq!(
+                found[1].later_changes(by(&last, b"owner"), &document),
+                Some(LaterChanges::ValidationData)
+            );
+            // Without the password the signed revision cannot be read.
+            assert_eq!(
+                found[1].later_changes(&last, &document),
+                Some(LaterChanges::Other)
+            );
+        }
+    }
+
+    // Nothing to type: the bytes alone will do.
+    let plain = blank(&[0]);
+    let open = plain
+        .save_encrypted(&locked_with(EncryptionAlgorithm::Aes256, b""))
+        .unwrap();
+    let signed = bench.sign(&open, &SigningOptions::default()).unwrap();
+    assert!(bench.verify(&signed, NOW)[0].integrity.is_ok());
+    // A code over the whole file and a signature would each have to cover
+    // the other. Validation data can be added.
+    let coded = EncryptionSettings {
+        integrity_check: true,
+        ..locked_with(EncryptionAlgorithm::Aes256, b"")
+    };
+    let coded = plain.save_encrypted(&coded).unwrap();
+    assert!(matches!(
+        bench.sign(&coded, &SigningOptions::default()),
+        Err(SignError::Unsupported(_))
+    ));
+    let certificates = [bench.root.as_slice()];
+    let data = ValidationData {
+        certificates: &certificates,
+        ..ValidationData::default()
+    };
+    let more = add_validation_data(&coded, &data).unwrap();
+    keep("coded.pdf", &more);
+    let document = Document::load(&more).unwrap();
+    assert_eq!(document.integrity(&more), Integrity::Valid);
+}
+
+#[test]
+fn usage_rights_are_read_and_legal_attestations_kept() {
+    let mut doc = blank(&[0]);
+    assert_eq!(usage_rights(&doc), None);
+    assert_eq!(legal_attestation(&doc), None);
+
+    let names = |items: &[&'static str]| {
+        Object::Array(items.iter().map(|item| Object::name(*item)).collect())
+    };
+    let parameters = doc.add_object(dict([
+        ("Type", Object::name("TransformParams")),
+        ("V", Object::name("2.2")),
+        ("Document", names(&["FullSave"])),
+        ("Annots", names(&["Create", "Delete"])),
+        ("Form", names(&["FillIn"])),
+        ("Signature", names(&["Modify"])),
+        ("EF", names(&["Import"])),
+        ("Msg", Object::string_literal("Rights for all")),
+        ("P", true.into()),
+    ]));
+    let other = dict([("TransformMethod", Object::name("DocMDP"))]);
+    let reference = dict([
+        ("TransformMethod", Object::name("UR3")),
+        ("TransformParams", parameters.into()),
+    ]);
+    let signature = doc.add_object(dict([(
+        "Reference",
+        Object::Array(vec![other.into(), reference.into()]),
+    )]));
+    let root = root_id(&doc);
+    let catalog = doc.get_dictionary_mut(root).unwrap();
+    catalog.set("Perms", dict([("UR3", signature.into())]));
+    let rights = UsageRights {
+        document: listed(&["FullSave"]),
+        annotations: listed(&["Create", "Delete"]),
+        form: listed(&["FillIn"]),
+        signature: listed(&["Modify"]),
+        embedded_files: listed(&["Import"]),
+        message: Some("Rights for all".to_owned()),
+        version: Some("2.2".to_owned()),
+        restricted: true,
+        signature_object: Some(signature),
+    };
+    assert_eq!(usage_rights(&doc), Some(rights));
+
+    let stated = LegalAttestation {
+        counts: [("NonEmbeddedFonts", 3), ("SoundActions", 1)]
+            .map(|(name, count)| (name.to_owned(), count))
+            .into(),
+        optional_content: Some(true),
+        attestation: Some("Fonts \u{2013} everyone has them".to_owned()),
+    };
+    doc.set_version("1.7").unwrap();
+    set_legal_attestation(&mut doc, &stated).unwrap();
+    let file = doc.save();
+    let reread = Document::load(&file).unwrap();
+    assert_eq!(legal_attestation(&reread), Some(stated.clone()));
+    // PDF 2.0 no longer counts sounds.
+    doc.set_version("2.0").unwrap();
+    set_legal_attestation(&mut doc, &stated).unwrap();
+    let counts = legal_attestation(&doc).unwrap().counts;
+    assert_eq!(counts.into_keys().collect::<Vec<_>>(), ["NonEmbeddedFonts"]);
 }

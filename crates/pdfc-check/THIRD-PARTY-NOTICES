@@ -1,0 +1,10 @@
+src/model.tsv is made from the Arlington PDF Model
+(https://github.com/pdf-association/arlington-pdf-model), distributed under
+the Apache License, Version 2.0, whose text is in the LICENSE file next to
+this one:
+
+Copyright 2021-2026 PDF Association, Inc. https://www.pdfa.org
+
+Changes made here: the model's one file per PDF object is joined into a
+single file, and the Note column is left out. scripts/pdf20-model.py in the
+repository does both.

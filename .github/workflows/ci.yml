@@ -58,15 +58,19 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: No external dependencies in library crates
         run: python3 scripts/check-no-external-deps.py
+      - name: Every crate is fit to publish
+        run: python3 scripts/publish-crates.py --check
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --locked --workspace --exclude pdfc-bench --all-targets -- -D clippy::undocumented_unsafe_blocks
       - name: Test
         run: cargo test --locked --workspace --exclude pdfc-bench
+      - name: Brotli stream filter (opt-in feature)
+        run: cargo test --locked -p pdfc-core --features brotli --test filters
       - name: Each pdfc group builds by itself
         run: |
-          for group in pdf read create accessibility signatures compress images fonts ocr office archives web; do
+          for group in pdf read create accessibility signatures compress images fonts ocr office archives web pdf,brotli; do
             cargo clippy --locked -p pdfc --features "$group"
           done
       - name: Docs

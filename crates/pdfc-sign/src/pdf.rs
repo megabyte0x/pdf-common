@@ -25,7 +25,7 @@ use crate::der::{Reader, tag};
 use crate::revocation::{Crl, OcspResponse, RevocationStatus, adobe_archive};
 use crate::tsp::Timestamp;
 use crate::x509::Certificate;
-use crate::{SignError, oid};
+use crate::{PdfFile, SignError, oid};
 
 /// Most form fields walked while looking for signatures.
 pub const FIELDS_MAX: usize = 100_000;
@@ -603,7 +603,8 @@ impl Signature<'_> {
     }
 
     /// What was changed after this signature, by comparing the revision it
-    /// covers with `document`, the whole file as loaded by the caller.
+    /// covers with `document`, the whole file as loaded by the caller. An
+    /// encrypted file is given as a [`PdfFile`] that can open it.
     ///
     /// `None` when the signature has no usable byte range. A signed
     /// revision that does not load on its own counts as
@@ -611,14 +612,18 @@ impl Signature<'_> {
     /// result to [`LaterChanges::allowed_by`] with
     /// [`Signature::certification`].
     #[must_use]
-    pub fn later_changes(&self, file: &[u8], document: &Document<'_>) -> Option<LaterChanges> {
-        let coverage = self.coverage(file).ok()?;
+    pub fn later_changes<'f>(
+        &self,
+        file: impl Into<PdfFile<'f>>,
+        document: &Document<'_>,
+    ) -> Option<LaterChanges> {
+        let file = file.into();
+        let coverage = self.coverage(file.bytes).ok()?;
         if coverage.whole_file {
             return Some(LaterChanges::None);
         }
-        // Fits in usize: `coverage` checked it against the file's length.
-        let revision = &file[..coverage.signed_len as usize];
-        Some(match Document::load(revision) {
+        let signed = file.revision(coverage.signed_len)?.load();
+        Some(match signed {
             Ok(signed) => later_changes(&signed, document),
             Err(_) => LaterChanges::Other,
         })

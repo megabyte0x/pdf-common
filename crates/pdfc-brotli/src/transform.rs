@@ -1,7 +1,7 @@
 //! The static dictionary and its word transforms (RFC 7932 section 8 and
 //! appendices A and B).
 
-use super::tables::TRANSFORMS;
+use crate::tables::TRANSFORMS;
 
 /// The static dictionary of RFC 7932 appendix A.
 ///

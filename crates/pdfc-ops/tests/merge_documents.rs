@@ -16,7 +16,8 @@ use common::{PageSpec, Rng, dict, flat_document, load, mutate, name};
 use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
 use pdfc_ops::doc::SignaturePolicy;
 use pdfc_ops::merge::{
-    MergeError, MergeNote, MergeNoteKind, MergeOptions, merge_pdfs, merge_pdfs_with,
+    MergeError, MergeNote, MergeNoteKind, MergeOptions, merge_fetched, merge_files, merge_pdfs,
+    merge_pdfs_to, merge_pdfs_with,
 };
 use pdfc_ops::nametree::{lookup_name, read_name_tree};
 use pdfc_ops::outline::read_bookmarks;
@@ -1243,8 +1244,188 @@ fn mutated_documents_never_panic() {
     let mut merged = 0;
     for _ in 0..600 {
         let mutated = mutate(&full, &mut rng);
-        merged += usize::from(merge_pdfs(&[&plain, &mutated, &full]).is_ok());
+        match merge_pdfs(&[&plain, &mutated, &full]) {
+            Ok(_) => merged += 1,
+            // The look at the catalog and the full load must agree on
+            // damaged files too.
+            Err(error) => assert!(!error.to_string().contains("changed"), "{error}"),
+        }
     }
     // Most mutations leave a readable document behind.
     assert!(merged > 100, "{merged}");
+}
+
+// ---- one input at a time ---------------------------------------------
+
+/// A document with one tagged paragraph.
+fn tagged() -> Draft {
+    let mut document = draft("t", 1);
+    let page = document.pages[0];
+    let root = document.add(dict([("Type", name("StructTreeRoot"))]));
+    let element = document.add(dict([
+        ("Type", name("StructElem")),
+        ("S", name("P")),
+        ("P", Object::Reference(root)),
+        ("Pg", Object::Reference(page)),
+        ("K", Object::Integer(0)),
+    ]));
+    let marked = array([Object::Reference(element)]);
+    let parents = dict([("Nums", array([Object::Integer(0), marked]))]);
+    let tree = document.doc.get_dictionary_mut(root).unwrap();
+    tree.set("K", array([Object::Reference(element)]));
+    tree.set("ParentTree", parents);
+    let page = document.doc.get_dictionary_mut(page).unwrap();
+    page.set("StructParents", Object::Integer(0));
+    let language = document.add(text("en-GB"));
+    let catalog = document.catalog();
+    catalog.set("StructTreeRoot", root);
+    catalog.set("Lang", language);
+    catalog.set("MarkInfo", dict([("Marked", Object::Boolean(true))]));
+    document
+}
+
+/// A document of one page with `size` bytes of page contents.
+fn with_noise(size: usize) -> Vec<u8> {
+    let mut document = draft("large", 1);
+    let noise = Stream::new(Dictionary::new(), vec![b'x'; size]);
+    let noise = document.add(noise);
+    let page = document.pages[0];
+    let page = document.doc.get_dictionary_mut(page).unwrap();
+    page.set("Contents", noise);
+    document.bytes()
+}
+
+/// Input sets that take every path of the merge.
+fn input_sets() -> Vec<Vec<Vec<u8>>> {
+    let (full, tags) = (everything().bytes(), tagged().bytes());
+    let plain = draft("p", 3).bytes();
+    let classic = common::flat_pdf("c", "1.4", 2);
+    let damaged = common::break_startxref(&plain);
+    vec![
+        vec![plain.clone()],
+        vec![plain.clone(), classic.clone(), plain.clone()],
+        vec![damaged.clone(), plain.clone(), damaged.clone()],
+        vec![full.clone(), plain.clone(), full.clone()],
+        vec![tags.clone(), tags.clone()],
+        // Too large to stay parsed from the look at it to its copy.
+        vec![plain, with_noise(17 << 20), full.clone()],
+        vec![tags, damaged, full, classic],
+    ]
+}
+
+#[test]
+fn every_way_of_merging_gives_the_same_file() {
+    let options = MergeOptions::default();
+    let dir = std::env::temp_dir().join(format!("pdfc-merge-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (set, inputs) in input_sets().into_iter().enumerate() {
+        let slices: Vec<&[u8]> = inputs.iter().map(Vec::as_slice).collect();
+        let whole = merge_pdfs_with(&slices, &options).unwrap();
+        assert!(load(&whole.bytes).page_ids().len() >= inputs.len());
+
+        let mut written = Vec::new();
+        let notes = merge_pdfs_to(&slices, &options, &mut written).unwrap();
+        assert!(written == whole.bytes, "set {set}: written differs");
+        assert_eq!(notes, whole.notes);
+
+        let mut written = Vec::new();
+        let fetch = |input: usize| Ok(inputs[input].clone());
+        let notes = merge_fetched(inputs.len(), fetch, &options, &mut written).unwrap();
+        assert!(written == whole.bytes, "set {set}: fetched differs");
+        assert_eq!(notes, whole.notes);
+
+        let paths: Vec<_> = (0..inputs.len())
+            .map(|input| dir.join(format!("{set}-{input}.pdf")))
+            .collect();
+        for (path, bytes) in paths.iter().zip(&inputs) {
+            std::fs::write(path, bytes).unwrap();
+        }
+        let mut written = Vec::new();
+        let notes = merge_files(&paths, &options, &mut written).unwrap();
+        assert!(written == whole.bytes, "set {set}: files differ");
+        assert_eq!(notes, whole.notes);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn inputs_are_fetched_in_order_and_at_most_twice() {
+    // Beyond what is kept between the two passes.
+    let large = with_noise(3 << 20);
+    let mut asked = Vec::new();
+    let fetch = |input: usize| {
+        asked.push(input);
+        Ok(large.clone())
+    };
+    merge_fetched(3, fetch, &MergeOptions::default(), Vec::new()).unwrap();
+    assert_eq!(asked, [0, 1, 2, 1, 2]);
+}
+
+#[test]
+fn an_input_that_changes_between_the_passes_is_refused() {
+    let (plain, full) = (draft("p", 1).bytes(), everything().bytes());
+    // Too long to be kept, so that it is fetched again.
+    let long = |bytes: &[u8]| [bytes, &vec![b'\n'; 5 << 20]].concat();
+    let mut calls = 0;
+    let fetch = |_: usize| {
+        calls += 1;
+        Ok(long(if calls == 1 { &plain } else { &full }))
+    };
+    let error = merge_fetched(1, fetch, &MergeOptions::default(), Vec::new()).unwrap_err();
+    assert!(error.to_string().contains("changed"), "{error}");
+}
+
+/// A target that takes `left` bytes and then fails.
+struct Full {
+    left: usize,
+}
+
+impl std::io::Write for Full {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.left == 0 {
+            return Err(std::io::Error::other("disk full"));
+        }
+        let taken = bytes.len().min(self.left);
+        self.left -= taken;
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn failures_to_read_and_write_are_reported() {
+    let options = MergeOptions::default();
+    let fetch = |_: usize| Err(std::io::Error::other("gone"));
+    let error = merge_fetched(2, fetch, &options, Vec::new()).unwrap_err();
+    assert!(error.to_string().contains("input 0"), "{error}");
+    assert!(error.to_string().contains("gone"), "{error}");
+
+    let input = everything().bytes();
+    let length = merge_pdfs(&[&input, &input]).unwrap().len();
+    // Failing at the start, inside an object, and at the last byte.
+    for left in [0, 10, length / 2, length - 1] {
+        let target = Full { left };
+        let error = merge_pdfs_to(&[&input, &input], &options, target).unwrap_err();
+        assert!(error.to_string().contains("disk full"), "{left}: {error}");
+    }
+    let target = Full { left: length };
+    assert!(merge_pdfs_to(&[&input, &input], &options, target).is_ok());
+}
+
+#[test]
+fn refusals_are_the_same_in_every_way_of_merging() {
+    let options = MergeOptions::default();
+    let good = draft("g", 1).bytes();
+    for bad in [signed().bytes(), b"not a PDF".to_vec(), Vec::new()] {
+        let inputs = [&good[..], &bad[..]];
+        let expected = merge_pdfs_with(&inputs, &options).unwrap_err().to_string();
+        let error = merge_pdfs_to(&inputs, &options, Vec::new()).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        let fetch = |input: usize| Ok(inputs[input].to_vec());
+        let error = merge_fetched(2, fetch, &options, Vec::new()).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+    }
 }

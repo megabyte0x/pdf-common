@@ -1,8 +1,8 @@
 //! Prefix codes (RFC 7932 section 3): reading their description from the
 //! stream and decoding symbols through two-level lookup tables.
 
-use super::bits::BitReader;
-use crate::error::{FontError, Result};
+use crate::bits::BitReader;
+use crate::{BrotliError, Result};
 
 /// Longest code length of a symbol prefix code.
 const MAX_LENGTH: u32 = 15;
@@ -41,6 +41,21 @@ impl Group {
         count: usize,
         work: &mut usize,
     ) -> Result<Self> {
+        Self::read_limited(r, alphabet, alphabet, count, work)
+    }
+
+    /// As [`Group::read`], for an alphabet whose symbols from `alphabet`
+    /// up to `nominal` exist in name only: a simple code spells its
+    /// symbols as wide as `nominal` needs, and none may reach `alphabet`
+    /// (the distance codes of the large window, RFC 9841).
+    pub(super) fn read_limited(
+        r: &mut BitReader<'_>,
+        alphabet: usize,
+        nominal: usize,
+        count: usize,
+        work: &mut usize,
+    ) -> Result<Self> {
+        assert!(nominal >= alphabet);
         assert!((1..=1 << MAX_LENGTH).contains(&alphabet));
         let mut group = Self {
             trees: Vec::with_capacity(count),
@@ -49,7 +64,7 @@ impl Group {
         let mut lengths = vec![0u8; alphabet];
         for _ in 0..count {
             lengths.fill(0);
-            read_lengths(r, &mut lengths)?;
+            read_lengths(r, &mut lengths, nominal)?;
             let tree = build(&lengths, &mut group.table, work)?;
             group.trees.push(tree);
         }
@@ -96,9 +111,9 @@ fn build(lengths: &[u8], table: &mut Vec<Entry>, work: &mut usize) -> Result<Tre
         }
     }
     let offset =
-        u32::try_from(table.len()).map_err(|_| FontError::LimitExceeded("brotli tables"))?;
+        u32::try_from(table.len()).map_err(|_| BrotliError::LimitExceeded("brotli tables"))?;
     if used == 0 {
-        return Err(FontError::Invalid("brotli empty prefix code"));
+        return Err(BrotliError::Invalid("brotli empty prefix code"));
     }
     if used == 1 {
         // A code of one symbol takes no bits.
@@ -118,7 +133,7 @@ fn build(lengths: &[u8], table: &mut Vec<Entry>, work: &mut usize) -> Result<Tre
         space -= i64::from(c) << (MAX_LENGTH as usize - l);
     }
     if space != 0 {
-        return Err(FontError::Invalid("brotli prefix code not complete"));
+        return Err(BrotliError::Invalid("brotli prefix code not complete"));
     }
     let max_len = (1..=MAX_LENGTH)
         .rev()
@@ -167,7 +182,7 @@ fn build(lengths: &[u8], table: &mut Vec<Entry>, work: &mut usize) -> Result<Tre
     while k < used {
         while left_in_len == 0 {
             if len >= MAX_LENGTH {
-                return Err(FontError::Invalid("brotli prefix code"));
+                return Err(BrotliError::Invalid("brotli prefix code"));
             }
             code <<= 1;
             len += 1;
@@ -178,7 +193,7 @@ fn build(lengths: &[u8], table: &mut Vec<Entry>, work: &mut usize) -> Result<Tre
         let sub_bits = longest_with_prefix(&count, len, code, left_in_len, root, prefix) - root;
         let sub_base = table.len() - base;
         if sub_base > usize::from(u16::MAX) {
-            return Err(FontError::LimitExceeded("brotli tables"));
+            return Err(BrotliError::LimitExceeded("brotli tables"));
         }
         charge(work, 1 << sub_bits)?;
         table.resize(table.len() + (1 << sub_bits), Entry::default());
@@ -251,31 +266,31 @@ fn longest_with_prefix(
 fn charge(work: &mut usize, n: usize) -> Result<()> {
     *work = work
         .checked_sub(n)
-        .ok_or(FontError::LimitExceeded("brotli work"))?;
+        .ok_or(BrotliError::LimitExceeded("brotli work"))?;
     Ok(())
 }
 
 /// Reads a prefix code description into `lengths` (one entry per symbol
 /// of the alphabet).
-fn read_lengths(r: &mut BitReader<'_>, lengths: &mut [u8]) -> Result<()> {
+fn read_lengths(r: &mut BitReader<'_>, lengths: &mut [u8], nominal: usize) -> Result<()> {
     let hskip = r.read(2)?;
     if hskip == 1 {
-        read_simple(r, lengths)
+        read_simple(r, lengths, nominal)
     } else {
         read_complex(r, hskip as usize, lengths)
     }
 }
 
 /// A simple prefix code (section 3.4): one to four listed symbols.
-fn read_simple(r: &mut BitReader<'_>, lengths: &mut [u8]) -> Result<()> {
+fn read_simple(r: &mut BitReader<'_>, lengths: &mut [u8], nominal: usize) -> Result<()> {
     let alphabet = lengths.len();
-    let bits = usize::BITS - (alphabet - 1).leading_zeros();
+    let bits = usize::BITS - (nominal - 1).leading_zeros();
     let n = r.read(2)? as usize + 1;
     let mut symbols = [0usize; 4];
     for i in 0..n {
         let s = r.read(bits)? as usize;
         if s >= alphabet || symbols[..i].contains(&s) {
-            return Err(FontError::Invalid("brotli simple prefix code"));
+            return Err(BrotliError::Invalid("brotli simple prefix code"));
         }
         symbols[i] = s;
     }
@@ -341,7 +356,7 @@ fn read_complex(r: &mut BitReader<'_>, hskip: usize, lengths: &mut [u8]) -> Resu
         }
     }
     if nonzero != 1 && space != 0 {
-        return Err(FontError::Invalid("brotli code length code"));
+        return Err(BrotliError::Invalid("brotli code length code"));
     }
     let mut work = usize::MAX;
     let mut table = Vec::new();
@@ -380,7 +395,7 @@ fn read_complex(r: &mut BitReader<'_>, hskip: usize, lengths: &mut [u8]) -> Resu
         repeat += r.read(extra)? as usize + 3;
         let delta = repeat - old;
         if symbol + delta > alphabet {
-            return Err(FontError::Invalid("brotli code length repeat"));
+            return Err(BrotliError::Invalid("brotli code length repeat"));
         }
         lengths[symbol..symbol + delta].fill(length);
         symbol += delta;
@@ -389,7 +404,7 @@ fn read_complex(r: &mut BitReader<'_>, hskip: usize, lengths: &mut [u8]) -> Resu
         }
     }
     if space != 0 {
-        return Err(FontError::Invalid("brotli prefix code not complete"));
+        return Err(BrotliError::Invalid("brotli prefix code not complete"));
     }
     Ok(())
 }

@@ -20,6 +20,10 @@
 //! | bookmarks, page labels, attachments | [`outline`], [`labels`], [`attach`], [`nametree`] |
 //! | Info dictionary, XMP | [`metadata`], [`xmp`] |
 //! | PDF 2.0: upgrading a document, developer extensions | [`pdf20`] |
+//! | PDF 2.0 document-level objects: associated files, document parts, collections, requirements, viewer preferences | [`associated`], [`parts`], [`collection`], [`requirements`], [`viewer`] |
+//! | forms: listing fields, filling them in, drawing them | [`forms`] |
+//! | 3D models, rich media, measurement and map data, as data | [`media`], [`measure`] |
+//! | how annotations and graphics states are painted in PDF 2.0, and output intents, as data | [`annotations`], [`gstate`], [`intents`] |
 //! | tags kept by merge and extraction | [`structure`] |
 //! | fonts, images, removing annotations | [`inventory`] |
 //!
@@ -54,25 +58,39 @@
 //! has explicit limits. Malformed input gives an error, never a panic.
 //! No `unsafe` code.
 
+mod about;
+pub mod annotations;
+pub mod associated;
 pub mod attach;
 pub mod boxes;
+pub mod collection;
 mod copy;
 pub mod doc;
+pub mod elements;
 mod error;
+pub mod forms;
 pub mod geom;
 mod glyphs;
+pub mod gstate;
 pub mod impose;
+pub mod intents;
 pub mod inventory;
 pub mod labels;
 mod level;
+pub mod measure;
+pub mod media;
 pub mod merge;
 pub mod metadata;
 pub mod nametree;
 pub mod outline;
 pub mod pages;
+mod part_pages;
+pub mod parts;
 pub mod pdf20;
+mod portfolio;
 pub mod range;
 pub mod redact;
+pub mod requirements;
 pub mod rotate;
 pub mod size;
 pub mod split;
@@ -83,11 +101,13 @@ pub mod subset;
 mod support;
 mod tag_index;
 pub mod text;
+pub mod viewer;
+pub mod views3d;
 pub mod xmp;
 pub mod xobject;
 
 pub use error::{OpsError, OpsResult};
-pub use merge::{MergeError, merge_pdfs, merge_pdfs_with, unpack_inputs};
+pub use merge::{MergeError, merge_files, merge_pdfs, merge_pdfs_with, unpack_inputs};
 pub use rotate::{RotateError, rotate_pdf_right_angle, rotate_pdf_right_angle_with};
 pub use size::{SizeAnalysis, SizeError, analyze_pdf};
 pub use split::{PageExtractor, extract_pages, split_ranges};

@@ -17,14 +17,16 @@ cargo add pdfc --features pdf,images
 | `pdf` | `pdfc-core`, `pdfc-crypto`, `pdfc-ops` | Open, repair, decrypt, merge, split, edit and save PDFs |
 | `read` | `pdfc-core`, `pdfc-content`, `pdfc-text`, `pdfc-render`, `pdfc-raster` | Extract text and outlines, and turn pages into images |
 | `create` | `pdfc-build` | Build new PDFs with text, drawings, images and fonts, tagged for screen readers if you like |
-| `accessibility` | `pdfc-core`, `pdfc-ua` | Read a PDF's tags, check it against PDF/UA, and tag a file that has none (not in 0.1.0 yet) |
-| `signatures` | `pdfc-core`, `pdfc-sign` | Verify the digital signatures and timestamps of a PDF, and sign through a signer of your own (not in 0.1.0 yet) |
+| `accessibility` | `pdfc-core`, `pdfc-ua` | Read a PDF's tags, check it against PDF/UA, and tag a file that has none (new in 0.1.1) |
+| `signatures` | `pdfc-core`, `pdfc-sign` | Verify the digital signatures and timestamps of a PDF, and sign through a signer of your own (new in 0.1.1) |
+| `check` | `pdfc-core`, `pdfc-check` | Check a PDF against the object model of PDF 2.0: required keys, types, allowed values, versions (new in 0.1.1) |
 | `compress` | `pdfc-compress` | Shrink PDFs and convert them to PDF/A |
 | `images` | `pdfc-jpeg`, `pdfc-png`, `pdfc-webp`, `pdfc-jpx`, `pdfc-jbig2`, `pdfc-ccitt`, `pdfc-color` | JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles |
 | `fonts` | `pdfc-font`, `pdfc-shape`, `pdfc-encoding` | Fonts, text shaping and character encodings |
 | `ocr` | `pdfc-ocr` | Read printed text from images |
 | `office` | `pdfc-office`, `pdfc-pptx` | Convert DOCX, XLSX and PPTX to PDF, and write PowerPoint files |
-| `archives` | `pdfc-flate`, `pdfc-zip` | DEFLATE, zlib and ZIP |
+| `archives` | `pdfc-flate`, `pdfc-brotli`, `pdfc-zip` | DEFLATE, zlib, Brotli and ZIP |
+| `brotli` | adds to `pdf` and `read` | PDF streams compressed with Brotli, an extension to PDF 2.0 |
 | `web` | `pdfc-http`, `pdfc-sanitize` | Small HTTP server and HTML, SVG and MathML sanitizer |
 
 A group also brings in the crates it's built on. For example, `read` needs the image and font crates to draw pages.
@@ -34,9 +36,10 @@ A group also brings in the crates it's built on. For example, `read` needs the i
 | Crate | Reference or use | What it covers today |
 | --- | --- | --- |
 | `pdfc-flate` | flate2, miniz_oxide, zlib-rs, crc32fast, adler2 (Rust); pako (JS) | Raw DEFLATE and zlib compress/decompress (levels 0–9), CRC-32, Adler-32, output limits, tolerant mode for truncated PDF streams |
-| `pdfc-crypto` | md-5, sha2, aes, cbc, ecb (via lopdf); spark-md5 (JS) | MD5, SHA-1, SHA-256/384/512, SHA-3, HMAC, RC4, constant-time AES-128/192/256 with hardware acceleration and a bit-sliced fallback, CBC/ECB, and signature verification (RSA, ECDSA, Ed25519, Ed448), for PDF security handlers, fingerprints and signatures |
+| `pdfc-brotli` | brotli, brotli-decompressor | Brotli compress and decompress (RFC 7932), the large window of RFC 9841, output limits; behind PDF's `BrotliDecode` filter and WOFF2 fonts |
+| `pdfc-crypto` | md-5, sha2, aes, cbc, ecb (via lopdf); spark-md5 (JS) | MD5, SHA-1, SHA-256/384/512, SHA-3, HMAC, RC4, constant-time AES-128/192/256 with hardware acceleration and a bit-sliced fallback, CBC/ECB, GCM and key wrap, and signature verification (RSA, ECDSA, Ed25519, Ed448), for PDF security handlers, fingerprints and signatures |
 | `pdfc-core` | lopdf 0.47, nom, weezl | PDF object model, hardened parser (xref tables and streams, object streams, incremental updates, xref recovery), filters (Flate + predictors, LZW, ASCIIHex, ASCII85, RunLength), Standard Security Handler decryption R2–R6, classic and compressed (object-stream) writer |
-| `pdfc-ops` | lopdf, pdf-lib, coherentpdf, PyMuPDF | Size analysis, merge that keeps bookmarks, links, forms, attachments, layers and tags, splitting and page extraction that keep tags, rotation, page selection, crop and scale, imposition, stamps, redaction, bookmarks, labels, metadata and attachments. Encryption on save lives in `pdfc-core` |
+| `pdfc-ops` | lopdf, pdf-lib, coherentpdf, PyMuPDF | Size analysis, merge that keeps bookmarks, links, forms, attachments, layers and tags, splitting and page extraction that keep tags, rotation, page selection, crop and scale, imposition, stamps, redaction, bookmarks, labels, metadata and attachments, and the document-level objects of PDF 2.0: associated files, document parts, collections, requirements and viewer preferences, form filling that draws the fields, and 3D, rich media and map data as data. Encryption on save lives in `pdfc-core` |
 | `pdfc-wasm` | wasm-bindgen | Selected PDF operations over a small C ABI without wasm-bindgen glue |
 | `pdfc-zip` | jszip, `zip` | ZIP reader and writer, stored/deflate, ZIP64, zip-slip path checks, EPUB-safe `mimetype` layout |
 | `pdfc-jpeg` | MozJPEG, jpeg-encoder, jpeg-decoder, zune-jpeg | Baseline and progressive encoding, sequential and progressive Huffman decoding, scaling, metadata and JFIF density patching |
@@ -52,10 +55,11 @@ A group also brings in the crates it's built on. For example, `read` needs the i
 | `pdfc-content` | PDF content interpreter | Page traversal, graphics state, images and nested form events |
 | `pdfc-text` | pdf.js, PyMuPDF | Text, glyph positions, outlines and destinations |
 | `pdfc-render` | PDFium, pdf.js | Rasterize page content with embedded or caller-supplied fonts |
-| `pdfc-view` | MuPDF, PDFium | Draw any page the way a viewer does: tolerant reading, all font and image kinds, blending, patterns and very heavy pages, on all cores (not in 0.1.0) |
+| `pdfc-view` | MuPDF, PDFium | Draw any page the way a viewer does: tolerant reading, all font and image kinds, blending, patterns and very heavy pages, on all cores (new in 0.1.1) |
 | `pdfc-build` | pdf-lib, jsPDF, krilla | Drawing, fonts, images, embedded pages and basic HTML text, and [tagged PDF/UA documents](docs/ACCESSIBILITY.md) |
 | `pdfc-ua` | veraPDF | Structure tree reader and [PDF/UA-1 and PDF/UA-2 checks](docs/ACCESSIBILITY.md) of what software can test, and [tags for files without them](docs/ACCESSIBILITY.md#tag-a-file-that-has-no-tags) |
 | `pdfc-sign` | pyHanko, OpenSSL | [Verifies PDF signatures](docs/PDF20.md#verifying-signatures): certificates, CMS and CAdES containers, timestamps, revocation, and what each signature covers. [Signs](docs/PDF20.md#signing) through a signer you supply; holds no keys |
+| `pdfc-check` | Arlington PDF Model checker, veraPDF | [Checks every object of a PDF against the object model of PDF 2.0](docs/PDF20.md#checking-a-file-against-the-model): required keys, types, allowed values, references, versions and deprecations (new in 0.1.1) |
 | `pdfc-compress` | Ghostscript | Stream recompression, optional JPEG downsampling and font subsetting, and a [closed PDF/A subset](docs/MEG-117.md) |
 | `pdfc-office` | LibreOffice | [DOCX, XLSX and PPTX conversion and limits](docs/MEG-117.md) |
 | `pdfc-ccitt` | T.4 / T.6 | Group 3 and Group 4 monochrome fax decoding |
@@ -73,7 +77,7 @@ The full library map, with licences and what is still to be built, is in [docs/L
 - **`unsafe` is forbidden by default.** Local exceptions cover C interfaces in `pdfc-wasm` and `pdfc-http`, and CPU-specific acceleration in `pdfc-flate`, `pdfc-crypto`, `pdfc-encoding`, `pdfc-jpeg`, `pdfc-png`, `pdfc-webp`, `pdfc-raster` and `pdfc-ocr`.
 - **Hostile input is the default.** Parsers never panic on malformed data, bound every allocation that input controls, and cap nesting, object counts, decompressed size and `/Prev` chains.
 - **[TigerStyle](https://tigerstyle.dev).** See the [resource limits and review notes](docs/TIGERSTYLE.md). Functions assert their arguments, invariants and results, including what must not happen: `assert!` at API and block boundaries, `debug_assert!` inside per-byte and per-symbol loops so release speed is unchanged, `const` assertions between constants, and never an assertion on input, which still gets an error. Loops have evident bounds and input-driven sizes explicit limits, parsers avoid recursion (or keep a hard depth limit), allocations are sized up front and kept out of hot loops, and names are big-endian (`MATCH_LENGTH_MAX`, `WINDOW_SIZE_BYTES`).
-- **Original code only.** Implementations follow RFC 1950/1951, FIPS 180-4/197, RFC 1321, ITU T.81, PKWARE APPNOTE and ISO 32000. No source code of the replaced libraries is copied. One ARM kernel in `pdfc-crypto` runs its SHA-256 rounds in the same instruction order as OpenSSL's.
+- **Original code only.** Implementations follow RFC 1950/1951, FIPS 180-4/197, RFC 1321, ITU T.81, PKWARE APPNOTE and ISO 32000. No source code of the replaced libraries is copied. One ARM kernel in `pdfc-crypto` runs its SHA-256 rounds in the same instruction order as OpenSSL's, and its portable GCM multiplier uses BearSSL's method.
 - Clippy pedantic, rustdoc on every public item, `rustfmt`, MSRV 1.88, Rust 2024 edition.
 
 ## Build and check
@@ -112,4 +116,4 @@ The other groups are `flate`, `crypto`, `zip`, `jpeg`, `jpeg_decode`, `png`, `we
 
 [Apache-2.0](LICENSE). You can use pdf-common in open or closed products. If you distribute it, or something built from it, include a copy of the licence and the credit in [NOTICE](NOTICE), which names this repository.
 
-Generated data tables in `pdfc-encoding`, `pdfc-font`, `pdfc-ops`, `pdfc-sanitize` and `pdfc-text` come from Adobe, Unicode, WHATWG and IETF sources. Their notices are in those crates and keep their own terms.
+Generated data tables in `pdfc-brotli`, `pdfc-encoding`, `pdfc-font`, `pdfc-ops`, `pdfc-sanitize` and `pdfc-text` come from Adobe, Unicode, WHATWG and IETF sources. Their notices are in those crates and keep their own terms.

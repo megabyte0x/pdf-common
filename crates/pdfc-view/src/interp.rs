@@ -1080,7 +1080,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let (ctm, view, base) = (self.state.ctm, self.view, self.base);
         let mut sub = self.child(ctm, view, view.map(f64::from));
         sub.base = base;
-        sub.form(form, res);
+        sub.form(form, res, false);
         let list = sub.finish()?;
         let m = Arc::new(SoftMask {
             id: fresh_id(),
@@ -1615,9 +1615,9 @@ impl<'a, 'b> Interp<'a, 'b> {
                     self.image(i);
                 }
             }
-            Some(b"Form") => self.form(s, res),
+            Some(b"Form") => self.form(s, res, false),
             // Damaged: tell a form by its box.
-            None if s.dict.raw(b"BBox").is_some() => self.form(s, res),
+            None if s.dict.raw(b"BBox").is_some() => self.form(s, res, false),
             _ => {}
         }
     }
@@ -1732,7 +1732,8 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     /// Paints a form: its matrix, its clip, its group and its content.
-    pub(crate) fn form(&mut self, s: &Arc<Stream>, res: &Res) {
+    /// With `whole`, the form is a group even if it does not say so.
+    pub(crate) fn form(&mut self, s: &Arc<Stream>, res: &Res, whole: bool) {
         if self.depth >= NESTING_DEPTH_MAX {
             return;
         }
@@ -1786,7 +1787,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             let was_faint = std::mem::replace(&mut self.faint, false);
             self.guessed += 1;
             let outer = self.state.blend != Blend::Normal;
-            let pushed = group.is_some().then(|| {
+            let pushed = (group.is_some() || whole).then(|| {
                 let (a, b) = (self.state.fill_alpha, self.state.blend);
                 // Alphas start afresh inside, for knockout groups too.
                 self.state.fill_alpha = 1.0;
@@ -2325,9 +2326,12 @@ impl<'a, 'b> Interp<'a, 'b> {
         let fit = Matrix([sx, 0.0, 0.0, sy, r[0] - t[0] * sx, r[1] - t[1] * sy]);
         let keep = self.state.clone();
         self.state.ctm = fit.then(&self.state.ctm);
+        // PDF 2.0: the appearance is painted as a group with this mode.
+        let blend = doc.get(a, b"BM").name().and_then(blend_mode);
+        self.state.blend = blend.unwrap_or_default();
         self.back = None;
         self.state.touch();
-        self.form(&form, &None);
+        self.form(&form, &None, self.state.blend != Blend::Normal);
         self.state = keep;
     }
 }

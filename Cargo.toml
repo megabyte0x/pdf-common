@@ -8,6 +8,7 @@ default-members = [
     "crates/pdfc-jpx",
     "crates/pdfc-jbig2",
     "crates/pdfc-ccitt",
+    "crates/pdfc-check",
     "crates/pdfc-render",
     "crates/pdfc-text",
     "crates/pdfc-content",
@@ -15,6 +16,7 @@ default-members = [
     "crates/pdfc-compress",
     "crates/pdfc-build",
     "crates/pdfc-flate",
+    "crates/pdfc-brotli",
     "crates/pdfc-crypto",
     "crates/pdfc-core",
     "crates/pdfc-ops",
@@ -36,7 +38,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -44,35 +46,37 @@ repository = "https://github.com/megabyte0x/pdf-common"
 readme = "README.md"
 
 [workspace.dependencies]
-pdfc-shape = { path = "crates/pdfc-shape", version = "0.1.0" }
-pdfc-color = { path = "crates/pdfc-color", version = "0.1.0" }
-pdfc-jpx = { path = "crates/pdfc-jpx", version = "0.1.0" }
-pdfc-jbig2 = { path = "crates/pdfc-jbig2", version = "0.1.0" }
-pdfc-ccitt = { path = "crates/pdfc-ccitt", version = "0.1.0" }
-pdfc-render = { path = "crates/pdfc-render", version = "0.1.0" }
-pdfc-text = { path = "crates/pdfc-text", version = "0.1.0" }
-pdfc-content = { path = "crates/pdfc-content", version = "0.1.0" }
-pdfc-office = { path = "crates/pdfc-office", version = "0.1.0" }
-pdfc-compress = { path = "crates/pdfc-compress", version = "0.1.0" }
-pdfc-build = { path = "crates/pdfc-build", version = "0.1.0" }
-pdfc-flate = { path = "crates/pdfc-flate", version = "0.1.0" }
-pdfc-crypto = { path = "crates/pdfc-crypto", version = "0.1.0" }
-pdfc-core = { path = "crates/pdfc-core", version = "0.1.0" }
-pdfc-ops = { path = "crates/pdfc-ops", version = "0.1.0" }
-pdfc-zip = { path = "crates/pdfc-zip", version = "0.1.0" }
-pdfc-jpeg = { path = "crates/pdfc-jpeg", version = "0.1.0" }
-pdfc-encoding = { path = "crates/pdfc-encoding", version = "0.1.0" }
-pdfc-png = { path = "crates/pdfc-png", version = "0.1.0" }
-pdfc-webp = { path = "crates/pdfc-webp", version = "0.1.0" }
-pdfc-font = { path = "crates/pdfc-font", version = "0.1.0" }
-pdfc-raster = { path = "crates/pdfc-raster", version = "0.1.0" }
-pdfc-sanitize = { path = "crates/pdfc-sanitize", version = "0.1.0" }
-pdfc-http = { path = "crates/pdfc-http", version = "0.1.0" }
-pdfc-pptx = { path = "crates/pdfc-pptx", version = "0.1.0" }
-pdfc-view = { path = "crates/pdfc-view", version = "0.1.0" }
-pdfc-ocr = { path = "crates/pdfc-ocr", version = "0.1.0" }
-pdfc-sign = { path = "crates/pdfc-sign", version = "0.1.0" }
-pdfc-ua = { path = "crates/pdfc-ua", version = "0.1.0" }
+pdfc-shape = { path = "crates/pdfc-shape", version = "0.1.1" }
+pdfc-color = { path = "crates/pdfc-color", version = "0.1.1" }
+pdfc-jpx = { path = "crates/pdfc-jpx", version = "0.1.1" }
+pdfc-jbig2 = { path = "crates/pdfc-jbig2", version = "0.1.1" }
+pdfc-ccitt = { path = "crates/pdfc-ccitt", version = "0.1.1" }
+pdfc-check = { path = "crates/pdfc-check", version = "0.1.1" }
+pdfc-render = { path = "crates/pdfc-render", version = "0.1.1" }
+pdfc-text = { path = "crates/pdfc-text", version = "0.1.1" }
+pdfc-content = { path = "crates/pdfc-content", version = "0.1.1" }
+pdfc-office = { path = "crates/pdfc-office", version = "0.1.1" }
+pdfc-compress = { path = "crates/pdfc-compress", version = "0.1.1" }
+pdfc-build = { path = "crates/pdfc-build", version = "0.1.1" }
+pdfc-flate = { path = "crates/pdfc-flate", version = "0.1.1" }
+pdfc-brotli = { path = "crates/pdfc-brotli", version = "0.1.1" }
+pdfc-crypto = { path = "crates/pdfc-crypto", version = "0.1.1" }
+pdfc-core = { path = "crates/pdfc-core", version = "0.1.1" }
+pdfc-ops = { path = "crates/pdfc-ops", version = "0.1.1" }
+pdfc-zip = { path = "crates/pdfc-zip", version = "0.1.1" }
+pdfc-jpeg = { path = "crates/pdfc-jpeg", version = "0.1.1" }
+pdfc-encoding = { path = "crates/pdfc-encoding", version = "0.1.1" }
+pdfc-png = { path = "crates/pdfc-png", version = "0.1.1" }
+pdfc-webp = { path = "crates/pdfc-webp", version = "0.1.1" }
+pdfc-font = { path = "crates/pdfc-font", version = "0.1.1" }
+pdfc-raster = { path = "crates/pdfc-raster", version = "0.1.1" }
+pdfc-sanitize = { path = "crates/pdfc-sanitize", version = "0.1.1" }
+pdfc-http = { path = "crates/pdfc-http", version = "0.1.1" }
+pdfc-pptx = { path = "crates/pdfc-pptx", version = "0.1.1" }
+pdfc-view = { path = "crates/pdfc-view", version = "0.1.1" }
+pdfc-ocr = { path = "crates/pdfc-ocr", version = "0.1.1" }
+pdfc-sign = { path = "crates/pdfc-sign", version = "0.1.1" }
+pdfc-ua = { path = "crates/pdfc-ua", version = "0.1.1" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

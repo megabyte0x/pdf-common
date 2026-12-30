@@ -229,61 +229,65 @@ fn fill_block(value: u8, size: usize, out: &mut [u8], stride: usize) {
     }
 }
 
-/// `C(u) · cos((2x + 1)uπ/8) · 2^13`: the 8-point basis at the centres of
-/// sample pairs, for 4×4 output.
-const REDUCED_4: [[i32; 8]; 4] = [
-    [5793, 7568, 5793, 3135, 0, -3135, -5793, -7568],
-    [5793, 3135, -5793, -7568, 0, 7568, 5793, -3135],
-    [5793, -3135, -5793, 7568, 0, -7568, 5793, 3135],
-    [5793, -7568, 5793, -3135, 0, 3135, -5793, 7568],
+/// `C(u) · cos((2x + 1)uπ/16) · 2^13`, averaged over pairs of samples, for
+/// 4×4 output. Every sample is the mean of those it stands for: the basis at
+/// their centre alone would let fine detail, like the stems of small text,
+/// come and go.
+const REDUCED_4: [[i16; 8]; 4] = [
+    [5793, 7423, 5352, 2607, 0, -1742, -2217, -1477],
+    [5793, 3075, -5352, -6293, 0, 4205, 2217, -612],
+    [5793, -3075, -5352, 6293, 0, -4205, 2217, 612],
+    [5793, -7423, 5352, -2607, 0, 1742, -2217, 1477],
 ];
 
-/// `C(u) · cos((2x + 1)uπ/4) · 2^13`: the basis at the centres of sample
-/// quads, for 2×2 output.
-const REDUCED_2: [[i32; 8]; 2] = [
-    [5793, 5793, 0, -5793, -8192, -5793, 0, 5793],
-    [5793, -5793, 0, 5793, -8192, 5793, 0, -5793],
+/// The same averaged over four samples, for 2×2 output.
+const REDUCED_2: [[i16; 8]; 2] = [
+    [5793, 5249, 0, -1843, 0, 1232, 0, -1044],
+    [5793, -5249, 0, 1843, 0, -1232, 0, 1044],
 ];
 
 /// Reduced IDCT of a transposed block to `N`×`N` samples with the basis
-/// `matrix`. Only the first `USED` frequencies of each direction are looked
-/// at: the others are zero. Sums run over arrays of `N` lanes, which
-/// compile to vector code.
+/// `matrix`. `USED` is how many of the lowest frequencies are not all zero.
 #[inline(always)]
 fn idct_reduced<const N: usize, const USED: usize>(
     coefficients: &[i16; 64],
     quant: &[u16; 64],
-    matrix: &[[i32; 8]; N],
+    matrix: &[[i16; 8]; N],
     out: &mut [u8],
     stride: usize,
 ) {
-    // Horizontal pass: `middle` carries 2^3, the basis 2^13, and the 2-D
-    // transform a factor 1/4.
-    const SHIFT: u32 = 3 + 13 + 2;
+    // The basis carries 2^13 twice, and the 2-D transform a factor 1/4.
+    const UNIT: f32 = 1.0 / ((1u32 << 28) as f32);
     assert!(out.len() >= (N - 1) * stride + N);
-    // Vertical pass, keeping 3 fraction bits beyond the 13 of `matrix`:
-    // for each horizontal frequency, a column of `N` rows.
-    let mut middle = [[1i32 << 9; N]; USED];
-    for (u, column) in middle.iter_mut().enumerate() {
-        for v in 0..USED {
+    // Horizontal pass: lanes are vertical frequencies.
+    let mut middle = [[0f32; USED]; N];
+    for u in 0..USED {
+        let mut lanes = [0f32; USED];
+        for (v, lane) in lanes.iter_mut().enumerate() {
             let at = u * 8 + v;
-            let value = i32::from(coefficients[at]).wrapping_mul(i32::from(quant[at]));
-            for (sum, basis) in column.iter_mut().zip(matrix) {
-                *sum = sum.wrapping_add(value.wrapping_mul(basis[v]));
+            *lane = (i32::from(coefficients[at]) * i32::from(quant[at])) as f32;
+        }
+        for (target, basis) in middle.iter_mut().zip(matrix) {
+            let b = f32::from(basis[u]);
+            for (t, lane) in target.iter_mut().zip(&lanes) {
+                *t += lane * b;
             }
         }
     }
-    let mut columns = [[(1i32 << (SHIFT - 1)) + (128 << SHIFT); N]; N];
-    for (column, basis) in columns.iter_mut().zip(matrix) {
-        for (middle, &b) in middle.iter().zip(basis) {
-            for (sum, &value) in column.iter_mut().zip(middle) {
-                *sum = sum.wrapping_add((value >> 10).wrapping_mul(b));
+    for (basis, target) in matrix.iter().zip(out.chunks_mut(stride)) {
+        let basis: [f32; USED] = std::array::from_fn(|v| f32::from(basis[v]) * UNIT);
+        for (lanes, target) in middle.iter().zip(target) {
+            let mut each = [0f32; USED];
+            for v in 0..USED {
+                each[v] = lanes[v] * basis[v];
             }
-        }
-    }
-    for (y, target) in out.chunks_mut(stride).take(N).enumerate() {
-        for (sample, column) in target[..N].iter_mut().zip(&columns) {
-            *sample = (column[y] >> SHIFT).clamp(0, 255) as u8;
+            // In pairs, as a vector is added up.
+            let mut sum = 0.0;
+            for v in 0..USED / 2 {
+                sum += each[v] + each[v + USED / 2];
+            }
+            // Beyond the range of a byte this stays at its ends.
+            *target = (sum + 128.5) as u8;
         }
     }
 }
@@ -427,9 +431,12 @@ mod tests {
         for (n, rows) in [(4usize, &REDUCED_4[..]), (2, &REDUCED_2[..])] {
             for (x, row) in rows.iter().enumerate() {
                 for (u, &value) in row.iter().enumerate() {
-                    let angle = (2 * x + 1) as f64 * u as f64 * PI / (2 * n) as f64;
-                    let expected = (c(u) * angle.cos() * 8192.0).round() as i64;
-                    assert_eq!(i64::from(value), expected, "n={n} x={x} u={u}");
+                    let group = 8 / n;
+                    let sum: f64 = (x * group..(x + 1) * group)
+                        .map(|k| ((2 * k + 1) as f64 * u as f64 * PI / 16.0).cos())
+                        .sum();
+                    let expected = (c(u) * sum / group as f64 * 8192.0).round() as i16;
+                    assert_eq!(value, expected, "n={n} x={x} u={u}");
                 }
             }
         }
@@ -525,10 +532,10 @@ mod tests {
         assert_eq!(Support::of_block(&corner), Support::Full);
     }
 
-    /// The reduced transforms equal the exact IDCT evaluated at the
-    /// centre of each 2×2 or 4×4 group of full-size samples.
+    /// The reduced transforms equal the mean of the exact IDCT over each
+    /// 2×2 or 4×4 group of full-size samples.
     #[test]
-    fn reduced_transforms_sample_group_centres() {
+    fn reduced_transforms_average_groups() {
         let mut natural = [0i16; 64];
         for (i, b) in natural.iter_mut().enumerate() {
             *b = ((i * 37 + 11) % 41) as i16 - 20;
@@ -538,13 +545,15 @@ mod tests {
         for size in [4usize, 2] {
             let mut small = [0u8; 16];
             idct(&block, &quant, size, Support::Full, &mut small, size);
-            let group = (8 / size) as f64;
-            let centre = |p: usize| p as f64 * group + (group - 1.0) / 2.0;
+            let group = 8 / size;
             for y in 0..size {
                 for x in 0..size {
-                    let e = exact(&natural, 3.0, centre(x), centre(y))
-                        .round()
-                        .clamp(0.0, 255.0);
+                    let mut e = 0.0;
+                    for k in 0..group * group {
+                        let at = |p: usize, k: usize| (p * group + k) as f64;
+                        e += exact(&natural, 3.0, at(x, k % group), at(y, k / group));
+                    }
+                    let e = (e / (group * group) as f64).round().clamp(0.0, 255.0);
                     let d = (f64::from(small[y * size + x]) - e).abs();
                     assert!(
                         d <= 1.0,

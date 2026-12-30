@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::dictionary::Dictionary;
-use crate::encryption::DecryptionInfo;
+use crate::encryption::integrity::{self, Integrity, IntegrityState};
+use crate::encryption::recipients::{self, KeyDecrypter};
+use crate::encryption::{DecryptionInfo, SecurityHandler};
 use crate::error::{Error, Result};
 use crate::object::{Object, ObjectId};
 use crate::reader::{LoadOptions, Loader};
@@ -62,6 +64,8 @@ pub struct Document<'a> {
     pub(crate) was_encrypted: bool,
     pub(crate) decryption: Option<DecryptionInfo>,
     pub(crate) permissions_verified: Option<bool>,
+    /// What the integrity check needs, kept from decryption.
+    pub(crate) integrity: Option<IntegrityState>,
     pub(crate) encryption: Option<EncryptionState<'a>>,
 }
 
@@ -107,6 +111,7 @@ impl<'a> Document<'a> {
             was_encrypted: false,
             decryption: None,
             permissions_verified: None,
+            integrity: None,
             encryption: None,
         }
     }
@@ -149,6 +154,38 @@ impl<'a> Document<'a> {
         Loader::load(bytes, options)
     }
 
+    /// Reads the catalog of a file without the rest of it: a document that
+    /// holds the trailer, the catalog, and the objects that `paths` lead
+    /// to, all as [`Document::load`] would read them. A path is a list of
+    /// keys, the first of the catalog, the next of the dictionary found
+    /// there, and so on; it ends early where a key is missing.
+    ///
+    /// `None` when this takes the full loader: the file is encrypted, or
+    /// damaged where it was read. Damage elsewhere goes unnoticed.
+    ///
+    /// # Examples
+    /// ```
+    /// use pdfc_core::{Dictionary, Document, Object};
+    /// let mut doc = Document::with_version("1.7");
+    /// let language = doc.add_object(Object::string_literal("en"));
+    /// let other = doc.add_object(Object::Integer(1));
+    /// let catalog = doc.add_object(Dictionary::from_iter([
+    ///     ("Type", Object::name("Catalog")),
+    ///     ("Lang", Object::Reference(language)),
+    ///     ("Other", Object::Reference(other)),
+    /// ]));
+    /// doc.trailer.set("Root", catalog);
+    /// let bytes = doc.save();
+    /// let peeked = Document::load_catalog(&bytes, &[&[b"Lang"]]).unwrap();
+    /// assert!(peeked.catalog().is_ok());
+    /// assert!(peeked.get_object(language).is_ok());
+    /// assert!(peeked.get_object(other).is_err());
+    /// ```
+    #[must_use]
+    pub fn load_catalog(bytes: &'a [u8], paths: &[&[&[u8]]]) -> Option<Self> {
+        Loader::peek(bytes, &LoadOptions::default(), paths)
+    }
+
     /// Copies every stream body still borrowed from the input buffer, so
     /// the document can outlive that buffer.
     #[must_use]
@@ -168,6 +205,7 @@ impl<'a> Document<'a> {
             was_encrypted: self.was_encrypted,
             decryption: self.decryption,
             permissions_verified: self.permissions_verified,
+            integrity: self.integrity,
             encryption: self.encryption.map(|state| EncryptionState {
                 dict: state.dict.into_owned(),
                 object_id: state.object_id,
@@ -280,6 +318,47 @@ impl<'a> Document<'a> {
         self.permissions_verified
     }
 
+    /// Checks the integrity code of an encrypted file (ISO/TS 32004, an
+    /// extension to PDF 2.0): a message authentication code over the whole
+    /// file that only someone with a password can make. `file` is the
+    /// buffer this document was loaded from.
+    ///
+    /// Call it after the document is decrypted, since the check needs the
+    /// file's key. PDF encryption alone does not show whether a file was
+    /// changed; with AES in CBC mode an attacker can alter data without
+    /// the password. [`Integrity::Valid`] says that this file is byte for
+    /// byte what a holder of a password wrote.
+    ///
+    /// A file calls for a code when its encryption dictionary has a
+    /// `/KDFSalt` or its permission bit 13 is clear; without a code it is
+    /// then [`Integrity::Missing`]. The document is loaded either way: the
+    /// caller decides what to do with the answer.
+    ///
+    /// A document that was never encrypted is [`Integrity::NotProtected`];
+    /// one that is still encrypted, and has a code, cannot be checked yet
+    /// and reports [`Integrity::Invalid`].
+    #[must_use]
+    pub fn integrity(&self, file: &[u8]) -> Integrity {
+        let auth_code = self.trailer.get_optional(b"AuthCode").map(Object::as_dict);
+        let Some(state) = self.integrity else {
+            return match auth_code {
+                Some(_) if self.is_encrypted() => {
+                    Integrity::Invalid("the document is still encrypted")
+                }
+                // A code needs encryption; without it there is no key.
+                Some(_) => Integrity::Invalid("a code on a file that is not encrypted"),
+                None => Integrity::NotProtected,
+            };
+        };
+        match (auth_code, state.key) {
+            (None, _) if state.required => Integrity::Missing,
+            (None, _) => Integrity::NotProtected,
+            (Some(Ok(auth_code)), Some(key)) => integrity::check(auth_code, &key, file),
+            (Some(Ok(_)), None) => Integrity::Invalid("the encryption dictionary has no salt"),
+            (Some(Err(_)), _) => Integrity::Invalid("the code is malformed"),
+        }
+    }
+
     /// Decrypts a still-encrypted document with `password` (tried as the
     /// user password, then as the owner password) and loads the objects
     /// held in its object streams. Does nothing if it is not encrypted.
@@ -301,7 +380,41 @@ impl<'a> Document<'a> {
         if self.encryption.is_none() {
             return Ok(());
         }
-        Loader::resume(self, password, options)
+        let unlock = |state: &EncryptionState<'_>| {
+            SecurityHandler::new(&state.dict, &state.first_id, password)
+        };
+        Loader::resume(self, unlock, options)
+    }
+
+    /// Decrypts a still-encrypted document as one of the recipients it was
+    /// encrypted for (`Adobe.PubSec`), and loads the objects held in its
+    /// object streams. Does nothing if it is not encrypted.
+    ///
+    /// `certificate` is the recipient's certificate in DER. `decrypt_key`
+    /// gets a short key that is encrypted with it and returns that key
+    /// decrypted, by whatever holds the private key: software, a hardware
+    /// token or a remote service. It is called at most once.
+    ///
+    /// Read are RSA recipients (PKCS #1 v1.5 and OAEP) in containers whose
+    /// own cipher is AES, triple DES, DES, RC2 or RC4. Recipients with
+    /// other kinds of key are passed over.
+    ///
+    /// # Errors
+    /// [`Error::Decryption`] when the certificate is not among the
+    /// recipients, when `decrypt_key` returns `None` or another key, or
+    /// when the recipient list is malformed; [`Error::Unsupported`] for a
+    /// file that is encrypted another way.
+    pub fn decrypt_with_certificate(
+        &mut self,
+        certificate: &[u8],
+        decrypt_key: &mut KeyDecrypter<'_>,
+    ) -> Result<()> {
+        if self.encryption.is_none() {
+            return Ok(());
+        }
+        let unlock =
+            |state: &EncryptionState<'_>| recipients::open(&state.dict, certificate, decrypt_key);
+        Loader::resume(self, unlock, &LoadOptions::default())
     }
 
     pub(crate) fn recompute_max_id(&mut self) {

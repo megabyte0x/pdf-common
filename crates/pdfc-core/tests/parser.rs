@@ -219,6 +219,18 @@ fn names_and_number_sign_escapes() {
     );
 }
 
+/// The empty name does not run into the value after it.
+#[test]
+fn an_empty_name_is_written_apart_from_its_value() {
+    let source = b"<</ 5 0 R/A[/ 7/ true/ null/ 1.5/(s)//B]>>";
+    let object = parse_object(source).unwrap();
+    let dict = object.as_dict().unwrap();
+    assert_eq!(dict.get(b"").unwrap().as_reference().unwrap(), (5, 0));
+    let written = object.to_bytes();
+    assert_eq!(Object::parse(&written).unwrap(), object);
+    assert_eq!(written, source);
+}
+
 #[test]
 fn arrays() {
     // §7.3.6 example.

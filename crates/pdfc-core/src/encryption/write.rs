@@ -1,6 +1,7 @@
 //! Encryption on save with the standard security handler
 //! (ISO 32000-2 §7.6.4): RC4 40-bit (revision 2), RC4 128-bit (revision 3),
-//! AES-128 (revision 4, `/AESV2`) and AES-256 (revision 6, `/AESV3`).
+//! AES-128 (revision 4, `/AESV2`), AES-256 (revision 6, `/AESV3`) and
+//! AES-256 in Galois/Counter Mode (revision 7, `/AESV4`, ISO/TS 32003).
 
 use pdfc_crypto::random::HashDrbg;
 
@@ -8,6 +9,8 @@ use crate::dictionary::Dictionary;
 use crate::error::Result;
 use crate::object::{Object, ObjectId, StringFormat};
 
+use super::integrity::{IntegrityState, SALT_LEN, WrappingKey};
+use super::recipients::{self, CertificateEncryption};
 use super::standard::{self, ModernRequest, ModernSalts, ModernValues};
 use super::{CryptMethod, PasswordKind, SecurityHandler};
 
@@ -22,15 +25,29 @@ pub enum EncryptionAlgorithm {
     Aes128,
     /// AES-256 in CBC mode (`/V 5`, `/R 6`, crypt filter `/AESV3`, PDF 2.0).
     Aes256,
+    /// AES-256 in Galois/Counter Mode (`/V 6`, `/R 7`, crypt filter
+    /// `/AESV4`), the extension to PDF 2.0 of ISO/TS 32003. Every string
+    /// and stream carries a tag, so a reader notices changed data; readers
+    /// without the extension cannot open the file. The document should be
+    /// PDF 2.0 and declare the extension, which `pdfc-ops` does.
+    Aes256Gcm,
 }
 
 impl EncryptionAlgorithm {
-    const fn revision(self) -> i64 {
+    /// `true` for the two AES-256 algorithms, which share their key
+    /// derivation (ISO 32000-2 Algorithms 2.A, 2.B and 8 to 10).
+    #[must_use]
+    pub const fn is_aes256(self) -> bool {
+        matches!(self, Self::Aes256 | Self::Aes256Gcm)
+    }
+
+    pub(super) const fn revision(self) -> i64 {
         match self {
             Self::Rc4_40 => 2,
             Self::Rc4_128 => 3,
             Self::Aes128 => 4,
             Self::Aes256 => 6,
+            Self::Aes256Gcm => 7,
         }
     }
 }
@@ -63,6 +80,9 @@ pub struct Permissions {
 
 /// Bits that are always set in `/P`: 7, 8 and 13 to 32.
 const P_RESERVED_ONES: u32 = 0xFFFF_F0C0;
+/// Bit 13, which ISO/TS 32004 takes from the reserved ones: set, a file
+/// without an integrity code is acceptable; clear, the code is required.
+pub(crate) const P_INTEGRITY_OPTIONAL: u32 = 1 << 12;
 
 impl Permissions {
     /// Everything allowed.
@@ -90,8 +110,8 @@ impl Permissions {
     };
 
     /// The `/P` value for `revision` (bits 9 to 12 are set for revision 2,
-    /// which does not define them, and bit 10 for revision 6, where it is
-    /// always set).
+    /// which does not define them, and bit 10 for revisions 6 and 7, where
+    /// it is always set).
     #[must_use]
     pub fn to_p(self, revision: i64) -> i32 {
         let flags = [
@@ -101,7 +121,7 @@ impl Permissions {
             (self.annotate, 6),
             (self.fill_forms || revision == 2, 9),
             // PDF 2.0 retires this restriction: bit 10 is always set.
-            (self.accessibility || revision == 2 || revision == 6, 10),
+            (self.accessibility || revision == 2 || revision >= 6, 10),
             (self.assemble || revision == 2, 11),
             (self.print_high_quality || revision == 2, 12),
         ];
@@ -157,6 +177,14 @@ pub struct EncryptionSettings {
     /// missing file identifier. `None` seeds from the system (see
     /// `pdfc_crypto::random`); a fixed seed makes the output reproducible.
     pub seed: Option<Vec<u8>>,
+    /// Adds an integrity code over the whole file (ISO/TS 32004, an
+    /// extension to PDF 2.0), so that a reader with a password can tell
+    /// whether the file was changed; [`Document::integrity`] checks it.
+    /// Only with the AES-256 algorithms. Readers without the extension
+    /// open the file as before and do not look at the code.
+    ///
+    /// [`Document::integrity`]: crate::Document::integrity
+    pub integrity_check: bool,
 }
 
 impl EncryptionSettings {
@@ -170,6 +198,7 @@ impl EncryptionSettings {
             permissions: Permissions::ALL,
             encrypt_metadata: true,
             seed: None,
+            integrity_check: false,
         }
     }
 }
@@ -192,9 +221,50 @@ pub(crate) struct Encryptor {
     dict: DictState,
     /// The two file identifiers for the trailer's `/ID`.
     pub(crate) file_id: [Vec<u8>; 2],
+    /// The key for the integrity code and the code's own MAC key, when the
+    /// settings ask for one.
+    pub(crate) integrity: Option<(WrappingKey, [u8; 32])>,
 }
 
 impl Encryptor {
+    /// Encrypts as the file that `dict` is the encryption dictionary of,
+    /// with the key that `password` gives.
+    ///
+    /// # Errors
+    /// As for [`SecurityHandler::new`].
+    pub(crate) fn of_file(dict: &Dictionary<'_>, first_id: &[u8], password: &[u8]) -> Result<Self> {
+        let handler = SecurityHandler::new(dict, first_id, password)?;
+        let mut rng = HashDrbg::from_entropy();
+        let integrity = handler.integrity.key;
+        Ok(Self {
+            integrity: integrity.map(|wrapping| (wrapping, rng.bytes())),
+            handler,
+            rng,
+            dict: DictState::Ready(dict.clone().into_owned()),
+            file_id: [first_id.to_vec(), first_id.to_vec()],
+        })
+    }
+
+    /// Makes the keys for the holders of certificates.
+    pub(crate) fn for_certificates(
+        settings: &CertificateEncryption,
+        existing_id: Option<&Object<'_>>,
+    ) -> Result<Self> {
+        let mut rng = settings
+            .seed
+            .as_deref()
+            .map_or_else(HashDrbg::from_entropy, HashDrbg::from_seed);
+        let file_id = file_identifiers(existing_id, &mut rng);
+        let (handler, dict, integrity) = recipients::create(settings, &mut rng)?;
+        Ok(Self {
+            handler,
+            rng,
+            dict: DictState::Ready(dict),
+            file_id,
+            integrity,
+        })
+    }
+
     /// Derives the keys and builds the encryption dictionary. `existing_id`
     /// is the document's current `/ID` array, if any.
     pub(crate) fn new(settings: &EncryptionSettings, existing_id: Option<&Object<'_>>) -> Self {
@@ -204,10 +274,22 @@ impl Encryptor {
             .map_or_else(HashDrbg::from_entropy, HashDrbg::from_seed);
         let file_id = file_identifiers(existing_id, &mut rng);
         let revision = settings.algorithm.revision();
-        let p = i64::from(settings.permissions.to_p(revision));
-        let (dict, key) = if settings.algorithm == EncryptionAlgorithm::Aes256 {
-            let request = modern_request(settings, p, &mut rng);
+        let mut p = settings.permissions.to_p(revision);
+        let with_code = settings.integrity_check && settings.algorithm.is_aes256();
+        if with_code {
+            p &= !(P_INTEGRITY_OPTIONAL as i32);
+        }
+        let p = i64::from(p);
+        let mut integrity = None;
+        let (dict, key) = if settings.algorithm.is_aes256() {
+            let mut request = modern_request(settings, p, &mut rng);
             let key = request.file_key.to_vec();
+            if with_code {
+                let salt: [u8; SALT_LEN] = rng.bytes();
+                request.integrity_salt = Some(salt);
+                integrity =
+                    WrappingKey::derive(&key, &salt).map(|wrapping| (wrapping, rng.bytes()));
+            }
             (start_derivation(request), key)
         } else {
             let (dict, key) = legacy_dictionary(settings, p, &file_id[0], &mut rng);
@@ -217,8 +299,9 @@ impl Encryptor {
             EncryptionAlgorithm::Rc4_40 | EncryptionAlgorithm::Rc4_128 => CryptMethod::Rc4,
             EncryptionAlgorithm::Aes128 => CryptMethod::AesV2,
             EncryptionAlgorithm::Aes256 => CryptMethod::AesV3,
+            EncryptionAlgorithm::Aes256Gcm => CryptMethod::AesV4,
         };
-        let file_cipher = if method == CryptMethod::AesV3 {
+        let file_cipher = if settings.algorithm.is_aes256() {
             assert_eq!(key.len(), 32);
             pdfc_crypto::aes::Aes::new(&key).ok().map(Box::new)
         } else {
@@ -237,12 +320,17 @@ impl Encryptor {
             revision: u8::try_from(revision).unwrap_or(6),
             permissions: p,
             algorithm: Some(settings.algorithm),
+            integrity: IntegrityState {
+                key: integrity.map(|(wrapping, _)| wrapping),
+                required: with_code,
+            },
         };
         Self {
             handler,
             rng,
             dict,
             file_id,
+            integrity,
         }
     }
 
@@ -358,6 +446,8 @@ fn modern_request(settings: &EncryptionSettings, p: i64, rng: &mut HashDrbg) -> 
         &settings.owner_password
     };
     ModernRequest {
+        gcm: settings.algorithm == EncryptionAlgorithm::Aes256Gcm,
+        integrity_salt: None,
         file_key: rng.bytes(),
         user_password: settings.user_password.clone(),
         owner_password: owner_password.clone(),
@@ -394,10 +484,12 @@ fn modern_dictionary(request: &ModernRequest, values: Result<ModernValues>) -> D
     let values = values.unwrap_or_else(|_| unreachable!("valid AES-256 parameters"));
     let mut dict = Dictionary::with_capacity(12);
     dict.set("Filter", Object::name("Standard"));
-    dict.set("V", 5);
-    dict.set("R", 6);
+    // AES-GCM (ISO/TS 32003) differs only in these three values.
+    dict.set("V", if request.gcm { 6 } else { 5 });
+    dict.set("R", if request.gcm { 7 } else { 6 });
     dict.set("Length", 256);
-    dict.set("CF", crypt_filters(b"AESV3", 32));
+    let method: &[u8] = if request.gcm { b"AESV4" } else { b"AESV3" };
+    dict.set("CF", crypt_filters(method, 32));
     dict.set("StmF", Object::name("StdCF"));
     dict.set("StrF", Object::name("StdCF"));
     if !request.encrypt_metadata {
@@ -409,6 +501,9 @@ fn modern_dictionary(request: &ModernRequest, values: Result<ModernValues>) -> D
     dict.set("UE", hex(&values.user_encrypted));
     dict.set("Perms", hex(&values.perms));
     dict.set("P", request.permissions);
+    if let Some(salt) = &request.integrity_salt {
+        dict.set("KDFSalt", hex(salt));
+    }
     dict
 }
 

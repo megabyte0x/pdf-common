@@ -1639,10 +1639,12 @@ dependencies = [
 
 [[package]]
 name = "pdfc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "pdfc-brotli",
  "pdfc-build",
  "pdfc-ccitt",
+ "pdfc-check",
  "pdfc-color",
  "pdfc-compress",
  "pdfc-content",
@@ -1673,14 +1675,14 @@ dependencies = [
 
 [[package]]
 name = "pdfc-arena"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-view",
 ]
 
 [[package]]
 name = "pdfc-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ab_glyph",
  "adler2",
@@ -1716,8 +1718,10 @@ dependencies = [
  "moxcms",
  "openssl",
  "p256",
+ "pdfc-brotli",
  "pdfc-build",
  "pdfc-ccitt",
+ "pdfc-check",
  "pdfc-color",
  "pdfc-compress",
  "pdfc-content",
@@ -1767,8 +1771,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdfc-brotli"
+version = "0.1.1"
+
+[[package]]
 name = "pdfc-build"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-core",
  "pdfc-flate",
@@ -1785,15 +1793,22 @@ dependencies = [
 
 [[package]]
 name = "pdfc-ccitt"
-version = "0.1.0"
+version = "0.1.1"
+
+[[package]]
+name = "pdfc-check"
+version = "0.1.1"
+dependencies = [
+ "pdfc-core",
+]
 
 [[package]]
 name = "pdfc-color"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pdfc-compress"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-build",
  "pdfc-color",
@@ -1812,7 +1827,7 @@ dependencies = [
 
 [[package]]
 name = "pdfc-content"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-core",
  "pdfc-raster",
@@ -1820,53 +1835,55 @@ dependencies = [
 
 [[package]]
 name = "pdfc-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "pdfc-brotli",
  "pdfc-crypto",
  "pdfc-flate",
 ]
 
 [[package]]
 name = "pdfc-crypto"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pdfc-encoding"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pdfc-flate"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pdfc-font"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "pdfc-brotli",
  "pdfc-flate",
 ]
 
 [[package]]
 name = "pdfc-http"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pdfc-jbig2"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-ccitt",
 ]
 
 [[package]]
 name = "pdfc-jpeg"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pdfc-jpx"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pdfc-ocr"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-flate",
  "pdfc-jpeg",
@@ -1874,7 +1891,7 @@ dependencies = [
 
 [[package]]
 name = "pdfc-office"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-build",
  "pdfc-core",
@@ -1891,8 +1908,10 @@ dependencies = [
 
 [[package]]
 name = "pdfc-ops"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "pdfc-brotli",
+ "pdfc-check",
  "pdfc-core",
  "pdfc-encoding",
  "pdfc-flate",
@@ -1900,14 +1919,14 @@ dependencies = [
 
 [[package]]
 name = "pdfc-png"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-flate",
 ]
 
 [[package]]
 name = "pdfc-pptx"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-flate",
  "pdfc-zip",
@@ -1915,11 +1934,11 @@ dependencies = [
 
 [[package]]
 name = "pdfc-raster"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pdfc-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-ccitt",
  "pdfc-color",
@@ -1938,27 +1957,28 @@ dependencies = [
 
 [[package]]
 name = "pdfc-sanitize"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pdfc-shape"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-font",
 ]
 
 [[package]]
 name = "pdfc-sign"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-core",
  "pdfc-crypto",
  "pdfc-encoding",
+ "pdfc-ops",
 ]
 
 [[package]]
 name = "pdfc-text"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-content",
  "pdfc-core",
@@ -1970,7 +1990,7 @@ dependencies = [
 
 [[package]]
 name = "pdfc-ua"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-build",
  "pdfc-content",
@@ -1985,7 +2005,7 @@ dependencies = [
 
 [[package]]
 name = "pdfc-view"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-ccitt",
  "pdfc-color",
@@ -1999,7 +2019,7 @@ dependencies = [
 
 [[package]]
 name = "pdfc-wasm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-core",
  "pdfc-ops",
@@ -2007,11 +2027,11 @@ dependencies = [
 
 [[package]]
 name = "pdfc-webp"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pdfc-zip"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pdfc-flate",
 ]
