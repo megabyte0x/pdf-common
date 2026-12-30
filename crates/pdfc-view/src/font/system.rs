@@ -1,7 +1,7 @@
 //! Fonts installed on this machine, for documents that name one without
 //! embedding it. The folders are listed once, and only when that happens;
 //! all the files in them are opened only when those called like the font
-//! turn out not to hold it.
+//! turn out not to hold it, but for the hundreds that come with macOS.
 use super::cmap::Collection;
 use super::program::Program;
 use super::read::{u16_at, u32_at};
@@ -30,6 +30,17 @@ const FILES_EACH_MIN: usize = 8;
 /// Letters that the names of a file and of a font start with alike when the
 /// file is likely to hold the font.
 const LIKELY_LETTERS_MIN: usize = 4;
+/// Fonts that come with macOS. Their files are called like the fonts in them,
+/// or as [`OTHER_NAMES`] has it.
+const MAC_FOLDER: &str = "/System/Library/Fonts";
+/// How files there are called, and how the fonts in them.
+const OTHER_NAMES: [(&str, &str); 5] = [
+    ("ヒラ", "hiragino"),
+    ("STHeiti", "heiti"),
+    ("Songti", "stsong"),
+    ("ArialHB", "arialhebrew"),
+    ("STIXGeneralBolIta", "stixgeneralbolditalic"),
+];
 /// Bytes of a font file.
 const FILE_BYTES_MAX: u64 = 256 << 20;
 
@@ -54,14 +65,22 @@ struct FontFile {
     path: PathBuf,
     /// Its name without the extension, as names are compared.
     stem: String,
+    /// What else its fonts are called.
+    other: Option<&'static str>,
+    /// Whether that and the name tell which fonts it holds.
+    told: bool,
     names: OnceLock<Names>,
 }
 
 impl FontFile {
     fn new(path: PathBuf) -> Self {
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let told = path.starts_with(MAC_FOLDER);
+        let other = OTHER_NAMES.iter().find(|o| told && stem.starts_with(o.0));
         Self {
             stem: plain(stem.as_bytes()),
+            other: other.map(|o| o.1),
+            told,
             path,
             names: OnceLock::new(),
         }
@@ -74,15 +93,20 @@ impl FontFile {
 
     /// Whether the file is called much like a font.
     fn likely(&self, name: &str) -> bool {
-        let shorter = self.stem.len().min(name.len());
-        shorter >= LIKELY_LETTERS_MIN
-            && self.stem.as_bytes()[..shorter] == name.as_bytes()[..shorter]
+        [Some(self.stem.as_str()), self.other]
+            .into_iter()
+            .flatten()
+            .any(|stem| {
+                let shorter = stem.len().min(name.len());
+                shorter >= LIKELY_LETTERS_MIN
+                    && stem.as_bytes()[..shorter] == name.as_bytes()[..shorter]
+            })
     }
 }
 
 fn folders() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = [
-        "/System/Library/Fonts",
+        MAC_FOLDER,
         "/Library/Fonts",
         "/usr/share/fonts",
         "/usr/local/share/fonts",
@@ -236,24 +260,24 @@ fn files() -> &'static [FontFile] {
     })
 }
 
-/// Every font of this machine by name.
+/// Every font of this machine by name, but for those in files that tell.
 fn catalog() -> &'static HashMap<&'static str, Place> {
     static CATALOG: OnceLock<HashMap<&'static str, Place>> = OnceLock::new();
     CATALOG.get_or_init(|| {
-        let files = files();
+        let files: Vec<_> = (0..).zip(files()).filter(|(_, f)| !f.told).collect();
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         let part = files.len().div_ceil(threads).max(FILES_EACH_MIN);
         std::thread::scope(|s| {
             for files in files.chunks(part) {
                 s.spawn(move || {
-                    for f in files {
+                    for (_, f) in files {
                         f.names();
                     }
                 });
             }
         });
         let mut catalog = HashMap::new();
-        for (i, f) in (0..).zip(files) {
+        for (i, f) in files {
             for (name, k) in f.names() {
                 catalog.entry(name.as_str()).or_insert((i, *k));
             }
@@ -451,5 +475,8 @@ mod tests {
         assert!(file("/f/HelveticaNeue.ttc").likely("helvetica"));
         assert!(!file("/f/Arial.ttf").likely("verdana"));
         assert!(!file("/f/SF.ttf").likely("sfpro"));
+        let hiragino = format!("{MAC_FOLDER}/ヒラギノ角ゴシック W3.ttc");
+        assert!(file(&hiragino).likely("hiraginosansw3"));
+        assert!(!file("/f/STHeiti Light.ttc").likely("heititc"));
     }
 }
