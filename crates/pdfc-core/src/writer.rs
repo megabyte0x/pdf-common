@@ -23,6 +23,7 @@ use crate::filters::encode_png_up;
 use crate::key::Key;
 use crate::lexer::is_regular;
 use crate::object::{Object, ObjectId, StringFormat};
+use crate::parser::{DEFAULT_MAX_NESTING, Parser};
 
 /// Maximum number of objects packed into one object stream.
 pub(crate) const OBJECTS_PER_STREAM: usize = 256;
@@ -754,6 +755,24 @@ impl Object<'_> {
         let mut out = Vec::new();
         write_object(&mut out, self);
         out
+    }
+
+    /// Reads one direct object in PDF syntax, the inverse of
+    /// [`Object::to_bytes`]; bytes after the object are ignored.
+    ///
+    /// # Errors
+    /// [`Error::Parse`] when `bytes` does not start with an object,
+    /// [`Error::Limit`] when it nests too deeply.
+    ///
+    /// # Examples
+    /// ```
+    /// use pdfc_core::Object;
+    /// let object = Object::parse(b"[5 0 R /XYZ 0 792.5 null]").unwrap();
+    /// assert_eq!(object.as_array().unwrap().len(), 5);
+    /// assert_eq!(object.to_bytes(), b"[5 0 R/XYZ 0 792.5 null]");
+    /// ```
+    pub fn parse(bytes: &[u8]) -> Result<Object<'static>> {
+        Parser::new(bytes, 0, DEFAULT_MAX_NESTING).object()
     }
 }
 
