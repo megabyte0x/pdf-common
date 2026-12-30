@@ -41,7 +41,7 @@ transparency and font rules, AES-256 password preparation) are tracked in the
 second table.
 
 <!-- COVERAGE:BEGIN -->
-572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 49%, keep 86%, write 72%**.
+572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 65%, keep 86%, write 80%**.
 
 | Area | What it covers | New objects | Keys added | Keys retired | Read | Keep | Write | Stage |
 | --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
@@ -55,10 +55,10 @@ second table.
 | encryption-retired | The Length key of crypt filters and encryption dictionaries, retired with RC4 and AES-128 | 0 | 0 | 5 | yes | n/a | part | 2 |
 | encryption-wrapper | Unencrypted wrapper documents around an encrypted payload | 1 | 1 | 0 | yes | yes | yes | 2 |
 | signatures | Seed values for signature policies; retired digest keys, usage rights and legal attestation counts | 0 | 4 | 33 | no | part | no | 6 |
-| output-intents | Output intents per page and by reference, spectral data, mixing hints | 3 | 4 | 0 | no | part | part | 3, 5 |
-| graphics-state | Black point compensation and halftone origin | 0 | 2 | 0 | part | yes | no | 5 |
+| output-intents | Output intents per page and by reference, spectral data, mixing hints | 3 | 4 | 0 | part | part | part | 3, 5 |
+| graphics-state | Black point compensation and halftone origin | 0 | 2 | 0 | part | yes | yes | 5 |
 | graphics-retired | Transfer functions and arrays of blend modes, retired | 0 | 0 | 3 | part | yes | yes | 5 |
-| annotations | Blend mode, opacity, language and associated files on every annotation; real paths; stamp intent | 2 | 83 | 0 | no | yes | no | 5, 7 |
+| annotations | Blend mode, opacity, language and associated files on every annotation; real paths; stamp intent | 2 | 83 | 0 | part | yes | part | 5, 7 |
 | tagged-pdf | Namespaces, pronunciation hints, references between tags, new attributes; Suspects and revision numbers retired | 4 | 13 | 7 | yes | part | part | 4 |
 | structure-destinations | Links and destinations that point at a tag | 4 | 3 | 0 | yes | yes | part | 4 |
 | associated-files | Associated files and their file specifications | 2 | 0 | 4 | yes | part | yes | 3, 7 |
@@ -303,6 +303,64 @@ What is checked and what is not:
   that sends a command to rich media is kept and not modelled.
 - Nothing projects coordinates: a map's points are stored and returned as
   given.
+
+## Annotations, graphics states and output intents
+
+PDF 2.0 lets more objects say how they are painted. pdf-common reads and
+writes these entries as data; its renderers do not act on them yet.
+
+| Feature | Module | Read | Write | Needs PDF 2.0 |
+| --- | --- | --- | --- | --- |
+| Blend mode, stroke and fill opacity, language of an annotation | `annotations` | `annotations_of`, `read_look` | `write_look` | yes, except stroke opacity |
+| What a stamp is (a stamp, an image, a snapshot) | `annotations` | `annotations_of` | `set_stamp_intent` | yes |
+| Files associated with an annotation | `associated` | `associated_files_of` | `associate_file` with `Target::Object` | no |
+| Black point compensation and halftone origin of a graphics state | `gstate` | `graphics_states_of` | `add_graphics_state` | yes |
+| Output intents of the document | `intents` | `read_output_intents` | `add_output_intent`, `remove_output_intents` | no |
+| Output intents of a page; a profile given by reference | `intents` | the same | the same | yes |
+
+```rust
+use pdfc_ops::annotations::{write_look, AnnotationLook, BlendMode};
+use pdfc_ops::intents::{add_output_intent, IntentTarget, NewOutputIntent};
+
+# fn demo(
+#     doc: &mut pdfc_core::Document<'_>,
+#     highlight: pdfc_core::ObjectId,
+#     profile: &[u8],
+# ) -> Result<(), pdfc_ops::OpsError> {
+// A highlight that darkens what lies under it, half transparent.
+let look = AnnotationLook {
+    blend_mode: Some(BlendMode::Multiply),
+    fill_opacity: Some(0.5),
+    ..AnnotationLook::default()
+};
+write_look(doc, highlight, &look)?;
+
+// The cover is printed on another press than the rest.
+let cover = NewOutputIntent {
+    subtype: "GTS_PDFX",
+    identifier: "FOGRA51",
+    profile: Some(profile),
+    ..NewOutputIntent::default()
+};
+add_output_intent(doc, IntentTarget::Page(0), &cover)?;
+# Ok(())
+# }
+```
+
+What is checked and what is not:
+
+- Seven tests write, save and read back each entry and run the saved file
+  through `pdfc-check` with no error; qpdf 12 finds no syntax problem in the
+  exported files, and a pikepdf script finds every key where we put it.
+- These entries change what a conforming reader paints. `pdfc-render` and
+  `pdfc-view` do not use them: an annotation is drawn with normal blending at
+  the opacity of its appearance, CMYK is converted without the output intent,
+  and black point compensation is not applied. That is the "read" column of
+  the coverage table for these rows.
+- A profile to embed is checked only as far as its header (it is an ICC
+  profile for gray, RGB, Lab or CMYK). Mixing hints and spectral data are
+  reported as present and not interpreted or written. The exact outline of a
+  polygon or line (`/Path`) is not modelled.
 
 ## Brotli streams
 
@@ -814,6 +872,50 @@ The races added for this work so far: `load-encrypted/*` (pdf),
 `split-ranges-4x100/*` (editing), `render/images-icc-transparency` (reading),
 `ua2-create/*` (accessibility), `text-string-decode/*`,
 `text-string-encode/*` and `password-prepare/*` (encoding).
+
+### The whole build, before and after
+
+With all fifteen pull requests of this work merged, every race that existed
+when the work began was counted again, old build against new
+([the full table](benchmarks/PDF20-BEFORE-AFTER.md)):
+
+| Group | Races | Geometric mean, old / new | Lowest | Highest |
+| --- | ---: | ---: | --- | --- |
+| accessibility | 15 | 0.995 | 0.976 `check-ua2/report-20p` | 1.006 `ua-merge/20x20p` |
+| creation | 7 | 0.999 | 0.998 `office/docx` | 1.000 `build/text-20p` |
+| crypto | 4 | 1.000 | 1.000 | 1.000 |
+| editing | 7 | 0.996 | 0.987 `n-up-4/text-400p` | 1.013 `split-ranges-4x100/text-400p` |
+| encoding | 16 | 1.121 | 0.999 `utf8-decode/mixed-malformed` | 2.282 `text-string-encode/latin` |
+| flate | 14 | 1.000 | 1.000 | 1.000 |
+| font | 8 | 1.000 | 1.000 | 1.000 |
+| pdf | 19 | 1.011 | 0.997 `load-encrypted/aes128-text-400p` | 1.148 `load-encrypted/aes256-text-400p` |
+| png | 13 | 1.000 | 1.000 | 1.000 |
+| reading | 10 | 1.000 | 1.000 | 1.000 |
+| zip | 2 | 1.000 | 1.000 | 1.000 |
+| **all** | **115** | **1.017** | **0.976** | **2.282** |
+
+- No race is below the 0.97 line. The two lowest, at 0.976, are creating and
+  checking a PDF/UA-2 report of 20 pages, which execute 2.4% more
+  instructions than before.
+- Six races need markedly fewer instructions: writing and reading text
+  strings (1.19 to 2.28 times fewer) and opening an AES-256 file (1.15 times
+  fewer, from the cached key schedule).
+- These are instruction counts, not times. Timing on the machine at hand
+  swings by more than the 3% line between two runs of the same code, so it
+  cannot show a difference this small; a quiet machine is still the last
+  word, and Apple Silicon was not measured.
+- The comparison covers the whole of main, so it includes what other work
+  merged in the same days (merging real files, PDF/UA, the page viewer).
+- Counted: the eleven groups whose crates changed. The others (jpeg,
+  jpeg_decode, webp, raster, ocr, http, sanitize, pptx, engines) were not
+  counted; their own crates did not change, though some build on crates
+  that did.
+- 34 races are new and have no "before". Against the tools people use for
+  the same job, the new code is slower in three places: signature checks
+  (up to 2.4 times OpenSSL's time, Ed25519 4.4 times behind the fastest Rust
+  crate), AES-GCM (about 5 times OpenSSL's time, which uses processor
+  instructions made for it) and Brotli (about two thirds of the reference
+  crate's speed). The sections on each say more.
 
 ## Test files
 
