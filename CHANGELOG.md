@@ -23,8 +23,13 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - `annotations::read_path` and `set_path` for outlines with curves, and mixing hints and spectral data in `intents`.
 - `pdfc_sign::attest` reads usage rights and reads and writes legal attestations.
 - `metadata::read_object_xmp` and `set_object_xmp` read and write the metadata of a single page, font, image or other object.
+- `pdfc_view::Document::render_pages` draws many pages with one on every thread, which is quicker than one page after another. `RenderOptions::scale` draws a page at an exact scale from its upper left corner.
 
 ### Changed
+
+- **Drawing pages is faster.** On one core of a Linux machine, `pdfc-view` draws pages of 612 real files in less than half the time of 0.1.1 in all, and a typical file in about a sixth less. With several threads in a page the total falls by a third. The most is gained on scans, on pictures with soft edges or many pixels, and on pages with many transparency groups.
+- `pdfc_view::RenderOptions` has a new field, `scale`. Code that names every field has to add it, or end with `..RenderOptions::default()`.
+- `pdfc-jpeg` averages the samples of a picture decoded at 1/2, 1/4 or 1/8 size. It used to pick single samples, so thin strokes in scans could vanish. Pictures decoded at these sizes come out a little different than before.
 
 - `merge_pdfs` holds the parsed objects of one input at a time instead of all inputs. The objects of a merged file come in another order than before.
 - A parsed `Document` takes about 30% less memory, and loading takes about 14% fewer instructions.
@@ -37,6 +42,7 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - ICC profiles whose tables do not start at a multiple of four bytes are read. Twelve profiles in our real files are like that.
 - `viewer::read_viewer_preferences` reads preferences that are stored as references.
 - An entry whose name is empty keeps its value when a document is saved. Some checkboxes use such a name for one of their states.
+- `pdfc-view` draws pictures thinner than a pixel, such as rules in tables, and no longer takes a CMYK profile for the standard one when only its shadows differ.
 
 ## 0.1.1
 
