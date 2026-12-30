@@ -7,6 +7,9 @@ use pdfc_core::{Dictionary, Document, Object, ObjectId};
 
 use crate::level::{LevelEdits, LevelOutput, NamedUses, SourceLevel, collect_named_uses};
 use crate::merge::{MergeError, MergeNoteKind, NamedDestinations};
+use crate::part_pages::{self, PartFilter, PartNodes, Rebuilt};
+use crate::pdf20::{DeveloperExtension, add_extension, carried_extensions};
+use crate::requirements::{Requirement, add_requirement, read_requirements};
 use crate::structure::{SourceEdits, SourceStructure, StructureOutput};
 
 const CATALOG_ID: ObjectId = (1, 0);
@@ -24,6 +27,30 @@ struct CopyPlan {
     shared: HashSet<ObjectId>,
 }
 
+/// The pages of one source that a plan is made for.
+struct Source<'s> {
+    /// Every page of the source, once.
+    all_pages: &'s [ObjectId],
+    /// The pages to copy, in order; a page may repeat.
+    selected: &'s [ObjectId],
+    /// The document parts, when the pages are marked with them.
+    parts: Option<&'s PartNodes>,
+}
+
+impl<'s> Source<'s> {
+    const fn of(
+        all_pages: &'s [ObjectId],
+        selected: &'s [ObjectId],
+        parts: Option<&'s PartNodes>,
+    ) -> Self {
+        Self {
+            all_pages,
+            selected,
+            parts,
+        }
+    }
+}
+
 /// Accumulates copied pages and writes the final document.
 pub(crate) struct OutputBuilder<'a> {
     objects: Vec<(ObjectId, Object<'a>)>,
@@ -33,6 +60,59 @@ pub(crate) struct OutputBuilder<'a> {
     structure: Option<StructureOutput<'a>>,
     /// Combined bookmarks, forms and other document-level data of a merge.
     level: Option<LevelOutput<'a>>,
+    /// What every source declares about itself, kept for the output.
+    declared: Declared,
+}
+
+/// Declarations of the sources that hold for the pages copied from them:
+/// developer extensions, requirements, and whether a source has document
+/// parts.
+#[derive(Debug, Default)]
+struct Declared {
+    extensions: Vec<DeveloperExtension>,
+    requirements: Vec<Requirement>,
+    /// The sources appended so far.
+    sources: usize,
+    /// Those of them that have document parts, by position.
+    with_parts: Vec<usize>,
+}
+
+impl Declared {
+    /// Takes over what `document` declares. `parts` says whether its
+    /// pages are marked with their document parts.
+    fn note(&mut self, document: &Document<'_>, parts: bool) {
+        for extension in carried_extensions(document) {
+            if !self.extensions.contains(&extension) {
+                self.extensions.push(extension);
+            }
+        }
+        for requirement in read_requirements(document) {
+            if !self.requirements.contains(&requirement) {
+                self.requirements.push(requirement);
+            }
+        }
+        if parts {
+            self.with_parts.push(self.sources);
+        }
+        self.sources += 1;
+    }
+
+    /// Writes the declarations into the finished `output`, whose pages in
+    /// order are `pages`, and returns the sources whose document parts
+    /// could not be kept.
+    fn write(self, output: &mut Document<'_>, pages: &[ObjectId]) -> Vec<usize> {
+        // A declaration the output's version cannot hold is left out.
+        for extension in &self.extensions {
+            let _ = add_extension(output, extension);
+        }
+        for requirement in &self.requirements {
+            let _ = add_requirement(output, requirement);
+        }
+        if self.with_parts.is_empty() || part_pages::rebuild(output, pages) != Rebuilt::Removed {
+            return Vec::new();
+        }
+        self.with_parts
+    }
 }
 
 /// What a finished output consists of.
@@ -51,6 +131,7 @@ impl<'a> OutputBuilder<'a> {
             page_ids: Vec::new(),
             structure: None,
             level: None,
+            declared: Declared::default(),
         }
     }
 
@@ -101,17 +182,21 @@ impl<'a> OutputBuilder<'a> {
     /// Copies `selected` pages of `document` (in that order; repeats
     /// allowed) with every object they reach. `all_pages` lists every page
     /// of the source so that unselected pages are not dragged in through
-    /// links; references to them become `null`.
+    /// links; references to them become `null`. `parts` are the document
+    /// parts of the source, when its pages are marked with them.
     pub(crate) fn append_pages(
         &mut self,
         document: &Document<'a>,
         all_pages: &[ObjectId],
         selected: &[ObjectId],
         named: NamedDestinations,
+        parts: Option<&PartNodes>,
     ) -> Result<(), MergeError> {
         assert_ne!(selected, []);
         debug_assert!(self.structure.is_none());
-        let plan = self.plan(document, all_pages, selected, None, named, None)?;
+        self.declared.note(document, parts.is_some());
+        let source = Source::of(all_pages, selected, parts);
+        let plan = self.plan(document, &source, None, named, None)?;
         let copied = plan.id_map.iter().map(|(&o, &n)| (o, n));
         let copied: Vec<(ObjectId, ObjectId)> =
             copied.chain(plan.repeats.iter().copied()).collect();
@@ -131,10 +216,13 @@ impl<'a> OutputBuilder<'a> {
         all_pages: &[ObjectId],
         selected: &[ObjectId],
         named: NamedDestinations,
+        parts: Option<&PartNodes>,
     ) -> Result<(), MergeError> {
         assert_ne!(selected, []);
         debug_assert!(self.structure.is_none());
-        let plan = self.plan(&document, all_pages, selected, None, named, None)?;
+        self.declared.note(&document, parts.is_some());
+        let source = Source::of(all_pages, selected, parts);
+        let plan = self.plan(&document, &source, None, named, None)?;
         // Repeated pages are clones of an object that is moved below.
         for &(old_id, new_id) in &plan.repeats {
             if let Some(original) = document.objects.get(&old_id) {
@@ -160,20 +248,16 @@ impl<'a> OutputBuilder<'a> {
         selected: &[ObjectId],
         structure: Option<SourceStructure<'a>>,
         level: SourceLevel<'a>,
+        parts: Option<&PartNodes>,
     ) -> Result<(), MergeError> {
         assert_ne!(selected, []);
         assert!(self.level.is_some());
+        self.declared.note(&document, parts.is_some());
         let mut uses = NamedUses::default();
         let named = NamedDestinations::Ignored;
         let extras = Some((&level, &mut uses));
-        let plan = self.plan(
-            &document,
-            all_pages,
-            selected,
-            structure.as_ref(),
-            named,
-            extras,
-        )?;
+        let source = Source::of(all_pages, selected, parts);
+        let plan = self.plan(&document, &source, structure.as_ref(), named, extras)?;
         if structure.is_some() && !plan.repeats.is_empty() {
             return Err(MergeError::Unsupported(
                 "repeating a page of a tagged PDF is not supported by the Rust PDF merger",
@@ -285,13 +369,16 @@ impl<'a> OutputBuilder<'a> {
     fn plan(
         &mut self,
         document: &Document<'a>,
-        all_pages: &[ObjectId],
-        selected: &[ObjectId],
+        source: &Source<'_>,
         structure: Option<&SourceStructure<'a>>,
         named: NamedDestinations,
         mut level: Option<(&SourceLevel<'a>, &mut NamedUses)>,
     ) -> Result<CopyPlan, MergeError> {
+        let (all_pages, selected) = (source.all_pages, source.selected);
         let selected_set: HashSet<ObjectId> = selected.iter().copied().collect();
+        // Document parts without a selected page stay behind.
+        let filter = source.parts.map(|parts| parts.filter(document, selected));
+        let filter = filter.as_ref();
         let mut excluded = collect_excluded_ids(document, all_pages);
         excluded.extend(all_pages.iter().filter(|id| !selected_set.contains(id)));
 
@@ -329,7 +416,13 @@ impl<'a> OutputBuilder<'a> {
                 }
                 collect_object_references(value, false, &mut pending, &mut referenced);
             }
-            self.enqueue(document, &referenced, &excluded, &mut id_map, &mut queue)?;
+            self.enqueue(
+                document,
+                &referenced,
+                (&excluded, filter),
+                &mut id_map,
+                &mut queue,
+            )?;
         }
         if let Some((source, _)) = &level {
             excluded.extend(source.excluded());
@@ -338,7 +431,13 @@ impl<'a> OutputBuilder<'a> {
             for value in source.values() {
                 collect_object_references(value, false, &mut pending, &mut referenced);
             }
-            self.enqueue(document, &referenced, &excluded, &mut id_map, &mut queue)?;
+            self.enqueue(
+                document,
+                &referenced,
+                (&excluded, filter),
+                &mut id_map,
+                &mut queue,
+            )?;
         }
         // Each id is queued at most once (on its first insertion into
         // `id_map`), so the loop runs at most once per source object.
@@ -355,7 +454,13 @@ impl<'a> OutputBuilder<'a> {
             referenced.clear();
             let skip_parent = selected_set.contains(&old_id);
             collect_object_references(object, skip_parent, &mut pending, &mut referenced);
-            self.enqueue(document, &referenced, &excluded, &mut id_map, &mut queue)?;
+            self.enqueue(
+                document,
+                &referenced,
+                (&excluded, filter),
+                &mut id_map,
+                &mut queue,
+            )?;
         }
 
         // Every selected page got an id, and at least one was not a repeat.
@@ -374,12 +479,15 @@ impl<'a> OutputBuilder<'a> {
         &mut self,
         document: &Document<'a>,
         referenced: &[ObjectId],
-        excluded: &HashSet<ObjectId>,
+        (excluded, filter): (&HashSet<ObjectId>, Option<&PartFilter<'_>>),
         id_map: &mut HashMap<ObjectId, ObjectId>,
         queue: &mut VecDeque<ObjectId>,
     ) -> Result<(), MergeError> {
         for &target_id in referenced {
-            if excluded.contains(&target_id) || !document.objects.contains_key(&target_id) {
+            if excluded.contains(&target_id)
+                || filter.is_some_and(|filter| filter.drops(target_id))
+                || !document.objects.contains_key(&target_id)
+            {
                 continue;
             }
             if let std::collections::hash_map::Entry::Vacant(slot) = id_map.entry(target_id) {
@@ -420,7 +528,7 @@ impl<'a> OutputBuilder<'a> {
         if let Some(structure) = self.structure {
             structure.write(&mut merged, &mut catalog);
         }
-        let notes = match self.level {
+        let mut notes = match self.level {
             Some(level) => level.write(&mut merged, &mut catalog),
             None => Vec::new(),
         };
@@ -428,6 +536,9 @@ impl<'a> OutputBuilder<'a> {
             .objects
             .insert(CATALOG_ID, Object::Dictionary(catalog));
         merged.trailer.set("Root", Object::Reference(CATALOG_ID));
+        let without_parts = self.declared.write(&mut merged, &self.page_ids);
+        let removed = MergeNoteKind::DocumentPartsRemoved;
+        notes.extend(without_parts.into_iter().map(|input| (input, removed)));
         Finished {
             bytes: merged.save_modern(),
             notes,

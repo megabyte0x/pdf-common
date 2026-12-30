@@ -78,6 +78,7 @@ pub mod metadata;
 pub mod nametree;
 pub mod outline;
 pub mod pages;
+mod part_pages;
 pub mod parts;
 pub mod pdf20;
 pub mod range;

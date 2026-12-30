@@ -31,6 +31,19 @@
 //!   and **page labels**. A base address for relative links (`/URI`) is
 //!   kept when every input declares the same one; otherwise the relative
 //!   links of an input are resolved against its base.
+//! - **Developer extensions** (`/Extensions`) of every input, each once,
+//!   except the two that say how a file is encrypted and protected: the
+//!   result is not encrypted. **Requirements** (`/Requirements`), each
+//!   once.
+//! - **Document parts** (`/DPartRoot`). The part trees of the inputs
+//!   become one tree: the parts under each root follow one another under
+//!   the root of the first input that has parts, and every page names its
+//!   part. That root keeps its metadata only when the roots of all inputs
+//!   carry equal metadata. Pages of an input without parts belong to no
+//!   part. The trees are joined only when they name their levels alike
+//!   (`/NodeNameList`, `/RecordLevel`); when they do not, or when a tree
+//!   is malformed, the parts concerned are left out and
+//!   [`MergeNoteKind::DocumentPartsRemoved`] names the input.
 //!
 //! Document information, XMP metadata of untagged inputs, viewer
 //! preferences, the open action, article threads and portfolio settings
@@ -81,6 +94,7 @@ use crate::copy::{OutputBuilder, push_reversed};
 use crate::doc::{SignaturePolicy, catalog_id, is_signed, remove_signatures};
 pub use crate::level::{MERGE_FORM_FIELDS_MAX, MERGE_LAYERS_MAX, MERGE_OUTLINE_ITEMS_MAX};
 use crate::level::{SourceLevel, has_document_level};
+use crate::part_pages::{self, PartNodes};
 use crate::structure::{SourceStructure, is_tagged};
 use crate::support::{
     PageTreeError, StructuralProblem, collect_ordered_pages, collect_pages_leniently,
@@ -186,6 +200,9 @@ pub enum MergeNoteKind {
     /// The input has no tags while another input has: the result keeps
     /// the tags but is not marked as a Tagged PDF.
     Untagged,
+    /// The document parts of this input are not in the result: its part
+    /// tree is malformed, or the trees of the inputs do not fit together.
+    DocumentPartsRemoved,
 }
 
 /// A merged document with what happened on the way.
@@ -252,13 +269,21 @@ pub fn merge_pdfs_with(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
     }
 
     // Pages only: nothing in any catalog needs carrying.
+    let inputs = documents.len();
     let mut output = OutputBuilder::new();
     for (input, mut document) in documents.into_iter().enumerate() {
-        let pages = pages_for_merge(&mut document, input, &mut notes)?;
-        output.append_pages_owned(document, &pages, &pages, NamedDestinations::Ignored)?;
+        let (pages, parts) = pages_for_merge(&mut document, input, &mut notes)?;
+        let named = NamedDestinations::Ignored;
+        output.append_pages_owned(document, &pages, &pages, named, parts.as_ref())?;
     }
-    let bytes = output.finish(max_version);
-    Ok(Merged { bytes, notes })
+    let finished = output.finish_with_notes(max_version);
+    let found = finished.notes.into_iter();
+    notes.extend(found.map(|(input, kind)| MergeNote { input, kind }));
+    let notes = by_input(&notes, inputs);
+    Ok(Merged {
+        bytes: finished.bytes,
+        notes,
+    })
 }
 
 /// Merges documents of which at least one has tags or document-level data.
@@ -300,8 +325,8 @@ fn merge_documents(
     let mut output = OutputBuilder::documents(&languages, untagged, common_base)?;
     let sources = documents.into_iter().zip(structures).zip(levels);
     for (input, ((mut document, structure), level)) in sources.enumerate() {
-        let pages = pages_for_merge(&mut document, input, &mut notes)?;
-        output.append_document(document, &pages, &pages, structure, level)?;
+        let (pages, parts) = pages_for_merge(&mut document, input, &mut notes)?;
+        output.append_document(document, &pages, &pages, structure, level, parts.as_ref())?;
     }
     let finished = output.finish_with_notes(version);
     let found = finished.notes.into_iter();
@@ -329,12 +354,14 @@ fn by_input(notes: &[MergeNote], inputs: usize) -> Vec<MergeNote> {
 }
 
 /// The pages of a merge input in order, with inherited attributes written
-/// onto each. A page tree that the strict walk refuses is walked leniently.
+/// onto each, and its document parts when it has them (every page then
+/// names its part). A page tree that the strict walk refuses is walked
+/// leniently.
 fn pages_for_merge(
     document: &mut Document<'_>,
     input: usize,
     notes: &mut Vec<MergeNote>,
-) -> Result<Vec<ObjectId>, MergeError> {
+) -> Result<(Vec<ObjectId>, Option<PartNodes>), MergeError> {
     let pages = if let Ok(pages) = collect_ordered_pages(document) {
         pages
     } else {
@@ -348,7 +375,14 @@ fn pages_for_merge(
     for &page_id in &pages {
         materialize_inherited_attributes(document, page_id)?;
     }
-    Ok(pages)
+    let parts = part_pages::mark_pages(document, &pages);
+    if parts.was_removed() {
+        notes.push(MergeNote {
+            input,
+            kind: MergeNoteKind::DocumentPartsRemoved,
+        });
+    }
+    Ok((pages, parts.into_nodes()))
 }
 
 /// Loads one merge input and applies `options` to damage and signatures.
