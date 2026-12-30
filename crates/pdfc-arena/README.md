@@ -23,6 +23,5 @@ leaves out.
 ## The entry
 
 `entry/` holds what a pull request to the arena would add: `pdf-common.json` goes in `medir/contrincantes/`, and
-`arena.patch` changes `medir/arena.py`. It has not been submitted. It pins a commit of
-`main` that is older than this branch, so the entry would build a slower engine than the script measures. The pin moves
-when this branch is merged.
+`arena.patch` changes `medir/arena.py`. It has not been submitted. It pins a commit
+of `main`; move the pin to measure newer code.
