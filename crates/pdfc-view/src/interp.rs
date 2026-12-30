@@ -1743,7 +1743,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         for y in bounds[1]..bounds[3] {
             for x in bounds[0]..bounds[2] {
-                let share = (overlap(x, r[0], r[2]) * overlap(y, r[1], r[3]));
+                let share = overlap(x, r[0], r[2]) * overlap(y, r[1], r[3]);
                 if share <= 0.0 {
                     continue;
                 }

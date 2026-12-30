@@ -645,3 +645,16 @@ fn a_long_page_stops_at_its_time_limit() {
     draw(file, 100, &options);
     assert!(begun.elapsed() < Duration::from_secs(20));
 }
+
+#[test]
+fn tiny_shapes_side_by_side_cover_the_paper() {
+    let at_step = |k: u32| 40.0 + f64::from(k) * 0.1;
+    let squares: Vec<String> = (0..10_000)
+        .map(|k| format!("{:.1} {:.1} .1 .1 re f", at_step(k / 100), at_step(k % 100)))
+        .collect();
+    let content = format!("1 0 0 rg {}", squares.join(" "));
+    let image = plain("", &content, &[]);
+    let [r, g, b] = at(&image, 45, 45);
+    assert!(r == 255 && g < 3 && b < 3);
+    assert_eq!(at(&image, 38, 45), WHITE);
+}
