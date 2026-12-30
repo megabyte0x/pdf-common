@@ -310,7 +310,11 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     fn flush(&mut self, last: bool) {
-        let batch = std::mem::take(&mut self.batch);
+        let empty = match &self.output {
+            Output::Press(p) => p.empty(),
+            Output::List(_) => Batch::default(),
+        };
+        let batch = std::mem::replace(&mut self.batch, empty);
         self.marked |= !batch.items.is_empty();
         self.batch_id = fresh_id();
         self.state.touch();

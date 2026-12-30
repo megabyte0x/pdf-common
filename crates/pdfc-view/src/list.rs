@@ -288,6 +288,18 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
+    /// Empties it, for the next batch to use its memory.
+    pub(crate) fn clear(&mut self) {
+        self.verbs.clear();
+        self.pts.clear();
+        self.matrices.clear();
+        self.pens.clear();
+        self.glyphs.clear();
+        self.dots.clear();
+        self.looks.clear();
+        self.items.clear();
+        self.shaders.clear();
+    }
     pub(crate) fn verbs_of(&self, g: &Geom) -> &[Verb] {
         &self.verbs[g.verbs[0] as usize..g.verbs[1] as usize]
     }

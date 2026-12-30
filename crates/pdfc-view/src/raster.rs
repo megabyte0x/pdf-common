@@ -32,6 +32,8 @@ pub(crate) struct Raster {
     cov: Vec<f32>,
     order: Vec<u32>,
     starts: Vec<u32>,
+    // Where the next edge of each row goes, while they are put in order.
+    next: Vec<u32>,
     // Edges that cross the last slice, from left to right, and edges of this
     // row that have not been in one yet.
     live: Vec<Active>,
@@ -171,7 +173,7 @@ impl Raster {
                 *v = Vec::new();
             }
         }
-        for v in [&mut self.order, &mut self.starts] {
+        for v in [&mut self.order, &mut self.starts, &mut self.next] {
             if v.capacity() > most {
                 *v = Vec::new();
             }
@@ -277,7 +279,6 @@ impl Raster {
         self.order.clear();
         self.order.resize(total, 0);
         {
-            let mut at: Vec<u32> = Vec::new();
             // Small shapes: a plain push in order, found by row again.
             if rows == 1 {
                 let mut k = 0;
@@ -288,6 +289,8 @@ impl Raster {
                     }
                 }
             } else {
+                let at = &mut self.next;
+                at.clear();
                 at.extend_from_slice(&self.starts[..rows]);
                 for (i, e) in edges.iter().enumerate() {
                     if let Some(r) = first_row(e) {

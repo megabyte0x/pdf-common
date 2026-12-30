@@ -1,5 +1,6 @@
 //! From a page to pixels.
 use crate::doc::{Document, Error, Page};
+use crate::edges::SHARED_VERBS_MIN;
 use crate::interp::{Interp, Output, Shared};
 use crate::layers::Layers;
 use crate::list::{BAND_ROWS, Batch, Box4, Shape};
@@ -31,6 +32,8 @@ const SPARE: f64 = 1.1;
 const THREADS_MAX: usize = 64;
 /// Batches read before the first of them is painted.
 const BATCHES_AHEAD: usize = 2;
+/// Painted batches whose memory is kept.
+const BATCHES_SPARE_MAX: usize = BATCHES_AHEAD + 2;
 /// How much more work each batch holds than the one before, and how much is
 /// always enough (counted as in `BATCH_WORK_MIN`).
 const BATCH_WORK_STEP: usize = 1000;
@@ -179,6 +182,9 @@ struct Stage<'b> {
     enough: u64,
     queue: Mutex<Queue>,
     changed: Condvar,
+    // Painted batches, emptied. Growing new ones means copying them over and
+    // over, and each time into memory nobody has touched yet.
+    spare: Mutex<Vec<Batch>>,
 }
 
 /// Lets the painters go home, also when reading the page fails.
@@ -217,6 +223,18 @@ impl<'b> Stage<'b> {
             enough,
             queue: Mutex::default(),
             changed: Condvar::new(),
+            spare: Mutex::default(),
+        }
+    }
+
+    /// Lets go of a job. The last to do so keeps the memory of its batch.
+    fn release(&self, job: Arc<Job>) {
+        if let Some(Job { mut batch, .. }) = Arc::into_inner(job) {
+            batch.clear();
+            let mut spare = lock(&self.spare);
+            if spare.len() < BATCHES_SPARE_MAX {
+                spare.push(batch);
+            }
         }
     }
 
@@ -237,7 +255,7 @@ impl<'b> Stage<'b> {
                 if job.last {
                     return;
                 }
-                drop(job);
+                self.release(job);
                 number += 1;
                 queue = lock(&self.queue);
             } else if queue.closed {
@@ -284,9 +302,12 @@ impl<'b> Stage<'b> {
             if job.done_bands.fetch_add(1, Ordering::AcqRel) + 1 == self.bands.len() {
                 let mut queue = lock(&self.queue);
                 queue.done += 1;
-                queue.jobs.pop_front();
+                let done = queue.jobs.pop_front();
                 drop(queue);
                 self.changed.notify_all();
+                if let Some(done) = done {
+                    self.release(done);
+                }
             }
         }
     }
@@ -363,6 +384,11 @@ impl Press<'_, '_> {
             && self.stage.idle.load(Ordering::Relaxed) >= self.ahead
     }
 
+    /// An empty batch.
+    pub(crate) fn empty(&self) -> Batch {
+        lock(&self.stage.spare).pop().unwrap_or_default()
+    }
+
     // Which items each band has to paint.
     fn sort(&mut self, batch: &Batch) -> (Vec<Vec<u32>>, Vec<u32>) {
         let n = self.stage.bands.len();
@@ -383,7 +409,10 @@ impl Press<'_, '_> {
                 Shape::Pop => r = self.open.pop().unwrap_or([0, 0]),
                 _ => {}
             }
-            if r[1] > r[0] + 1 && matches!(item.shape, Shape::Fill { .. } | Shape::Stroke { .. }) {
+            if r[1] > r[0] + 1
+                && let Shape::Fill { geom, .. } | Shape::Stroke { geom, .. } = &item.shape
+                && batch.verbs_of(geom).len() > SHARED_VERBS_MIN
+            {
                 wide.push(i as u32);
             }
             for bin in bins.iter_mut().take(r[1]).skip(r[0]) {
@@ -421,6 +450,7 @@ impl Press<'_, '_> {
             if let Some(job) = queue.jobs.iter().find(open).cloned() {
                 drop(queue);
                 stage.work(&job, &mut self.hired.painter);
+                stage.release(job);
                 queue = lock(&stage.queue);
             } else {
                 queue = wait(&stage.changed, queue);
