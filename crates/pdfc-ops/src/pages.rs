@@ -12,6 +12,13 @@
 //! references to them elsewhere (outline destinations, links) become
 //! `null`; call [`crate::doc::remove_unused_objects`] afterwards to drop
 //! what only they used (the byte-level wrappers do).
+//!
+//! Document parts follow their pages: every part is written again for the
+//! pages it still has, in their new order, and a part left without pages
+//! goes. A copy that stands next to its page, and a blank page put between
+//! two pages of one part, belong to that part. When the new order takes a
+//! part apart (a page moved away from the others of its part), the part
+//! tree is removed whole.
 
 use std::collections::HashSet;
 
@@ -22,6 +29,7 @@ use crate::doc::{
 };
 use crate::error::{OpsResult, invalid};
 use crate::geom::Rect;
+use crate::part_pages;
 use crate::range::{MAX_SELECTED_PAGES, parse_page_range};
 
 /// One page of a rebuilt page tree.
@@ -71,11 +79,17 @@ pub fn rebuild_pages(document: &mut Document<'_>, pages: &[PageSource]) -> OpsRe
         }
     }
     let root = root_pages_id(document)?;
+    // Every page names its document part before the pages move, so that
+    // the parts can be written again for the new order.
+    let parts = part_pages::mark_pages(document, &current).into_nodes();
     // The root keeps its attributes; those of the nodes below it move
     // onto the pages.
     materialize_pages(document, &current, Some(root));
     remove_intermediate_nodes(document, root, &current);
     let kids = place_pages(document, root, &current, pages)?;
+    if parts.is_some() {
+        part_pages::rebuild(document, &kids);
+    }
     let root_dict = document
         .get_dictionary_mut(root)
         .map_err(|_| invalid("the /Pages root is not a dictionary"))?;

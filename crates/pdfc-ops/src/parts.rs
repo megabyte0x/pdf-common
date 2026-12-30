@@ -98,7 +98,7 @@ fn root_dictionary<'s, 'a>(document: &'s Document<'a>) -> Option<&'s Dictionary<
 
 /// The children of a part: `/DParts` is an array of arrays of references.
 /// A flat array of references is read too.
-fn child_ids(document: &Document<'_>, part: &Dictionary<'_>) -> Vec<ObjectId> {
+pub(crate) fn child_ids(document: &Document<'_>, part: &Dictionary<'_>) -> Vec<ObjectId> {
     let Ok(outer) = part
         .get(b"DParts")
         .map(|value| document.dereference(value))

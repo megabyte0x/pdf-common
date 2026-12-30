@@ -9,6 +9,14 @@
 //! A tagged source keeps the structure elements and bookmarks that belong
 //! to the selected pages. Its PDF/UA identifier is dropped, since part of a
 //! conforming document need not conform (a table can lose its header row).
+//!
+//! Every output declares the developer extensions and requirements of the
+//! source (all but the two extensions about how a file is encrypted), and
+//! keeps the document parts of its pages: each part gets the pages that
+//! are still there, parts without a page go, and a part can come out
+//! shorter or in another place. Where the selection takes a part apart
+//! (its pages no longer stand together, or parts of one group are
+//! separated by others), the output has no parts at all.
 
 use std::ops::Range;
 
@@ -18,6 +26,7 @@ use crate::copy::OutputBuilder;
 use crate::merge::{
     MergeError, NamedDestinations, load_supported_document, materialize_inherited_attributes,
 };
+use crate::part_pages::{self, PartNodes};
 use crate::structure::is_tagged;
 use crate::subset::PageSubsetter;
 use crate::support::collect_ordered_pages;
@@ -35,7 +44,9 @@ pub struct PageExtractor<'a> {
 
 #[derive(Debug)]
 enum Source<'a> {
-    Plain(Box<Document<'a>>, Vec<ObjectId>),
+    /// The document, its pages in order, and its document parts when it
+    /// has them (every page then names its part).
+    Plain(Box<Document<'a>>, Vec<ObjectId>, Option<PartNodes>),
     Tagged(Box<PageSubsetter<'a>>),
 }
 
@@ -61,7 +72,8 @@ impl<'a> PageExtractor<'a> {
             let subsetter = PageSubsetter::from_parts(document, pages, Some(tags));
             Source::Tagged(Box::new(subsetter))
         } else {
-            Source::Plain(Box::new(document), pages)
+            let parts = part_pages::mark_pages(&mut document, &pages).into_nodes();
+            Source::Plain(Box::new(document), pages, parts)
         };
         Ok(Self { source, version })
     }
@@ -70,7 +82,7 @@ impl<'a> PageExtractor<'a> {
     #[must_use]
     pub fn page_count(&self) -> usize {
         match &self.source {
-            Source::Plain(_, pages) => pages.len(),
+            Source::Plain(_, pages, _) => pages.len(),
             Source::Tagged(subsetter) => subsetter.page_count(),
         }
     }
@@ -93,12 +105,12 @@ impl<'a> PageExtractor<'a> {
             return Err(MergeError::Invalid("page index out of range".to_string()));
         }
         match &self.source {
-            Source::Plain(document, pages) => {
+            Source::Plain(document, pages, parts) => {
                 let selected: Vec<ObjectId> =
                     indices.iter().map(|&index| pages[index as usize]).collect();
                 let mut output = OutputBuilder::new();
                 let named = NamedDestinations::Refused;
-                output.append_pages(document, pages, &selected, named)?;
+                output.append_pages(document, pages, &selected, named, parts.as_ref())?;
                 Ok(output.finish(self.version.clone()))
             }
             Source::Tagged(subsetter) => {

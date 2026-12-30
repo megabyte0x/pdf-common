@@ -13,6 +13,9 @@
 //! split as if it had no tags. Unlike
 //! [`crate::split`], which mirrors a stricter copier and refuses such
 //! documents, this accepts any readable, unencrypted PDF.
+//!
+//! Developer extensions, requirements and document parts are kept as
+//! [`crate::split`] describes.
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -23,12 +26,24 @@ use crate::doc::{self, page_list};
 use crate::error::{OpsError, OpsResult, invalid};
 use crate::merge::settle_structure_root;
 use crate::outline::{Bookmark, read_bookmarks};
+use crate::part_pages::{self, PartFilter, PartNodes};
+use crate::pdf20::{add_extension, carried_extensions};
 use crate::range::{MAX_SELECTED_PAGES, parse_page_range};
+use crate::requirements::{add_requirement, read_requirements};
 use crate::structure::{SourceEdits, StructureOutput, is_tagged};
 use crate::tag_index::{TagIndex, TagSelection};
 
 const CATALOG_ID: ObjectId = (1, 0);
 const PAGES_ID: ObjectId = (2, 0);
+
+/// Which references a copy does not follow, besides pages and the
+/// objects that are never copied.
+struct Follow<'s, 'a> {
+    /// Tags are chosen by the pages they belong to.
+    tags: Option<&'s TagIndex<'a>>,
+    /// Document parts without a chosen page.
+    parts: Option<&'s PartFilter<'s>>,
+}
 
 /// A parsed source document from which page subsets are written.
 #[derive(Debug)]
@@ -40,6 +55,9 @@ pub struct PageSubsetter<'a> {
     excluded: HashSet<ObjectId>,
     /// The tags, when the document has them.
     tags: Option<TagIndex<'a>>,
+    /// The document parts, when the document has them. Every page then
+    /// names its part.
+    parts: Option<PartNodes>,
 }
 
 impl<'a> PageSubsetter<'a> {
@@ -75,10 +93,11 @@ impl<'a> PageSubsetter<'a> {
 
     /// Wraps a checked document whose pages have no inherited attributes.
     pub(crate) fn from_parts(
-        document: Document<'a>,
+        mut document: Document<'a>,
         pages: Vec<ObjectId>,
         tags: Option<TagIndex<'a>>,
     ) -> Self {
+        let parts = part_pages::mark_pages(&mut document, &pages).into_nodes();
         let page_set: HashSet<ObjectId> = pages.iter().copied().collect();
         let mut excluded = HashSet::new();
         if let Ok(root) = doc::catalog_id(&document) {
@@ -98,6 +117,7 @@ impl<'a> PageSubsetter<'a> {
             page_set,
             excluded,
             tags,
+            parts,
         }
     }
 
@@ -166,6 +186,15 @@ impl<'a> PageSubsetter<'a> {
             tag_roots: [(0, 0); 2],
             parents: BTreeMap::new(),
         };
+        // Document parts without a chosen page stay behind.
+        let filter = self.parts.as_ref().map(|parts| {
+            let chosen: Vec<ObjectId> = indices.iter().map(|&index| self.pages[index]).collect();
+            parts.filter(&self.document, &chosen)
+        });
+        let follow = |tags| Follow {
+            tags,
+            parts: filter.as_ref(),
+        };
         let mut queue = VecDeque::new();
         for &index in indices {
             let page = self.pages[index];
@@ -215,7 +244,13 @@ impl<'a> PageSubsetter<'a> {
             for value in source.extra_values().chain(values) {
                 collect_references(value, false, &mut references);
             }
-            self.enqueue(&references, index, &mut plan, &mut next, &mut queue);
+            self.enqueue(
+                &references,
+                &follow(index),
+                &mut plan,
+                &mut next,
+                &mut queue,
+            );
         }
         // Each id is queued once, on its first insertion into `id_map`.
         while let Some(old) = queue.pop_front() {
@@ -228,7 +263,13 @@ impl<'a> PageSubsetter<'a> {
             }
             references.clear();
             collect_references(object, self.page_set.contains(&old), &mut references);
-            self.enqueue(&references, index, &mut plan, &mut next, &mut queue);
+            self.enqueue(
+                &references,
+                &follow(index),
+                &mut plan,
+                &mut next,
+                &mut queue,
+            );
         }
         plan
     }
@@ -238,7 +279,7 @@ impl<'a> PageSubsetter<'a> {
     fn enqueue(
         &self,
         references: &[ObjectId],
-        tags: Option<&TagIndex<'a>>,
+        follow: &Follow<'_, 'a>,
         plan: &mut Plan<'a>,
         next: &mut u32,
         queue: &mut VecDeque<ObjectId>,
@@ -248,7 +289,8 @@ impl<'a> PageSubsetter<'a> {
                 || self.page_set.contains(&target)
                 || self.excluded.contains(&target)
                 || !self.document.objects.contains_key(&target)
-                || tags.is_some_and(|index| index.has(target))
+                || follow.tags.is_some_and(|index| index.has(target))
+                || follow.parts.is_some_and(|parts| parts.drops(target))
             {
                 continue;
             }
@@ -313,6 +355,17 @@ impl<'a> PageSubsetter<'a> {
             .objects
             .insert(CATALOG_ID, Object::Dictionary(catalog));
         output.trailer.set("Root", Object::Reference(CATALOG_ID));
+        // What the source declares about itself holds for its pages. A
+        // declaration the version cannot hold is left out.
+        for extension in carried_extensions(&self.document) {
+            let _ = add_extension(&mut output, &extension);
+        }
+        for requirement in read_requirements(&self.document) {
+            let _ = add_requirement(&mut output, &requirement);
+        }
+        if self.parts.is_some() {
+            part_pages::rebuild(&mut output, &plan.kids);
+        }
         output
     }
 

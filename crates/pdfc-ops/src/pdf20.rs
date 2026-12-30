@@ -228,6 +228,24 @@ pub fn read_extensions(document: &Document<'_>) -> Vec<DeveloperExtension> {
     found
 }
 
+/// The extensions of `document` that still hold for pages copied out of
+/// it into a new, unencrypted document: all but the two that describe
+/// how the file itself is encrypted and protected.
+pub(crate) fn carried_extensions(document: &Document<'_>) -> Vec<DeveloperExtension> {
+    let mut extensions = read_extensions(document);
+    extensions.retain(|extension| {
+        let file_level = [
+            DeveloperExtension::aes_gcm(),
+            DeveloperExtension::integrity_protection(),
+        ];
+        let same = |other: &DeveloperExtension| {
+            other.prefix == extension.prefix && other.level == extension.level
+        };
+        !file_level.iter().any(same)
+    });
+    extensions
+}
+
 /// Declares `extension` in the catalog's `/Extensions` dictionary. An
 /// extension that is already declared (same prefix, base version and
 /// level) is left as it is.

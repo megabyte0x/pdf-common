@@ -41,11 +41,11 @@ transparency and font rules, AES-256 password preparation) are tracked in the
 second table.
 
 <!-- COVERAGE:BEGIN -->
-572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 49%, keep 83%, write 72%**.
+572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 49%, keep 86%, write 72%**.
 
 | Area | What it covers | New objects | Keys added | Keys retired | Read | Keep | Write | Stage |
 | --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
-| extensions | The Extensions dictionary: developer prefixes, arrays of them, URL and revision | 1 | 4 | 0 | yes | part | yes | 1, 3 |
+| extensions | The Extensions dictionary: developer prefixes, arrays of them, URL and revision | 1 | 4 | 0 | yes | yes | yes | 1, 3 |
 | metadata | XMP metadata on more objects | 0 | 1 | 0 | yes | part | part | 1, 3 |
 | info-dictionary | Info dictionary keys other than the two dates, retired in favour of XMP | 0 | 0 | 8 | yes | part | yes | 1, 3 |
 | procset-and-names | ProcSet and the Name key of fonts and XObjects, retired | 0 | 0 | 10 | n/a | yes | yes | 1 |
@@ -62,9 +62,9 @@ second table.
 | tagged-pdf | Namespaces, pronunciation hints, references between tags, new attributes; Suspects and revision numbers retired | 4 | 13 | 7 | yes | part | part | 4 |
 | structure-destinations | Links and destinations that point at a tag | 4 | 3 | 0 | yes | yes | part | 4 |
 | associated-files | Associated files and their file specifications | 2 | 0 | 4 | yes | part | yes | 3, 7 |
-| document-parts | Document parts and the action that goes to one | 2 | 0 | 0 | yes | part | yes | 3, 7 |
+| document-parts | Document parts and the action that goes to one | 2 | 0 | 0 | yes | yes | yes | 3, 7 |
 | collections | Portfolio colours, split view, folders; the Flash navigator, retired | 4 | 0 | 14 | yes | part | yes | 3, 7 |
-| requirements | The 24 new requirement types | 25 | 2 | 0 | yes | part | yes | 3, 7 |
+| requirements | The 24 new requirement types | 25 | 2 | 0 | yes | yes | yes | 3, 7 |
 | geospatial | Geospatial measurement and point data | 1 | 2 | 0 | yes | yes | yes | 7 |
 | 3d | 3D views, nodes, cross sections and measurements, as data | 2 | 7 | 1 | part | yes | part | 7 |
 | rich-media | Projection and RichMedia annotations and the action that drives them | 2 | 0 | 13 | part | yes | part | 7 |
@@ -178,8 +178,46 @@ What is checked and what is not:
   as such and never written. A requirement whose version is given as an
   extension dictionary is kept but not read. Collection thumbnails and the
   free-number list of folders are not modelled.
-- Merge, split and extract do not carry these objects yet; that is the
-  "keep" column of the table above.
+### Through merge, split and page edits
+
+What a document declares about itself goes with its pages:
+
+| Object | Merge | Split and extract | Select, reorder, delete, duplicate, insert in place |
+| --- | --- | --- | --- |
+| Developer extensions | every input's, each once | the source's | untouched |
+| Requirements | every input's, each once | the source's | untouched |
+| Document parts | one tree of all inputs | the parts of the pages taken | written again for the new order |
+| Associated files of the document | carried | not carried | untouched |
+| Collections, viewer preferences, document information, XMP metadata | not carried | not carried, except the title and language of a tagged source | untouched |
+
+- The two extensions that say how a file is encrypted and protected
+  (ISO/TS 32003 and 32004) are not declared in a merged or extracted file,
+  which is never encrypted. Below PDF 2.0 a prefix holds one extension, so
+  the higher level of two stands. An extension declared without an address
+  stays without one, also where the result is PDF 2.0 and the model asks for
+  it: no address is made up.
+- Document parts are kept by three steps in `part_pages`: every page of the
+  source is marked with its part as the tree says (not as the page says),
+  parts without a copied page stay behind, and the tree is written again
+  from the marks of the pages as they stand. A part can come out shorter or
+  in another place; a link that goes to a part (`GoToDp`) still goes there.
+- The trees of merged inputs become one when they name their levels alike.
+  The parts under each root follow one another under the first root, which
+  keeps its metadata only when all roots carry equal metadata. Pages of an
+  input without parts belong to no part.
+- A tree that cannot be kept is removed whole, never left half right: a
+  part whose pages no longer stand together, parts of one group separated
+  by others, merged trees that name their levels differently, or a tree
+  that is a single leaf meeting another tree. A merge says so with
+  `MergeNoteKind::DocumentPartsRemoved`; split, extract and the page edits
+  have no place to say it.
+- Checked: 13 tests, each result read back, walked link by link and run
+  through `pdfc-check`; the exported files open in qpdf 12 and MuPDF 1.28
+  with every page mark in place. Of the 404 real files, 12 declare
+  extensions and none has parts or requirements: all 12 keep their
+  extensions through a merge, and the 7 that are not signed through an
+  extract. Files with document parts from another producer were not at
+  hand.
 
 ## Forms
 
