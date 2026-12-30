@@ -1,4 +1,5 @@
 //! Images: decoding, color conversion and scaling to the pixels they cover.
+use crate::blend;
 use crate::color::{COMPONENTS_MAX, InkTables, Rgb, Space};
 use crate::doc::Document;
 use crate::filter::{self, Codec, Pipe};
@@ -1618,12 +1619,6 @@ fn bits_down(raw: &Raw, first: usize, weights: &[f32], [zero, one]: [f32; 2], c:
     c.sum.truncate(raw.w);
 }
 
-/// The whole part of a number from 0 to 255 and a half, read from the bits of
-/// a sum whose fraction starts at the ninth bit from below.
-fn whole(v: f32) -> u8 {
-    ((v + 32768.0).to_bits() >> 8) as u8
-}
-
 /// Averages along a row.
 fn across<const C: usize, T: Copy + Into<f32>>(x: &Spans, src: &[T], out: &mut [u8]) {
     if x.single {
@@ -1631,7 +1626,7 @@ fn across<const C: usize, T: Copy + Into<f32>>(x: &Spans, src: &[T], out: &mut [
             let first = first as usize * C;
             for (o, v) in o.iter_mut().zip(&src[first..first + C]) {
                 let v: f32 = (*v).into();
-                *o = whole(v + 0.5);
+                *o = blend::floor_byte(v + 0.5);
             }
         }
         return;
@@ -1652,7 +1647,7 @@ fn across<const C: usize, T: Copy + Into<f32>>(x: &Spans, src: &[T], out: &mut [
             }
         }
         for (o, s) in o.iter_mut().zip(sum) {
-            *o = whole(s);
+            *o = blend::floor_byte(s);
         }
     }
 }
@@ -1686,7 +1681,7 @@ fn across_gray(x: &Spans, src: &[f32], out: &mut [u8]) {
             }
             [] => 0.0,
         };
-        *o = whole(sum + 0.5);
+        *o = blend::floor_byte(sum + 0.5);
     }
 }
 
@@ -1711,7 +1706,7 @@ fn across_rgb(x: &Spans, src: &[f32], out: &mut [u8]) {
                 }
             }
         }
-        *o = [sum[0], sum[1], sum[2]].map(whole);
+        *o = [sum[0], sum[1], sum[2]].map(blend::floor_byte);
     }
 }
 
