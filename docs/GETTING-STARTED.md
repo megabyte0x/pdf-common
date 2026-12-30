@@ -55,6 +55,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Inside `pdfc`, each module is one crate without its `pdfc-` prefix: `pdfc::text` is `pdfc-text`.
 
+`merge_pdfs` works in memory. To merge many or large files, read them one at a time and write the result as it is made:
+
+```rust
+use pdfc::ops::merge::{MergeOptions, merge_files};
+use std::{fs::File, io::{BufWriter, Write}};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut out = BufWriter::new(File::create("merged.pdf")?);
+    merge_files(&["a.pdf", "b.pdf", "c.pdf"], &MergeOptions::default(), &mut out)?;
+    out.flush()?;
+    Ok(())
+}
+```
+
+If the merge fails, delete the file it was writing: it isn't a complete PDF.
+
 ## Where to go next
 
 - [Read PDF pages](READING.md): text, bookmarks and page images, and what isn't supported yet.

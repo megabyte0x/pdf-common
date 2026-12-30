@@ -629,6 +629,7 @@ fn copy_object<'s>(plan: &CopyPlan, old_id: ObjectId, original: Object<'s>) -> O
 }
 
 /// A failed write to the target of a merge.
+#[allow(clippy::needless_pass_by_value)] // `map_err` hands it over.
 fn write_error(error: pdfc_core::Error) -> MergeError {
     MergeError::Invalid(format!("the merged PDF could not be written: {error}"))
 }

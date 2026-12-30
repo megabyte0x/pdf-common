@@ -103,7 +103,7 @@ pub mod xmp;
 pub mod xobject;
 
 pub use error::{OpsError, OpsResult};
-pub use merge::{MergeError, merge_pdfs, merge_pdfs_with, unpack_inputs};
+pub use merge::{MergeError, merge_files, merge_pdfs, merge_pdfs_with, unpack_inputs};
 pub use rotate::{RotateError, rotate_pdf_right_angle, rotate_pdf_right_angle_with};
 pub use size::{SizeAnalysis, SizeError, analyze_pdf};
 pub use split::{PageExtractor, extract_pages, split_ranges};

@@ -49,6 +49,19 @@
 //! preferences, the open action, article threads and portfolio settings
 //! are not carried.
 //!
+//! ## Memory
+//! Inputs are loaded, copied and written out one after another, so a merge
+//! holds the parsed objects of one input at a time, however many there are.
+//! What it keeps to the end is small: names, form fields, tags of page
+//! content, and the position of every object in the result.
+//!
+//! [`merge_pdfs`] and [`merge_pdfs_with`] take and return whole files, which
+//! are in memory on top of that. [`merge_pdfs_to`] writes the result as it
+//! is made, and [`merge_files`] and [`merge_fetched`] also read the inputs
+//! one at a time: use them for many or large files. A merge of inputs with
+//! document parts is the exception: it keeps all objects but streams until
+//! the end.
+//!
 //! ## Tagged PDF
 //! The tags of tagged inputs are merged too. The structure trees become
 //! kids of one new `/Document` element, parent-tree keys are renumbered,
@@ -377,8 +390,9 @@ struct InputFacts {
     version: String,
     /// The catalog holds data that only the document-level path carries.
     document_level: bool,
-    /// The catalog language, for a tagged input.
-    tagged: Option<Option<Vec<u8>>>,
+    tagged: bool,
+    /// The catalog language, for a tagged input only.
+    language: Option<Vec<u8>>,
     /// The base address of relative links.
     base: Option<Vec<u8>>,
     /// The catalog names a tree of document parts.
@@ -390,12 +404,13 @@ impl InputFacts {
     /// catalog and [`FACT_PATHS`], so that it can be read without loading
     /// the whole input.
     fn read(document: &Document<'_>) -> Self {
-        let catalog = document.catalog().ok();
-        let language = |catalog| catalog_language(document, catalog);
+        let tagged = is_tagged(document);
+        let catalog = document.catalog().ok().filter(|_| tagged);
         Self {
             version: document.effective_version().to_string(),
             document_level: has_document_level(document),
-            tagged: is_tagged(document).then(|| catalog.and_then(language)),
+            tagged,
+            language: catalog.and_then(|catalog| catalog_language(document, catalog)),
             base: base_of(document),
             parts: declares_parts(document),
         }
@@ -483,12 +498,11 @@ impl<F: FnMut(usize) -> std::io::Result<Vec<u8>>> Fetched<F> {
 impl<F: FnMut(usize) -> std::io::Result<Vec<u8>>> Inputs for Fetched<F> {
     fn facts(&mut self, input: usize) -> Result<InputFacts, MergeError> {
         let bytes = self.bytes(input)?;
-        let facts = match InputFacts::peek(&bytes) {
-            Some(facts) => facts,
-            None => {
-                let document = load_for_merge(&bytes, self.options, &mut LoadNotes::new())?;
-                InputFacts::read(&document)
-            }
+        let facts = if let Some(facts) = InputFacts::peek(&bytes) {
+            facts
+        } else {
+            let document = load_for_merge(&bytes, self.options, &mut LoadNotes::new())?;
+            InputFacts::read(&document)
         };
         self.read.keep(input, bytes.len(), bytes);
         Ok(facts)
@@ -569,10 +583,11 @@ fn merge_loaded<W: Write>(
     let mut notes = Vec::new();
     let with_level = facts.iter().any(|input| input.document_level);
     let mut output = if with_level {
-        let languages: Vec<_> = facts.iter().filter_map(|i| i.tagged.clone()).collect();
+        let tagged = facts.iter().filter(|input| input.tagged);
+        let languages: Vec<_> = tagged.map(|input| input.language.clone()).collect();
         let untagged = languages.len() < count;
         if !languages.is_empty() {
-            let untagged = (0..count).filter(|&input| facts[input].tagged.is_none());
+            let untagged = (0..count).filter(|&input| !facts[input].tagged);
             notes.extend(untagged.map(|input| MergeNote {
                 input,
                 kind: MergeNoteKind::Untagged,
