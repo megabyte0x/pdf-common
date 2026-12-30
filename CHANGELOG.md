@@ -30,12 +30,12 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 
 ### Speed, memory and size
 
-- **Drawing pages.** On one core of a Linux machine, `pdfc-view` draws 1,757 pages of 613 real files in 7.4 s, where 0.1.1 took 17.4 s; a typical file takes 18% less. With four threads in each page the total falls by 36%. The most is gained on scans, on pictures with soft edges or many pixels, and on pages with many transparency groups.
+- **Drawing pages.** On one core of a Linux machine, `pdfc-view` draws 1,757 pages of 613 real files in 7.4 s, where 0.1.1 took 17.8 s; a typical file takes 21% less. With four threads in each page the total falls by 44%. The most is gained on scans, on pictures with soft edges or many pixels, and on pages with many transparency groups.
 - **Heavy pages use every core.** `pdfc-view` unpacks and reads the contents of large pages, decodes large JPEG and JPEG 2000 pictures, and works out small shapes on all threads. A plan with millions of shapes that took 1.7 seconds to show on an M2 Pro Mac takes 0.4. On a Mac it also opens fewer font files to find the fonts of a page.
 - **Opening files.** Loading a document takes 12 to 16% fewer instructions, and a parsed `Document` takes about 30% less memory.
 - **Merging.** `merge_pdfs` holds the parsed objects of one input at a time instead of all inputs, which halves its peak memory on a merge of 589 files. `merge_files` needs a seventeenth.
-- **What got slower.** Of the 613 files, one draws 29% slower on one core (195 ms against 151 ms for six pages). A very heavy page can take longer because `pdfc-view` now has time for a finer drawing: the `fractal` page of PDF Arena takes 31 s instead of 13 s, and comes out closer to the right answer. No benchmark of the repository does more than 1.2% extra work.
-- **What grew.** The browser module (`pdfc-wasm`) is 23% larger, 21% compressed, mostly from keeping metadata and portfolios through a merge and from merging with little memory.
+- **What got slower.** 43 of the 613 files draw no faster on one core, mostly by fractions of a millisecond; the slowest takes 9.6 ms instead of 7.5. A very heavy page can take longer because `pdfc-view` now uses the time it has for a finer drawing: the `fractal` page of PDF Arena went from 13 s to 31 s when that came in, and came out closer to the right answer. No benchmark of the repository does more than 1.2% extra work.
+- **What grew.** The browser module (`pdfc-wasm`) is 24% larger, 22% compressed, mostly from keeping metadata and portfolios through a merge and from merging with little memory.
 
 ### Changes that can break a build or change a result
 
@@ -45,6 +45,7 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - In `pdfc-sign`, `signing::prepare`, `sign`, `timestamp_document`, `add_validation_data` and `Signature::later_changes` take `impl Into<PdfFile>` instead of `&[u8]`. `&[u8]`, `&Vec<u8>` and `&[u8; N]` compile as before; other types that turned into a slice by themselves, such as `&Box<[u8]>`, need `&file[..]`.
 - `pdfc_sign::signing::sign` refuses to fill a signature field whose seed values it would not keep to, and applies the field's lock. `pdfc-sign` now depends on `pdfc-ops`.
 - `pdfc-render` and `pdfc-view` paint an annotation that names a blend mode with that mode, and `pdfc-render` applies black point compensation where a page asks for it.
+- `pdfc-view` chooses other stand-ins for fonts that a file leaves out, and no longer stretches their letters to wider widths. Such text keeps its place but can look different, with more room between letters.
 - `pdfc-jpeg` averages the samples of a picture decoded at 1/2, 1/4 or 1/8 size. It used to pick single samples, so thin strokes in scans could vanish. Pictures decoded at these sizes come out a little different than before.
 - The objects of a merged file come in another order than before.
 - `n_up`, `booklet` and page stamps keep the transparency group of a page, so pages with blend modes can look different than before, closer to the original.
