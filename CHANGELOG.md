@@ -25,11 +25,12 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - `metadata::read_object_xmp` and `set_object_xmp` read and write the metadata of a single page, font, image or other object.
 - `pdfc_view::Document::render_pages` draws many pages with one on every thread, which is quicker than one page after another. `RenderOptions::scale` draws a page at an exact scale from its upper left corner.
 
-### Faster and smaller in memory
+### Speed, memory and size
 
 - **Drawing pages.** On one core of a Linux machine, `pdfc-view` draws 1,757 pages of 613 real files in 7.4 s, where 0.1.1 took 17.4 s; a typical file takes 18% less. With four threads in each page the total falls by 36%. The most is gained on scans, on pictures with soft edges or many pixels, and on pages with many transparency groups.
 - **Opening files.** Loading a document takes 12 to 16% fewer instructions, and a parsed `Document` takes about 30% less memory.
 - **Merging.** `merge_pdfs` holds the parsed objects of one input at a time instead of all inputs, which halves its peak memory on a merge of 589 files. `merge_files` needs a seventeenth.
+- **What got slower.** Of the 613 files, one draws 29% slower on one core (195 ms against 151 ms for six pages). A very heavy page can take longer because `pdfc-view` now has time for a finer drawing: the `fractal` page of PDF Arena takes 31 s instead of 13 s, and comes out closer to the right answer. No benchmark of the repository does more than 1.2% extra work.
 - **What grew.** The browser module (`pdfc-wasm`) is 23% larger, 21% compressed, mostly from keeping metadata and portfolios through a merge and from merging with little memory.
 
 ### Changes that can break a build or change a result
