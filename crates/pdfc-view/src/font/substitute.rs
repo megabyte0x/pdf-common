@@ -242,7 +242,7 @@ impl Substitute {
         if matches!(standard, Some(Family::Sans | Family::Serif | Family::Mono)) {
             // The very font, if it is here; otherwise the bundled ones are as
             // good as any other.
-            first = system::find(&[&plain]);
+            first = system::find_standard(&plain);
             exact = first.is_some();
         } else if standard.is_none()
             && !plain.is_empty()

@@ -16,6 +16,7 @@ use crate::list::{
 };
 use crate::obj::{Data, Dict, Name, Obj, Stream};
 use crate::path::{Back, EMPTY, Matrix, Path, Verb, grow, intersect, is_empty};
+use crate::raster::overlap;
 use crate::render::Press;
 use crate::shade::Shading;
 use crate::stamp;
@@ -23,6 +24,7 @@ use crate::tape::{End, Op, Part, Tape, Tracer};
 use crate::tile::{self, Tile};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::ops::Range;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
@@ -51,6 +53,8 @@ const OPERANDS_MAX: usize = 1 << 16;
 const BATCH_POINTS_MAX: usize = 6_000_000;
 /// Letters less than this many pixels high are painted as points.
 const TINY_TEXT: f64 = 0.3;
+/// Rectangles with sides below this part of a pixel are painted together.
+const DUST_SIDE_MAX: f64 = 0.25;
 /// Bytes read before they are drawn, at first and later.
 const FIRST_STEP_BYTES: usize = 1 << 13;
 const STEP_BYTES: usize = 1 << 16;
@@ -167,6 +171,9 @@ pub(crate) struct Interp<'a, 'b> {
     output: Output<'a, 'b>,
     batch: Batch,
     batch_id: u64,
+    /// The item that tiny rectangles are added to, by its batch and first
+    /// point, and its points by pixel.
+    dust: ((u64, u32), HashMap<[i32; 2], usize>),
     view: Box4,
     /// The way back to the page, for what is painted straight onto it.
     pub(crate) back: Option<Back>,
@@ -330,6 +337,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             output,
             batch: Batch::default(),
             batch_id: fresh_id(),
+            dust: ((0, 0), HashMap::new()),
             view,
             back: None,
             state: State {
@@ -1687,6 +1695,10 @@ impl<'a, 'b> Interp<'a, 'b> {
             return;
         };
         let shape = match self.as_rect() {
+            Some(r) if self.is_dust(look, r) => {
+                self.dust(bounds, look, r);
+                return;
+            }
             Some(r) => match self.backdrop(look, r) {
                 Some(copies) => Shape::Copies(Box::new(copies)),
                 None => Shape::Rect(r),
@@ -1698,6 +1710,68 @@ impl<'a, 'b> Interp<'a, 'b> {
             },
         };
         self.item(bounds, look, shape);
+    }
+
+    // Whether a rectangle is so small that it only ever counts together with
+    // others.
+    fn is_dust(&self, look: u32, r: [f64; 4]) -> bool {
+        let most = DUST_SIDE_MAX * f64::from(self.shared.fine.max(1));
+        let look = &self.batch.looks[look as usize];
+        r[2] - r[0] < most
+            && r[3] - r[1] < most
+            && look.alpha >= 1.0
+            && look.blend == Blend::Normal
+            && look.mask.is_none()
+            && matches!(look.paint, Paint::Solid(_))
+    }
+
+    // Adds the ink of a tiny rectangle to its pixels. Shapes that follow each
+    // other in one color mostly lie side by side, as in a drawing made of
+    // points, so that their ink adds up. Painted one by one they would leave
+    // some of the paper to be seen, however many there are.
+    fn dust(&mut self, bounds: Box4, look: u32, r: [f64; 4]) {
+        let end = self.batch.dots.len() as u32;
+        let goes_on = matches!(
+            self.batch.items.last(),
+            Some(Item { look: l, shape: Shape::Dots(range), .. })
+                if *l == look && range[1] == end && self.dust.0 == (self.batch_id, range[0])
+        );
+        if !goes_on {
+            self.dust.0 = (self.batch_id, end);
+            self.dust.1.clear();
+            self.item(bounds, look, Shape::Dots([end; 2]));
+        }
+        for y in bounds[1]..bounds[3] {
+            for x in bounds[0]..bounds[2] {
+                let share = (overlap(x, r[0], r[2]) * overlap(y, r[1], r[3]));
+                if share <= 0.0 {
+                    continue;
+                }
+                let dots = &mut self.batch.dots;
+                match self.dust.1.entry([x, y]) {
+                    Entry::Occupied(at) => dots[*at.get()].share += share,
+                    Entry::Vacant(at) => {
+                        at.insert(dots.len());
+                        dots.push(Speck { x, y, share });
+                    }
+                }
+            }
+        }
+        let end = self.batch.dots.len() as u32;
+        if let Some(Item {
+            bounds: b,
+            shape: Shape::Dots(range),
+            ..
+        }) = self.batch.items.last_mut()
+        {
+            range[1] = end;
+            *b = [
+                b[0].min(bounds[0]),
+                b[1].min(bounds[1]),
+                b[2].max(bounds[2]),
+                b[3].max(bounds[3]),
+            ];
+        }
     }
 
     // How far a stroke reaches from its path, in pixels.
