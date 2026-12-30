@@ -4,7 +4,8 @@ use crate::filter;
 use crate::func::Functions;
 use crate::obj::{Dict, Obj};
 use pdfc_color::{IccColorSpace, IccTransform, RenderingIntent};
-use std::sync::{Arc, OnceLock};
+use std::borrow::Cow;
+use std::sync::{Arc, LazyLock, OnceLock};
 
 /// Color spaces nested in one another.
 const NESTING_DEPTH_MAX: u32 = 8;
@@ -159,14 +160,19 @@ impl Space {
         Self::load_at(doc, o, resources, 0)
     }
 
-    fn device(name: &[u8]) -> Option<Self> {
-        Some(match name {
-            b"DeviceGray" | b"CalGray" => Self::Gray,
-            b"DeviceRGB" | b"CalRGB" => Self::Rgb,
-            b"DeviceCMYK" | b"CalCMYK" => Self::Cmyk,
-            b"Pattern" => Self::Pattern(None),
+    fn device(name: &[u8]) -> Option<Arc<Self>> {
+        // Pages with a color for every shape ask for them millions of times.
+        static KNOWN: LazyLock<[Arc<Space>; 4]> = LazyLock::new(|| {
+            [Space::Gray, Space::Rgb, Space::Cmyk, Space::Pattern(None)].map(Arc::new)
+        });
+        let i = match name {
+            b"DeviceGray" | b"CalGray" => 0,
+            b"DeviceRGB" | b"CalRGB" => 1,
+            b"DeviceCMYK" | b"CalCMYK" => 2,
+            b"Pattern" => 3,
             _ => return None,
-        })
+        };
+        Some(KNOWN[i].clone())
     }
 
     fn load_at(doc: &Document, o: &Obj, resources: Option<&Dict>, depth: u32) -> Option<Arc<Self>> {
@@ -176,7 +182,7 @@ impl Space {
         let o = doc.resolve(o);
         if let Some(name) = o.name() {
             if let Some(s) = Self::device(name) {
-                return Some(Arc::new(s));
+                return Some(s);
             }
             let spaces = doc.get(resources?, b"ColorSpace");
             let named = spaces.dict()?.raw(name)?;
@@ -264,7 +270,7 @@ impl Space {
                 a.get(1)
                     .and_then(|v| Self::load_at(doc, v, resources, depth + 1)),
             ),
-            name => Self::device(name)?,
+            name => return Self::device(name),
         }))
     }
 
@@ -349,19 +355,19 @@ impl Space {
     }
 
     /// The color a `cs` operator starts with.
-    pub(crate) fn initial(&self) -> Vec<f64> {
+    pub(crate) fn initial(&self) -> Cow<'static, [f64]> {
         match self {
-            Self::Cmyk => vec![0.0, 0.0, 0.0, 1.0],
-            Self::Tint(t) => vec![1.0; t.n],
-            Self::Icc { n: 4, .. } => vec![0.0, 0.0, 0.0, 1.0],
-            Self::Lab { range, .. } => {
-                vec![
-                    0.0,
-                    0.0f64.max(range[0]).min(range[1]),
-                    0.0f64.max(range[2]).min(range[3]),
-                ]
-            }
-            _ => vec![0.0; self.comps()],
+            Self::Gray => Cow::Borrowed(&[0.0]),
+            Self::Rgb => Cow::Borrowed(&[0.0; 3]),
+            Self::Cmyk | Self::Icc { n: 4, .. } => Cow::Borrowed(&[0.0, 0.0, 0.0, 1.0]),
+            Self::Tint(t) => vec![1.0; t.n].into(),
+            Self::Lab { range, .. } => vec![
+                0.0,
+                0.0f64.max(range[0]).min(range[1]),
+                0.0f64.max(range[2]).min(range[3]),
+            ]
+            .into(),
+            _ => vec![0.0; self.comps()].into(),
         }
     }
 
