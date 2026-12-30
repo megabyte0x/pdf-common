@@ -19,6 +19,8 @@ const KEPT_PIXELS_MAX: u64 = 1 << 24;
 /// Bytes of samples kept while an image is painted; larger ones are scaled
 /// as they are read.
 const RAW_BYTES_MAX: usize = 1 << 28;
+/// Bytes of a JPEG 2000 image worth several threads.
+const JPX_SHARED_BYTES_MIN: usize = 16 << 10;
 /// Decoded bytes, and source rows for one on the page, from which on an image
 /// is scaled while it is decoded.
 const SQUEEZED_BYTES_MIN: usize = 1 << 23;
@@ -381,7 +383,11 @@ impl Image {
                 want[1].clamp(1, 1 << 20) as u32,
             ),
             max_memory_bytes: DECODED_BYTES_MAX,
-            threads: 0,
+            threads: if data.len() < JPX_SHARED_BYTES_MIN {
+                1
+            } else {
+                std::thread::available_parallelism().map_or(1, usize::from)
+            },
             apply_palette: !matches!(self.header.space.as_deref(), Some(Space::Indexed { .. })),
         };
         let mut img = pdfc_jpx::decode_image(data, &options).ok()?;
