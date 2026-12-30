@@ -33,8 +33,8 @@ jobs:
   publish:
     name: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && 'Rehearse a publish (uploads nothing)' || 'Publish to crates.io' }}
     runs-on: ubuntu-latest
-    # crates.io asks for a ten-minute pause for each crate it has never seen
-    # once a burst of five is used up, so a release with many new crates can
+    # crates.io asks for pauses once a burst of uploads is used up, long ones
+    # for crates it has never seen, so a release with many new crates can
     # take hours. The script waits and carries on.
     timeout-minutes: 300
     env:
