@@ -41,7 +41,7 @@ transparency and font rules, AES-256 password preparation) are tracked in the
 second table.
 
 <!-- COVERAGE:BEGIN -->
-572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 44%, keep 83%, write 70%**.
+572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 49%, keep 83%, write 72%**.
 
 | Area | What it covers | New objects | Keys added | Keys retired | Read | Keep | Write | Stage |
 | --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
@@ -65,9 +65,9 @@ second table.
 | document-parts | Document parts and the action that goes to one | 2 | 0 | 0 | yes | part | yes | 3, 7 |
 | collections | Portfolio colours, split view, folders; the Flash navigator, retired | 4 | 0 | 14 | yes | part | yes | 3, 7 |
 | requirements | The 24 new requirement types | 25 | 2 | 0 | yes | part | yes | 3, 7 |
-| geospatial | Geospatial measurement and point data | 1 | 2 | 0 | no | yes | no | 7 |
-| 3d | 3D views, nodes, cross sections and measurements, as data | 2 | 7 | 1 | no | yes | no | 7 |
-| rich-media | Projection and RichMedia annotations and the action that drives them | 2 | 0 | 13 | no | yes | no | 7 |
+| geospatial | Geospatial measurement and point data | 1 | 2 | 0 | yes | yes | yes | 7 |
+| 3d | 3D views, nodes, cross sections and measurements, as data | 2 | 7 | 1 | part | yes | part | 7 |
+| rich-media | Projection and RichMedia annotations and the action that drives them | 2 | 0 | 13 | part | yes | part | 7 |
 | forms | XFA, NeedAppearances, paper metadata and submit character sets, retired | 0 | 1 | 16 | yes | yes | yes | 7 |
 | movie-sound | Movie and Sound annotations and actions, retired | 0 | 9 | 88 | n/a | yes | yes | 7 |
 | alternate-presentations | Alternate presentations and NeedsRendering, retired | 0 | 0 | 6 | n/a | part | yes | 3 |
@@ -228,6 +228,38 @@ Limits, all reported or documented:
   before and after our redraw; the other is a list-box test file where ours
   highlights the chosen entries and the original did not. Acrobat was not
   available to compare with.
+
+## 3D, rich media and map data
+
+pdf-common draws no 3D model and plays no film. It treats these objects as
+data: it lists what a document holds, hands out the embedded files, and
+creates the annotations with a plain poster as their appearance.
+
+| Feature | Module | Read | Write | Needs PDF 2.0 |
+| --- | --- | --- | --- | --- |
+| 3D annotations: the model (U3D, PRC, STEP), its named views and their measurements | `media` | `list_media`, `model_data` | `add_3d_annotation` (model and view names) | only for STEP |
+| Rich media annotations: assets, what is played, when | `media` | `list_media`, `asset_data` | `add_rich_media_annotation` | yes |
+| Projection annotations | `media` | `list_media` | `add_projection_annotation` | yes |
+| Viewports with a scale (a plan at 1:100) | `measure` | `read_viewports` | `write_viewports` | no |
+| Viewports with geographic coordinates, and point data | `measure` | `read_viewports`, `read_measure` | `write_viewports`, `measure_dictionary` | yes |
+
+A STEP model declares the ISO/TS 24064 extension in the document and a glTF
+model the ISO/TS 32007 extension, each once.
+
+What is checked and what is not:
+
+- qpdf 12 finds no syntax problems in the files the tests write, and MuPDF
+  1.28 names the annotations 3D, RichMedia and Projection where we put them.
+- No reader that shows 3D or plays rich media was available, and no file from
+  another producer with these objects was at hand. Reading has been tried on
+  our own output and on hand-built layouts (a model behind a reference
+  dictionary, a measurement on a view).
+- Views are written with their name only, so a reader shows each with the
+  model's default camera. Cameras, lighting, render modes, cross sections and
+  3D measurements are read where listed above and never written. The action
+  that sends a command to rich media is kept and not modelled.
+- Nothing projects coordinates: a map's points are stored and returned as
+  given.
 
 ## Brotli streams
 

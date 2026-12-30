@@ -19,9 +19,9 @@ associated-files	Associated files and their file specifications	yes	part	yes	3, 
 document-parts	Document parts and the action that goes to one	yes	part	yes	3, 7
 collections	Portfolio colours, split view, folders; the Flash navigator, retired	yes	part	yes	3, 7
 requirements	The 24 new requirement types	yes	part	yes	3, 7
-geospatial	Geospatial measurement and point data	no	yes	no	7
-3d	3D views, nodes, cross sections and measurements, as data	no	yes	no	7
-rich-media	Projection and RichMedia annotations and the action that drives them	no	yes	no	7
+geospatial	Geospatial measurement and point data	yes	yes	yes	7
+3d	3D views, nodes, cross sections and measurements, as data	part	yes	part	7
+rich-media	Projection and RichMedia annotations and the action that drives them	part	yes	part	7
 forms	XFA, NeedAppearances, paper metadata and submit character sets, retired	yes	yes	yes	7
 movie-sound	Movie and Sound annotations and actions, retired	n/a	yes	yes	7
 alternate-presentations	Alternate presentations and NeedsRendering, retired	n/a	part	yes	3
