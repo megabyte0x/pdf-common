@@ -36,7 +36,7 @@ WHERE = {}
 def run(*a):
     r = subprocess.run([sys.executable, *a], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     say(' '.join(a)); print('\n'.join([l for l in r.stdout.splitlines() if ' bien ' not in l or '%' in l][-60:]), flush=True)
-only = os.environ.get('ONLY', 'pdfjs surprise').split()
+only = os.environ.get('ONLY', 'features surprise').split()
 if 'features' in only:
     run('conforme.py', 'todos', '--semilla', str(SEED)); run('medir/conformidad.py', 'medir', '--lectores', *READERS)
 if 'text' in only:
@@ -54,6 +54,11 @@ if 'pdfjs' in only:
     reales.medir(types.SimpleNamespace(lectores=READERS)); say('pdf.js done')
 if 'surprise' in only:
     d = os.path.join(sorpresa.OUT, str(SEED))
-    if not os.path.exists(os.path.join(d, 'detalle.json')): sorpresa.nueva(types.SimpleNamespace(semilla=SEED))
+    if not os.path.exists(os.path.join(d, 'detalle.json')):
+        child = os.fork()  # it leaves its seed behind as that of the fixed list
+        if child == 0:
+            try: sorpresa.nueva(types.SimpleNamespace(semilla=SEED)); os._exit(0)
+            except BaseException as e: print('new draw failed', repr(e), flush=True); os._exit(1)
+        os.waitpid(child, 0)
     WHERE = reales.cargar_grises(os.path.join(d, 'gris'))
     sorpresa.medir(types.SimpleNamespace(semilla=SEED, lectores=READERS)); say('surprise done')
