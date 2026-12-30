@@ -229,24 +229,40 @@ pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32, coat: u
 /// One color over a row of bytes, by coverage. What rounding takes from a
 /// byte is kept in `lost`, in parts of 256, for the next coat.
 pub(crate) fn exact_rgb(dst: &mut [u8], lost: &mut [i8], cov: &[f32], c: Rgb, alpha: f32) {
-    let c = c.map(|v| v.clamp(0.0, 1.0) * 255.0);
+    let c = parts_of(c);
     for ((d, l), a) in dst
         .chunks_exact_mut(3)
         .zip(lost.chunks_exact_mut(3))
         .zip(cov)
     {
         let k = (a * alpha).min(1.0);
-        if k <= 0.0 {
-            continue;
-        }
-        for i in 0..3 {
-            let v = f32::from(d[i]) + f32::from(l[i]) * (1.0 / 256.0);
-            let v = v + (c[i] - v) * k;
-            let whole = (v + 0.5) as i32 as u8;
-            d[i] = whole;
-            l[i] = ((v - f32::from(whole)) * 256.0) as i32 as i8;
+        if k > 0.0 {
+            exact(d, l, k, c);
         }
     }
+}
+
+/// A color in parts of a 256th of a byte.
+fn parts_of(c: Rgb) -> [f32; 4] {
+    let [r, g, b] = c.map(|v| v.clamp(0.0, 1.0) * (255.0 * 256.0));
+    [r, g, b, 0.0]
+}
+
+#[inline(always)]
+fn exact(d: &mut [u8], l: &mut [i8], k: f32, c: [f32; 4]) {
+    let ([r, g, b], [lr, lg, lb]) = (&mut *d, &mut *l) else {
+        return;
+    };
+    let whole = [*r, *g, *b, 0].map(|v| i32::from(v) << 8);
+    let rest = [*lr, *lg, *lb, 0].map(i32::from);
+    let mut v = [0i32; 4];
+    for i in 0..4 {
+        let old = (whole[i] + rest[i]) as f32;
+        v[i] = (old + (c[i] - old) * k + 0.5) as i32;
+    }
+    // What is over half a byte belongs to the next one.
+    [*r, *g, *b, _] = v.map(|v| ((v + 128) >> 8) as u8);
+    [*lr, *lg, *lb, _] = v.map(|v| v as u8 as i8);
 }
 
 /// A color to paint bytes with.
@@ -344,13 +360,21 @@ pub(crate) fn over_rgb(dst: &mut [u8], cov: &[f32], src: &[Px], alpha: f32) {
 /// One color over single pixels, as [`solid_rgb`] would.
 pub(crate) struct Drops {
     c: Rgb,
+    parts: [f32; 4],
 }
 
 impl Drops {
     pub(crate) fn new(c: Rgb) -> Self {
         Self {
             c: c.map(|v| v.clamp(0.0, 1.0) * 255.0),
+            parts: parts_of(c),
         }
+    }
+
+    /// As [`exact_rgb`] would.
+    #[inline]
+    pub(crate) fn exact(&self, d: &mut [u8], lost: &mut [i8], k: f32) {
+        exact(d, lost, k.min(1.0), self.parts);
     }
 
     pub(crate) fn on(&self, d: &mut [u8], k: f32, coat: u32) {

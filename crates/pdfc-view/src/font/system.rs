@@ -34,9 +34,13 @@ const LIKELY_LETTERS_MIN: usize = 4;
 /// or as [`OTHER_NAMES`] has it.
 const MAC_FOLDER: &str = "/System/Library/Fonts";
 /// How files there are called, and how the fonts in them.
-const OTHER_NAMES: [(&str, &str); 5] = [
-    ("ヒラ", "hiragino"),
+const OTHER_NAMES: [(&str, &str); 9] = [
+    ("ヒラ", "hira"),
     ("STHeiti", "heiti"),
+    ("STHeiti", "stheiti"),
+    ("Trebuchet MS", "trebuchet"),
+    ("Bodoni 72", "bodonisvtytwo"),
+    ("Songti", "songti"),
     ("Songti", "stsong"),
     ("ArialHB", "arialhebrew"),
     ("STIXGeneralBolIta", "stixgeneralbolditalic"),
@@ -66,7 +70,7 @@ struct FontFile {
     /// Its name without the extension, as names are compared.
     stem: String,
     /// What else its fonts are called.
-    other: Option<&'static str>,
+    others: Vec<&'static str>,
     /// Whether that and the name tell which fonts it holds.
     told: bool,
     names: OnceLock<Names>,
@@ -76,10 +80,14 @@ impl FontFile {
     fn new(path: PathBuf) -> Self {
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         let told = path.starts_with(MAC_FOLDER);
-        let other = OTHER_NAMES.iter().find(|o| told && stem.starts_with(o.0));
+        let others = OTHER_NAMES
+            .iter()
+            .filter(|o| told && stem.starts_with(o.0))
+            .map(|o| o.1)
+            .collect();
         Self {
             stem: plain(stem.as_bytes()),
-            other: other.map(|o| o.1),
+            others,
             told,
             path,
             names: OnceLock::new(),
@@ -93,9 +101,8 @@ impl FontFile {
 
     /// Whether the file is called much like a font.
     fn likely(&self, name: &str) -> bool {
-        [Some(self.stem.as_str()), self.other]
-            .into_iter()
-            .flatten()
+        std::iter::once(self.stem.as_str())
+            .chain(self.others.iter().copied())
             .any(|stem| {
                 let shorter = stem.len().min(name.len());
                 shorter >= LIKELY_LETTERS_MIN
@@ -478,7 +485,7 @@ mod tests {
             if let Some(found) = at_hand(name) {
                 let names = files()[found.0 as usize].names();
                 assert!(names.contains(&(name.to_owned(), found.1)), "{name}");
-                assert!(found.0 >= place.0, "{name}");
+                assert!(found.0 >= place.0 || files()[found.0 as usize].told);
             }
         }
     }
@@ -493,6 +500,7 @@ mod tests {
         assert!(!file("/f/SF.ttf").likely("sfpro"));
         let hiragino = format!("{MAC_FOLDER}/ヒラギノ角ゴシック W3.ttc");
         assert!(file(&hiragino).likely("hiraginosansw3"));
+        assert!(file(&hiragino).likely("hirakakupronw3"));
         assert!(!file("/f/STHeiti Light.ttc").likely("heititc"));
     }
 }

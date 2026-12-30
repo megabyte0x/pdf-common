@@ -228,8 +228,7 @@ fn fast_loop(
         macro_rules! literal {
             () => {
                 let value = entry_value(entry);
-                buf[pos] = value as u8;
-                buf[pos + 1] = (value >> 8) as u8;
+                buf[pos..pos + 2].copy_from_slice(&(value as u16).to_le_bytes());
                 pos += 1 + ((entry & DOUBLE_LITERAL) >> 7) as usize;
                 consume!(entry_len(entry));
                 entry = litlen.primary(bitbuf);

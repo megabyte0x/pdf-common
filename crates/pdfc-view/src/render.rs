@@ -198,7 +198,10 @@ struct Stage<'b> {
     // With more of them than this, what is painted is of no use.
     enough: u64,
     queue: Mutex<Queue>,
+    // There is a batch to paint, or there will be none.
     changed: Condvar,
+    // A batch is painted. Only the reader waits for that.
+    painted: Condvar,
     // Painted batches, emptied. Growing new ones means copying them over and
     // over, and each time into memory nobody has touched yet.
     spare: Mutex<Vec<Batch>>,
@@ -241,6 +244,7 @@ impl<'b> Stage<'b> {
             enough,
             queue: Mutex::default(),
             changed: Condvar::new(),
+            painted: Condvar::new(),
             spare: Mutex::default(),
         }
     }
@@ -336,7 +340,7 @@ impl<'b> Stage<'b> {
                 queue.done += 1;
                 let done = queue.jobs.pop_front();
                 drop(queue);
-                self.changed.notify_all();
+                self.painted.notify_one();
                 if let Some(done) = done {
                     self.release(done);
                 }
@@ -492,7 +496,7 @@ impl Press<'_, '_> {
                 stage.release(job);
                 queue = lock(&stage.queue);
             } else {
-                queue = wait(&stage.changed, queue);
+                queue = wait(&stage.painted, queue);
             }
         }
     }
