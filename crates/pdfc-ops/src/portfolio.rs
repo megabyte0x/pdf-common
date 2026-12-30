@@ -31,6 +31,33 @@ struct Moved {
     offset: u32,
 }
 
+/// The collection of one merge input, as far as the merge has to know it
+/// before it copies the first input.
+#[derive(Debug, PartialEq)]
+pub(crate) enum CollectionOf {
+    /// The input is an ordinary document.
+    None,
+    /// The collection dictionary cannot be read.
+    Malformed,
+    Read(Box<Collection>),
+}
+
+impl CollectionOf {
+    pub(crate) fn read(document: &Document<'_>) -> Self {
+        let is_collection = document
+            .catalog()
+            .and_then(|catalog| catalog.get_deref(b"Collection", document)?.as_dict())
+            .is_ok();
+        if !is_collection {
+            return Self::None;
+        }
+        match read_collection(document) {
+            Ok(Some(collection)) => Self::Read(Box::new(collection)),
+            Ok(None) | Err(_) => Self::Malformed,
+        }
+    }
+}
+
 /// The collections of all inputs in one.
 #[derive(Debug)]
 pub(crate) struct Portfolio {
@@ -39,46 +66,43 @@ pub(crate) struct Portfolio {
     /// The inputs that are collections.
     inputs: Vec<usize>,
     moved: Vec<Moved>,
+    /// The new column keys of an input's files.
+    renamed: Vec<(usize, HashMap<String, String>)>,
 }
 
 impl Portfolio {
-    /// Combines the collections of `documents`, when at least two of them
-    /// are collections, and gives the files of the later ones their new
-    /// column keys.
-    pub(crate) fn combine(documents: &mut [Document<'_>]) -> Option<Self> {
-        let is_collection = |document: &Document<'_>| {
-            document
-                .catalog()
-                .and_then(|catalog| catalog.get_deref(b"Collection", document)?.as_dict())
-                .is_ok()
-        };
-        let inputs: Vec<usize> = documents
-            .iter()
-            .enumerate()
-            .filter(|(_, document)| is_collection(document))
-            .map(|(input, _)| input)
+    /// Combines the `collections` of all inputs, in their order, when at
+    /// least two of them are collections.
+    pub(crate) fn combine<'c>(collections: impl Iterator<Item = &'c CollectionOf>) -> Option<Self> {
+        let found = collections.enumerate();
+        let found: Vec<_> = found
+            .filter(|(_, collection)| **collection != CollectionOf::None)
             .collect();
-        if inputs.len() < 2 {
+        if found.len() < 2 {
             return None;
         }
         let mut portfolio = Self {
             collection: None,
-            inputs,
+            inputs: found.iter().map(|(input, _)| *input).collect(),
             moved: Vec::new(),
+            renamed: Vec::new(),
         };
-        portfolio.collection = portfolio.join(documents);
+        portfolio.collection = portfolio.join(&found);
         if portfolio.collection.is_none() {
             // Files keep the folder numbers in their names.
             portfolio.moved.clear();
+            portfolio.renamed.clear();
         }
         Some(portfolio)
     }
 
-    fn join(&mut self, documents: &mut [Document<'_>]) -> Option<Collection> {
+    fn join(&mut self, collections: &[(usize, &CollectionOf)]) -> Option<Collection> {
         let mut joined: Option<Collection> = None;
-        for &input in &self.inputs {
-            let document = &mut documents[input];
-            let mut next = read_collection(document).ok()??;
+        for &(input, collection) in collections {
+            let CollectionOf::Read(collection) = collection else {
+                return None;
+            };
+            let mut next = Collection::clone(collection);
             if next.view == View::Custom {
                 next.view = View::Details;
             }
@@ -92,35 +116,43 @@ impl Portfolio {
                 continue;
             };
             let renamed = join_fields(&mut output.fields, next.fields)?;
-            rename_items(document, &renamed);
+            self.renamed.push((input, renamed));
             self.moved
                 .push(join_folders(&mut output.folders, next.folders, input)?);
         }
         joined
     }
 
-    /// Gives the files of the inputs their new folder numbers, and takes
-    /// the collections out of `levels`, which are not copied one by one.
-    pub(crate) fn move_files(&self, levels: &mut [SourceLevel<'_>]) {
-        for &input in &self.inputs {
-            levels[input].collection = None;
+    /// Gives the files of `document`, which is `input`, their new column
+    /// keys.
+    pub(crate) fn rename_items(&self, input: usize, document: &mut Document<'_>) {
+        if let Some((_, renamed)) = self.renamed.iter().find(|(of, _)| *of == input) {
+            rename_items(document, renamed);
         }
-        for moved in &self.moved {
-            let Some(files) = levels[moved.input].attachments_mut() else {
+    }
+
+    /// Gives the files of `input` their new folder numbers, and takes the
+    /// collection out of its `level`, because collections are not copied
+    /// one by one.
+    pub(crate) fn move_files(&self, input: usize, level: &mut SourceLevel<'_>) {
+        level.collection = None;
+        let Some(moved) = self.moved.iter().find(|moved| moved.input == input) else {
+            return;
+        };
+        let Some(files) = level.attachments_mut() else {
+            return;
+        };
+        for (name, _) in files {
+            let decoded = decode_text(name);
+            let (Some(folder), file) = split_folder_key(&decoded) else {
                 continue;
             };
-            for (name, _) in files {
-                let decoded = decode_text(name);
-                let (Some(folder), file) = split_folder_key(&decoded) else {
-                    continue;
-                };
-                let folder = match moved.root {
-                    Some((from, to)) if from == folder => Some(to),
-                    _ => folder.checked_add(moved.offset),
-                };
-                if let Some(folder) = folder {
-                    *name = encode_text(&folder_key(folder, file));
-                }
+            let folder = match moved.root {
+                Some((from, to)) if from == folder => Some(to),
+                _ => folder.checked_add(moved.offset),
+            };
+            if let Some(folder) = folder {
+                *name = encode_text(&folder_key(folder, file));
             }
         }
     }

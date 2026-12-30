@@ -166,6 +166,18 @@ impl<'a> About<'a> {
         print_ranges(document, value.ok()?, pages)
     }
 
+    /// The same without anything borrowed from the source.
+    pub(crate) fn into_owned(self) -> About<'static> {
+        About {
+            info: self.info.into_owned(),
+            packet: self.packet,
+            viewer: self.viewer.into_owned(),
+            printed: self.printed,
+            settings: self.settings.map(|value| value.map(Object::into_owned)),
+            pages: self.pages,
+        }
+    }
+
     /// `true` when the source has a title.
     fn has_title(&self) -> bool {
         self.info.has(b"Title")

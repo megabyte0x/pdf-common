@@ -153,6 +153,38 @@ impl<'a> Document<'a> {
         Loader::load(bytes, options)
     }
 
+    /// Reads the catalog of a file without the rest of it: a document that
+    /// holds the trailer, the catalog, and the objects that `paths` lead
+    /// to, all as [`Document::load`] would read them. A path is a list of
+    /// keys, the first of the catalog, the next of the dictionary found
+    /// there, and so on; it ends early where a key is missing.
+    ///
+    /// `None` when this takes the full loader: the file is encrypted, or
+    /// damaged where it was read. Damage elsewhere goes unnoticed.
+    ///
+    /// # Examples
+    /// ```
+    /// use pdfc_core::{Dictionary, Document, Object};
+    /// let mut doc = Document::with_version("1.7");
+    /// let language = doc.add_object(Object::string_literal("en"));
+    /// let other = doc.add_object(Object::Integer(1));
+    /// let catalog = doc.add_object(Dictionary::from_iter([
+    ///     ("Type", Object::name("Catalog")),
+    ///     ("Lang", Object::Reference(language)),
+    ///     ("Other", Object::Reference(other)),
+    /// ]));
+    /// doc.trailer.set("Root", catalog);
+    /// let bytes = doc.save();
+    /// let peeked = Document::load_catalog(&bytes, &[&[b"Lang"]]).unwrap();
+    /// assert!(peeked.catalog().is_ok());
+    /// assert!(peeked.get_object(language).is_ok());
+    /// assert!(peeked.get_object(other).is_err());
+    /// ```
+    #[must_use]
+    pub fn load_catalog(bytes: &'a [u8], paths: &[&[&[u8]]]) -> Option<Self> {
+        Loader::peek(bytes, &LoadOptions::default(), paths)
+    }
+
     /// Copies every stream body still borrowed from the input buffer, so
     /// the document can outlive that buffer.
     #[must_use]

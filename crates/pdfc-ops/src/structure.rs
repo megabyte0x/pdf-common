@@ -401,6 +401,19 @@ pub(crate) fn walk_elements(
     Ok((nodes, index_of))
 }
 
+/// The language that `catalog` declares for `document`.
+pub(crate) fn catalog_language(
+    document: &Document<'_>,
+    catalog: &Dictionary<'_>,
+) -> Option<Vec<u8>> {
+    catalog
+        .get_deref(b"Lang", document)
+        .and_then(Object::as_str)
+        .ok()
+        .filter(|language| !language.is_empty())
+        .map(<[u8]>::to_vec)
+}
+
 fn read_facts(document: &Document<'_>, catalog: &Dictionary<'_>, whole: bool) -> Facts {
     let flag = |holder: &[u8], key: &[u8]| {
         catalog
@@ -410,12 +423,7 @@ fn read_facts(document: &Document<'_>, catalog: &Dictionary<'_>, whole: bool) ->
             .unwrap_or(false)
     };
     let mut facts = Facts {
-        language: catalog
-            .get_deref(b"Lang", document)
-            .and_then(Object::as_str)
-            .ok()
-            .filter(|language| !language.is_empty())
-            .map(<[u8]>::to_vec),
+        language: catalog_language(document, catalog),
         suspects: flag(b"MarkInfo", b"Suspects"),
         ..Facts::default()
     };
@@ -470,7 +478,11 @@ pub(crate) struct StructureOutput<'a> {
     outline: ObjectId,
     several: bool,
     top: Vec<ObjectId>,
-    nums: Vec<(i64, Object<'a>)>,
+    /// The parent tree. A long tagged document has a list with every tag
+    /// of every page here, which waits until all inputs are merged, so
+    /// each value is held in PDF syntax: a fraction of the size of an
+    /// array of [`Object`]s.
+    nums: Vec<(i64, Box<[u8]>)>,
     next_key: i64,
     ids: BTreeMap<Vec<u8>, ObjectId>,
     roles: BTreeMap<Vec<u8>, Object<'a>>,
@@ -568,8 +580,8 @@ impl<'a> StructureOutput<'a> {
     /// Source objects that stand for an object the output already has.
     pub(crate) fn shared_ids(
         &self,
-        document: &Document<'a>,
-        source: &SourceStructure<'a>,
+        document: &Document<'_>,
+        source: &SourceStructure<'_>,
     ) -> Vec<(ObjectId, ObjectId)> {
         let mut shared = vec![(source.root, self.wrapper.unwrap_or(self.root))];
         shared.extend(source.outline.root.map(|id| (id, self.outline)));
@@ -587,8 +599,8 @@ impl<'a> StructureOutput<'a> {
     /// need. `new_id` gives the output id of a copied source object.
     pub(crate) fn begin_source(
         &mut self,
-        document: &Document<'a>,
-        source: &SourceStructure<'a>,
+        document: &Document<'_>,
+        source: &SourceStructure<'_>,
         new_id: impl Fn(ObjectId) -> Option<ObjectId>,
     ) -> SourceEdits {
         let mut renames = Renames::default();
@@ -619,7 +631,8 @@ impl<'a> StructureOutput<'a> {
                 value.clone_from(fresh);
             }
             let name = renames.roles.get(name).unwrap_or(name);
-            self.roles.entry(name.clone()).or_insert(target);
+            let entry = self.roles.entry(name.clone());
+            entry.or_insert_with(|| target.into_owned());
         }
         for (name, _) in &source.destinations {
             if self.destinations.contains_key(name) {
@@ -677,7 +690,7 @@ impl<'a> StructureOutput<'a> {
     /// Renames the roles of `source` that would change the meaning of an
     /// element in another input: names mapped differently there, standard
     /// types given another meaning, and names mapped to a renamed one.
-    fn rename_roles(&self, source: &SourceStructure<'a>, renames: &mut Renames) {
+    fn rename_roles(&self, source: &SourceStructure<'_>, renames: &mut Renames) {
         let position = self.facts.len() + 1;
         let own: HashSet<&[u8]> = source
             .roles
@@ -716,7 +729,7 @@ impl<'a> StructureOutput<'a> {
 
     fn add_ids(
         &mut self,
-        source: &SourceStructure<'a>,
+        source: &SourceStructure<'_>,
         new_id: &impl Fn(ObjectId) -> Option<ObjectId>,
         renames: &mut Renames,
     ) {
@@ -745,7 +758,7 @@ impl<'a> StructureOutput<'a> {
     }
 
     /// Applies `edits` to a copy whose references are already remapped.
-    pub(crate) fn edit(edits: &mut SourceEdits, old_id: ObjectId, copy: &mut Object<'a>) {
+    pub(crate) fn edit(edits: &mut SourceEdits, old_id: ObjectId, copy: &mut Object<'_>) {
         Self::renumber(edits, copy);
         if edits.elements.contains(&old_id)
             && let Object::Dictionary(element) = copy
@@ -756,8 +769,8 @@ impl<'a> StructureOutput<'a> {
     }
 
     /// Moves `/StructParent` and `/StructParents` to unused keys.
-    fn renumber(edits: &mut SourceEdits, copy: &mut Object<'a>) {
-        let mut shift = |dict: &mut Dictionary<'a>| {
+    fn renumber<'s>(edits: &mut SourceEdits, copy: &mut Object<'s>) {
+        let mut shift = |dict: &mut Dictionary<'s>| {
             for name in [b"StructParents".as_slice(), b"StructParent"] {
                 let Ok(old) = dict.get(name).and_then(Object::as_i64) else {
                     continue;
@@ -770,7 +783,7 @@ impl<'a> StructureOutput<'a> {
                 }
             }
         };
-        let mut shift_items = |items: &mut Vec<Object<'a>>| {
+        let mut shift_items = |items: &mut Vec<Object<'s>>| {
             for item in items {
                 if let Object::Dictionary(dict) = item {
                     shift(dict);
@@ -794,18 +807,20 @@ impl<'a> StructureOutput<'a> {
     /// are copied. `remap` rewrites references to output ids.
     pub(crate) fn finish_source(
         &mut self,
-        source: SourceStructure<'a>,
+        source: SourceStructure<'_>,
         edits: &SourceEdits,
-        remap: impl Fn(&mut Object<'a>),
+        remap: impl Fn(&mut Object<'_>),
     ) {
         let mut parents = source.parents;
         for old in &edits.used {
-            if let (Some(&key), Some(mut value)) = (edits.keys.get(old), parents.remove(old)) {
+            if let (Some(&key), Some(value)) = (edits.keys.get(old), parents.remove(old)) {
+                let mut value = value.into_owned();
                 remap(&mut value);
-                self.nums.push((key, value));
+                self.nums.push((key, value.to_bytes().into()));
             }
         }
-        for (name, mut value) in source.classes {
+        for (name, value) in source.classes {
+            let mut value = value.into_owned();
             let name = edits.renames.classes.get(&name).cloned().unwrap_or(name);
             if !has_reference(&value) {
                 self.plain_classes.insert(name.clone(), value.clone());
@@ -814,7 +829,8 @@ impl<'a> StructureOutput<'a> {
             rename_uses(&edits.renames, &mut value);
             self.classes.insert(name, value);
         }
-        for (name, mut value) in source.destinations {
+        for (name, value) in source.destinations {
+            let mut value = value.into_owned();
             let renamed = edits.renames.destinations.get(&name).cloned();
             remap(&mut value);
             rename_uses(&edits.renames, &mut value);
@@ -848,7 +864,13 @@ impl<'a> StructureOutput<'a> {
             root.set("K", references(&self.top));
         }
         self.nums.sort_unstable_by_key(|(key, _)| *key);
-        let parents = write_parent_tree(document, std::mem::take(&mut self.nums));
+        // What `to_bytes` wrote always reads back.
+        let entries = std::mem::take(&mut self.nums).into_iter();
+        let entries = entries.map(|(key, value)| {
+            let value = Object::parse(&value).unwrap_or(Object::Null);
+            (key, value)
+        });
+        let parents = write_parent_entries(document, entries);
         root.set("ParentTree", parents);
         root.set("ParentTreeNextKey", self.next_key);
         if !self.roles.is_empty() {
@@ -888,6 +910,15 @@ impl<'a> StructureOutput<'a> {
         }
         self.write_outline(document, catalog);
         self.write_facts(catalog);
+    }
+
+    /// The first and last bookmark of the input added last, if it has any
+    /// (else of an earlier one). They are chained by
+    /// [`StructureOutput::write`], so they must still be in the output
+    /// document then.
+    pub(crate) fn last_chain_ends(&self) -> impl Iterator<Item = ObjectId> {
+        let last = self.chains.last();
+        last.into_iter().flat_map(|&(first, last)| [first, last])
     }
 
     fn write_outline(&self, document: &mut Document<'a>, catalog: &mut Dictionary<'a>) {
@@ -1035,9 +1066,17 @@ pub fn write_parent_tree<'a>(
     entries: Vec<(i64, Object<'a>)>,
 ) -> ObjectId {
     debug_assert!(entries.is_sorted_by(|a, b| a.0 < b.0));
+    write_parent_entries(document, entries.into_iter())
+}
+
+/// As [`write_parent_tree`], for entries made one at a time.
+fn write_parent_entries<'a>(
+    document: &mut Document<'a>,
+    entries: impl ExactSizeIterator<Item = (i64, Object<'a>)>,
+) -> ObjectId {
     let split = entries.len() > PARENT_TREE_LEAF_ENTRIES;
     let mut kids = Vec::with_capacity(entries.len() / PARENT_TREE_LEAF_ENTRIES + 1);
-    let mut entries = entries.into_iter().peekable();
+    let mut entries = entries.peekable();
     // Every pass takes at least one entry, except the only pass of an empty tree.
     loop {
         let first = entries.peek().map_or(0, |(key, _)| *key);

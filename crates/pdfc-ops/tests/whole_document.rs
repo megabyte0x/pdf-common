@@ -22,7 +22,9 @@ use pdfc_ops::collection::{
     read_collection, read_items, write_collection, write_items,
 };
 use pdfc_ops::doc::save;
-use pdfc_ops::merge::{MergeNoteKind, MergeOptions, merge_pdfs, merge_pdfs_with};
+use pdfc_ops::merge::{
+    MergeNoteKind, MergeOptions, Merged, merge_fetched, merge_pdfs, merge_pdfs_with,
+};
 use pdfc_ops::metadata::{read_info, read_object_xmp, read_xmp, set_info, set_object_xmp, set_xmp};
 use pdfc_ops::split::extract_pages;
 use pdfc_ops::subset::PageSubsetter;
@@ -52,8 +54,21 @@ fn catalog<'d>(doc: &'d mut Document<'static>) -> &'d mut Dictionary<'static> {
     doc.get_dictionary_mut(id).unwrap()
 }
 
+/// Merges `inputs`, and checks that a merge that reads them one at a time
+/// gives the same.
+fn merged_with_notes(inputs: &[&[u8]]) -> Merged {
+    let options = MergeOptions::default();
+    let result = merge_pdfs_with(inputs, &options).unwrap();
+    let mut written = Vec::new();
+    let fetch = |input: usize| Ok(inputs[input].to_vec());
+    let notes = merge_fetched(inputs.len(), fetch, &options, &mut written).unwrap();
+    assert_eq!(notes, result.notes);
+    assert!(written == result.bytes);
+    result
+}
+
 fn merged(inputs: &[&[u8]]) -> Document<'static> {
-    load(&merge_pdfs(inputs).unwrap())
+    load(&merged_with_notes(inputs).bytes)
 }
 
 /// The pages at `pages`, by each of the two page extractors.
@@ -419,6 +434,26 @@ fn the_open_action_of_the_first_input_is_kept() {
     }
 }
 
+/// The destination is an object of its own, which is written out long
+/// before the catalog.
+#[test]
+fn an_open_destination_without_its_page_is_left_out() {
+    let opening = |target: fn(&mut Document<'static>) -> Object<'static>| {
+        made("1.7", 2, move |doc| {
+            let target = target(doc);
+            let destination = Object::Array(vec![target, name("Fit")]);
+            let destination = doc.add_object(destination);
+            catalog(doc).set("OpenAction", destination);
+        })
+    };
+    let kept = opening(|doc| Object::Reference(page(doc, 1)));
+    let lost = opening(|_| Object::Reference((9000, 0)));
+    let view = vec![name("Fit")];
+    assert_eq!(opens_at(&merged(&[&kept, &lost])), Some((1, view)));
+    let doc = merged(&[&lost, &kept]);
+    assert!(!doc.catalog().unwrap().has(b"OpenAction"));
+}
+
 #[test]
 fn scripts_run_for_the_first_input_and_not_for_parts() {
     let scripted: Edit = |doc| {
@@ -620,7 +655,7 @@ fn several_portfolios_become_one() {
         &b_names.each_ref().map(String::as_str),
         ItemValue::Number(7.0),
     );
-    let result = merge_pdfs_with(&[&a, &b], &MergeOptions::default()).unwrap();
+    let result = merged_with_notes(&[&a, &b]);
     assert_eq!(result.notes, []);
     let doc = load(&result.bytes);
     let collection = read_collection(&doc).unwrap().unwrap();
@@ -690,7 +725,7 @@ fn portfolios_that_cannot_be_joined_keep_their_files() {
     let files = dict([("Folders", Object::Reference(id))]);
     root.set("Collection", files);
     let broken = save(&broken);
-    let result = merge_pdfs_with(&[&a, &broken], &MergeOptions::default()).unwrap();
+    let result = merged_with_notes(&[&a, &broken]);
     let kinds: Vec<_> = result.notes.iter().map(|n| (n.input, n.kind)).collect();
     let removed = MergeNoteKind::CollectionRemoved;
     assert_eq!(kinds, [(0, removed), (1, removed)]);

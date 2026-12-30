@@ -414,7 +414,7 @@ struct Tags<'a> {
 
 impl<'a> Tags<'a> {
     fn write(mut self, plan: &Plan<'a>, output: &mut Document<'a>, catalog: &mut Dictionary<'a>) {
-        let remap = |value: &mut Object<'a>| remap_references(value, &plan.id_map);
+        let remap = |value: &mut Object<'_>| remap_references(value, &plan.id_map);
         self.structure
             .finish_source(self.selection.structure, &self.edits, remap);
         self.structure.write(output, catalog);

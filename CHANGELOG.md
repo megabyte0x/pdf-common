@@ -6,6 +6,8 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 
 ### Added
 
+- **Merging with little memory.** `merge_files` reads the inputs one at a time and writes the result as it is made; `merge_fetched` does the same for inputs from anywhere, and `merge_pdfs_to` for inputs in memory. One merge of 589 files (290 MB) peaks at 72 MB instead of 1.2 GB, with the same result as `merge_pdfs`.
+- In `pdfc-core`: `ObjectWriter` writes a PDF one object at a time, `Document::load_catalog` reads the catalog of a file without the rest, and `Object::parse` reads one object.
 - **Merging and splitting keep what a document says about itself.** Title, author and other document information, XMP metadata, viewer preferences, page mode and layout, and language. A merge takes information and metadata from the first input with a title, and preferences where all inputs agree. Claims that hold for one file only, such as a PDF/A identifier, are left out.
 - **Merging keeps portfolios.** Several collections become one, with the columns and folders of all.
 - **Merging keeps the open action** of the first input, and every article thread.
@@ -13,11 +15,14 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 
 ### Changed
 
+- `merge_pdfs` holds the parsed objects of one input at a time instead of all inputs. The objects of a merged file come in another order than before.
+- A parsed `Document` takes about 30% less memory, and loading takes about 14% fewer instructions.
 - Files made by merging or splitting now hold the author and other information of their source, which they did not before. Use `metadata::clear_info` and `metadata::remove_xmp` where that is not wanted.
 
 ### Fixed
 
 - `viewer::read_viewer_preferences` reads preferences that are stored as references.
+- An entry whose name is empty keeps its value when a document is saved. Some checkboxes use such a name for one of their states.
 
 ## 0.1.1
 
