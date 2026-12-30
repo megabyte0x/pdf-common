@@ -1697,7 +1697,7 @@ fn across_rgb(x: &Spans, src: &[f32], out: &mut [u8]) {
     }
     for (o, &(first, len, at)) in out.as_chunks_mut::<3>().0.iter_mut().zip(&x.sources) {
         let (first, len) = (first as usize, len as usize);
-        let p = &src[first * 3..(first + len) * 3 + 1];
+        let p = &src[first * 3..=(first + len) * 3];
         let mut sum = [0.5f32; 4];
         if len == 1 {
             for (s, v) in sum.iter_mut().zip(p) {

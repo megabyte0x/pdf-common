@@ -131,13 +131,12 @@ impl Pen {
         s.fill(&outline.verbs, &outline.pts, &m, false);
         self.edges = s.edges;
         let edges = [from, self.edges.len() as u32];
-        let _outline = outline.clone();
         self.traced.insert(
             key,
             Traced {
                 edges,
                 bounds,
-                _outline,
+                _outline: outline.clone(),
             },
         );
         (edges, bounds)

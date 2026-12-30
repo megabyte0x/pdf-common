@@ -1302,3 +1302,31 @@ fn convert_u8_is_independent_of_chunking() -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// Some profiles in old PDF files have tags that do not start on a multiple
+/// of four, which readers put up with.
+#[test]
+fn icc_transform_reads_unaligned_tags() -> Result<(), Error> {
+    let whole = include_bytes!("data/rgb_lut8_xyz.icc");
+    let count = word(whole, 128);
+    let start = 132 + 12 * count;
+    let mut moved = whole[..start].to_vec();
+    moved.extend_from_slice(&[0; 2]);
+    moved.extend_from_slice(&whole[start..]);
+    for i in 0..count {
+        let at = 132 + 12 * i + 4;
+        let offset = word(whole, at) as u32 + 2;
+        moved[at..at + 4].copy_from_slice(&offset.to_be_bytes());
+    }
+    let size = moved.len() as u32;
+    moved[..4].copy_from_slice(&size.to_be_bytes());
+    let intent = RenderingIntent::RelativeColorimetric;
+    let (a, b) = (
+        IccTransform::parse(whole, intent)?,
+        IccTransform::parse(&moved, intent)?,
+    );
+    for c in [[0.1, 0.5, 0.9], [0.8, 0.2, 0.4]] {
+        assert_eq!(a.to_srgb(&c)?, b.to_srgb(&c)?);
+    }
+    Ok(())
+}
