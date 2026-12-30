@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15, macos-latest]
+        os: [macos-latest]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -26,6 +26,7 @@ jobs:
             target/pdf-arena/arena
             target/pdf-arena/venv
             target/pdf-arena/build
+            target/pdf-arena/readers
           key: lab-${{ matrix.os }}-${{ github.sha }}
           restore-keys: lab-${{ matrix.os }}-
       - run: bash lab/run.sh

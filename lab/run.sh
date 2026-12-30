@@ -1,21 +1,24 @@
 set -u
-sysctl -n machdep.cpu.brand_string hw.ncpu hw.perflevel0.logicalcpu hw.perflevel1.logicalcpu hw.memsize hw.pagesize 2>/dev/null
-ARENA=target/pdf-arena/arena
-PY=target/pdf-arena/venv/bin/python
-if [ ! -d $ARENA/medir ]; then
-  git init -q $ARENA
-  git -C $ARENA fetch -q --depth 1 https://github.com/devruso-php-caca/pdf-arena.git d3f74f60f3a176f4cf82412c42544994e88bfb4b
-  git -C $ARENA -c advice.detachedHead=false checkout -q FETCH_HEAD
-fi
+sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+ARENA=$PWD/target/pdf-arena/arena; PY=$PWD/target/pdf-arena/venv/bin/python
+[ -d $ARENA/medir ] || { git init -q $ARENA; git -C $ARENA fetch -q --depth 1 https://github.com/devruso-php-caca/pdf-arena.git d3f74f60f3a176f4cf82412c42544994e88bfb4b; git -C $ARENA -c advice.detachedHead=false checkout -q FETCH_HEAD; }
+cp crates/pdfc-arena/entry/pdf-common.json $ARENA/medir/contrincantes/
 [ -x $PY ] || { python3 -m venv target/pdf-arena/venv; $PY -m pip install -q numpy; }
-F=$ARENA/out/singularidad_abismo.pdf
-[ -f $F ] || (cd $ARENA && time ../../../$PY generar.py abismo --semilla 4242 | tail -1)
-export CARGO_TARGET_DIR=target/pdf-arena/build CARGO_PROFILE_RELEASE_DEBUG=1 RUSTFLAGS="-C target-cpu=native"
+for m in abismo helipuerto; do [ -f $ARENA/out/singularidad_$m.pdf ] || (cd $ARENA && $PY generar.py $m --semilla 4242 >/dev/null); done
+mkdir -p $ARENA/lectores/bin
+if [ ! -x $ARENA/lectores/bin/emipdf ]; then
+  L=$PWD/target/pdf-arena/readers; mkdir -p $L; cd $L
+  [ -f mupdf/build/release/libmupdf.a ] || { git clone -q --depth 1 --branch 1.28.7 --recurse-submodules --shallow-submodules https://github.com/ArtifexSoftware/mupdf.git; make -C mupdf -j3 build=release libs >/tmp/mu.log 2>&1 || tail -5 /tmp/mu.log; }
+  git clone -q --depth 1 --branch v1.2.0 https://github.com/emidevv/emipdf.git
+  make -C emipdf -j3 MUPDF=$L/mupdf LIBDIR=$L/mupdf/build/release >/tmp/emi.log 2>&1 || tail -5 /tmp/emi.log
+  cp emipdf/emipdf $ARENA/lectores/bin/emipdf; cd - >/dev/null
+fi
+export CARGO_TARGET_DIR=$PWD/target/pdf-arena/build CARGO_PROFILE_RELEASE_DEBUG=1 RUSTFLAGS="-C target-cpu=native"
 cargo build --release --locked -p pdfc-arena 2>&1 | tail -1
-B=target/pdf-arena/build/release/pdfc-arena
-one() { "$@" $F 992 /tmp/x 1 | grep '"n":1' | sed 's/.*"s":\([0-9.]*\).*/\1/'; }
-for t in 0 1 2 3 4 6; do echo "threads $t: $(for i in 1 2 3 4 5; do PDFC_THREADS=$t one $B; done | tr '\n' ' ')"; done
-/usr/bin/time -l $B $F 992 /tmp/x 1
-sudo -n true && echo sudo
-(sample pdfc-arena 2 1 -wait -mayDie -file /tmp/s.txt >/dev/null 2>&1 &) ; sleep 1; $B $F 992 /tmp/x 1 | tail -1; sleep 4
-grep -v '^ *$' /tmp/s.txt | cut -c1-230 | head -400
+B=$CARGO_TARGET_DIR/release/pdfc-arena; rm -f $ARENA/lectores/bin/pdf-common; cp $B $ARENA/lectores/bin/pdf-common
+F=$ARENA/out/singularidad_abismo.pdf
+for t in 1 3; do
+(sample pdfc-arena 6 1 -wait -mayDie -file /tmp/s$t.txt >/dev/null 2>&1 &) ; sleep 1; PDFC_THREADS=$t $B $F 992 /tmp/x 1 | tail -1; sleep 6
+echo "== top of stack, $t threads"; sed -n '/Sort by top of stack/,/Binary Images/p' /tmp/s$t.txt | head -45 | sed -E 's/_R[A-Za-z0-9]*[0-9]+(pdfc_view|pdfc_flate|std|core|alloc)/\1/; s/Nt[A-Z][a-z0-9]*//g' | cut -c1-150
+done
+$PY lab/mac.py
