@@ -92,6 +92,7 @@ mod filters;
 mod incremental;
 mod lexer;
 mod object;
+mod object_writer;
 mod parser;
 mod reader;
 mod stream;
@@ -105,6 +106,7 @@ pub use encryption::write::{EncryptionAlgorithm, EncryptionSettings, Permissions
 pub use encryption::{DecryptionInfo, PasswordKind};
 pub use error::{Error, Result};
 pub use object::{Object, ObjectId, StringFormat};
+pub use object_writer::ObjectWriter;
 pub use parser::DEFAULT_MAX_NESTING;
 pub use reader::LoadOptions;
 pub use stream::{DEFAULT_MAX_DECODED_STREAM, DecodeOptions, Decoded, Stream};

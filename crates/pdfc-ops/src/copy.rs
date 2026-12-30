@@ -2,8 +2,9 @@
 //! Shared by [`crate::merge`] and [`crate::split`].
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Write;
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId};
+use pdfc_core::{Dictionary, Document, Object, ObjectId, ObjectWriter};
 
 use crate::level::{LevelEdits, LevelOutput, NamedUses, SourceLevel, collect_named_uses};
 use crate::merge::{MergeError, MergeNoteKind, NamedDestinations};
@@ -54,6 +55,9 @@ impl<'s> Source<'s> {
 /// Accumulates copied pages and writes the final document.
 pub(crate) struct OutputBuilder<'a> {
     objects: Vec<(ObjectId, Object<'a>)>,
+    /// How many of `objects` stayed behind when the others were written
+    /// out (see [`OutputBuilder::flush_to`]); they come first.
+    held: usize,
     next_object_number: u32,
     page_ids: Vec<ObjectId>,
     /// Combined tags, when the inputs are tagged.
@@ -115,18 +119,11 @@ impl Declared {
     }
 }
 
-/// What a finished output consists of.
-pub(crate) struct Finished {
-    /// The serialised document.
-    pub(crate) bytes: Vec<u8>,
-    /// What changed on the way, by input.
-    pub(crate) notes: Vec<(usize, MergeNoteKind)>,
-}
-
 impl<'a> OutputBuilder<'a> {
     pub(crate) fn new() -> Self {
         Self {
             objects: Vec::new(),
+            held: 0,
             next_object_number: 3,
             page_ids: Vec::new(),
             structure: None,
@@ -499,12 +496,112 @@ impl<'a> OutputBuilder<'a> {
     }
 
     /// Adds the page tree and catalog and serialises the document compactly.
-    pub(crate) fn finish(self, version: String) -> Vec<u8> {
-        self.finish_with_notes(version).bytes
+    pub(crate) fn finish(mut self, version: String) -> Result<Vec<u8>, MergeError> {
+        let content = |(_, object): &(ObjectId, Object<'_>)| match object {
+            Object::Stream(stream) => stream.content.len(),
+            _ => 0,
+        };
+        let content: usize = self.objects.iter().map(content).sum();
+        let target = Vec::with_capacity(content + self.objects.len() * 64 + 1024);
+        let mut writer = ObjectWriter::new(target, &version).map_err(write_error)?;
+        let with_parts = !self.declared.with_parts.is_empty();
+        self.flush_to(&mut writer, with_parts)?;
+        Ok(self.finish_to(writer, version)?.0)
     }
 
-    /// As [`OutputBuilder::finish`], with what changed on the way.
-    pub(crate) fn finish_with_notes(self, version: String) -> Finished {
+    /// Writes the objects copied so far to `writer` and forgets them, so
+    /// that a merge of many inputs holds the objects of one input at a
+    /// time. Streams are written in full and the other objects are packed
+    /// into object streams, as [`Document::save_modern`] does.
+    ///
+    /// The objects that the end of the output still changes stay behind:
+    /// the first and last bookmark of every input, which are chained when
+    /// all inputs are known, and with `keep_plain` every object that is
+    /// not a stream (the document parts are written again at the end from
+    /// the pages and parts of all inputs).
+    pub(crate) fn flush_to<W: Write>(
+        &mut self,
+        writer: &mut ObjectWriter<W>,
+        keep_plain: bool,
+    ) -> Result<(), MergeError> {
+        debug_assert!(self.held <= self.objects.len());
+        let mut fresh = self.objects.split_off(self.held);
+        // The objects were copied in the order of a hash map. Sorted, the
+        // same inputs always give the same file.
+        fresh.sort_unstable_by_key(|(id, _)| *id);
+        let chains = self.level.iter().flat_map(LevelOutput::chain_ends);
+        let tagged = self.structure.iter().flat_map(StructureOutput::chain_ends);
+        let ends: HashSet<ObjectId> = chains.chain(tagged).collect();
+        for (id, object) in fresh {
+            let is_stream = matches!(object, Object::Stream(_));
+            if !is_stream && (keep_plain || id.1 != 0 || ends.contains(&id)) {
+                self.objects.push((id, object));
+                continue;
+            }
+            self.write_out(writer, id, &object)?;
+        }
+        self.held = self.objects.len();
+        Ok(())
+    }
+
+    /// Writes one finished object: a stream in full, any other object
+    /// into the object stream being collected.
+    fn write_out<W: Write>(
+        &mut self,
+        writer: &mut ObjectWriter<W>,
+        id: ObjectId,
+        object: &Object<'_>,
+    ) -> Result<(), MergeError> {
+        if id.1 != 0 || matches!(object, Object::Stream(_)) {
+            return writer.write_object(id, object).map_err(write_error);
+        }
+        writer.pack_object(id.0, object).map_err(write_error)?;
+        if writer.packed_objects() == ObjectWriter::<W>::PACKED_OBJECTS_MAX {
+            let container = self.alloc_id()?;
+            writer.flush_packed(container.0).map_err(write_error)?;
+        }
+        Ok(())
+    }
+
+    /// Ends an output written with [`OutputBuilder::flush_to`]: adds the
+    /// page tree, the catalog and the document-level data, writes them
+    /// with the objects that stayed behind, and ends the file. `version`
+    /// is the one `writer` was started with: which declarations the
+    /// catalog may hold depends on it. Returns what changed on the way, by
+    /// input.
+    pub(crate) fn finish_to<W: Write>(
+        mut self,
+        mut writer: ObjectWriter<W>,
+        version: String,
+    ) -> Result<(W, Vec<(usize, MergeNoteKind)>), MergeError> {
+        let (merged, notes, next) = self.assemble_parts(version);
+        self.next_object_number = next;
+        for (&id, object) in &merged.objects {
+            self.write_out(&mut writer, id, object)?;
+        }
+        let container = self.alloc_id()?;
+        writer.flush_packed(container.0).map_err(write_error)?;
+        let xref = self.alloc_id()?;
+        let trailer = Dictionary::from_iter([("Root", Object::Reference(CATALOG_ID))]);
+        let target = writer.finish(&trailer, xref.0).map_err(write_error)?;
+        Ok((target, notes))
+    }
+
+    /// The document of everything this builder still holds, with the page
+    /// tree, the catalog and the document-level data added; what changed
+    /// on the way, by input; and the first object number that is free.
+    fn assemble_parts(
+        &mut self,
+        version: String,
+    ) -> (Document<'a>, Vec<(usize, MergeNoteKind)>, u32) {
+        let this = std::mem::replace(self, Self::new());
+        let (merged, notes) = this.assemble(version);
+        let last = merged.objects.keys().next_back().map_or(0, |id| id.0);
+        let next = merged.max_id.max(last).saturating_add(1);
+        (merged, notes, next)
+    }
+
+    fn assemble(self, version: String) -> (Document<'a>, Vec<(usize, MergeNoteKind)>) {
         let mut merged = Document::with_version(version);
         merged.objects.extend(self.objects);
         merged.max_id = self.next_object_number.saturating_sub(1);
@@ -539,11 +636,13 @@ impl<'a> OutputBuilder<'a> {
         let without_parts = self.declared.write(&mut merged, &self.page_ids);
         let removed = MergeNoteKind::DocumentPartsRemoved;
         notes.extend(without_parts.into_iter().map(|input| (input, removed)));
-        Finished {
-            bytes: merged.save_modern(),
-            notes,
-        }
+        (merged, notes)
     }
+}
+
+/// A failed write to the target of a merge.
+fn write_error(error: pdfc_core::Error) -> MergeError {
+    MergeError::Invalid(format!("the merged PDF could not be written: {error}"))
 }
 
 /// Objects never copied: the catalog, every page-tree ancestor of a page,

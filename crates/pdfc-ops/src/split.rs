@@ -111,7 +111,7 @@ impl<'a> PageExtractor<'a> {
                 let mut output = OutputBuilder::new();
                 let named = NamedDestinations::Refused;
                 output.append_pages(document, pages, &selected, named, parts.as_ref())?;
-                Ok(output.finish(self.version.clone()))
+                output.finish(self.version.clone())
             }
             Source::Tagged(subsetter) => {
                 let indices: Vec<usize> = indices.iter().map(|&index| index as usize).collect();

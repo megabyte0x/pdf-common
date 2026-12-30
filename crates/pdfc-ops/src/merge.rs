@@ -85,17 +85,19 @@
 //! and structure elements that are not indirect objects.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
+use std::io::Write;
+use std::path::Path;
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId};
+use pdfc_core::{Dictionary, Document, Object, ObjectId, ObjectWriter};
 
 use crate::copy::{OutputBuilder, push_reversed};
 use crate::doc::{SignaturePolicy, catalog_id, is_signed, remove_signatures};
 pub use crate::level::{MERGE_FORM_FIELDS_MAX, MERGE_LAYERS_MAX, MERGE_OUTLINE_ITEMS_MAX};
-use crate::level::{SourceLevel, has_document_level};
-use crate::part_pages::{self, PartNodes};
-use crate::structure::{SourceStructure, is_tagged};
+use crate::level::{SourceLevel, base_of, has_document_level};
+use crate::part_pages::{self, PartNodes, declares_parts};
+use crate::structure::{SourceStructure, catalog_language, is_tagged};
 use crate::support::{
     PageTreeError, StructuralProblem, collect_ordered_pages, collect_pages_leniently,
     object_accounting_is_complete, resolve,
@@ -244,112 +246,386 @@ pub fn merge_pdfs(inputs: &[&[u8]]) -> Result<Vec<u8>, MergeError> {
 /// assert!(matches!(merge_pdfs_with(&[], &options), Err(MergeError::Invalid(_))));
 /// ```
 pub fn merge_pdfs_with(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merged, MergeError> {
-    if inputs.is_empty() {
+    // The result is about as long as the inputs together. Reserved once,
+    // the buffer is not copied while it grows.
+    let total = inputs.iter().map(|input| input.len()).sum();
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve(total)
+        .map_err(|_| MergeError::Invalid("cannot allocate the merged PDF".to_string()))?;
+    let notes = merge_pdfs_to(inputs, options, &mut bytes)?;
+    Ok(Merged { bytes, notes })
+}
+
+/// As [`merge_pdfs_with`], but writes the merged PDF to `target` piece by
+/// piece instead of returning it, so that the result is never held in
+/// memory. Returns the notes.
+///
+/// `target` receives many small writes: wrap a file in a
+/// [`std::io::BufWriter`]. Inputs are checked when their turn comes, so
+/// after an error `target` may have received the beginning of a file that
+/// is not a complete PDF: discard it.
+///
+/// # Errors
+/// As [`merge_pdfs_with`]; [`MergeError::Invalid`] also when `target`
+/// fails.
+///
+/// # Examples
+/// ```
+/// use pdfc_ops::merge::{MergeError, MergeOptions, merge_pdfs_to};
+/// let mut merged = Vec::new();
+/// let result = merge_pdfs_to(&[], &MergeOptions::default(), &mut merged);
+/// assert!(matches!(result, Err(MergeError::Invalid(_))));
+/// assert!(merged.is_empty());
+/// ```
+pub fn merge_pdfs_to<W: Write>(
+    inputs: &[&[u8]],
+    options: &MergeOptions,
+    target: W,
+) -> Result<Vec<MergeNote>, MergeError> {
+    let source = InMemory {
+        inputs,
+        options: *options,
+        parsed: Kept::up_to(DAMAGED_BYTES_KEPT_MAX),
+    };
+    merge_loaded(inputs.len(), source, target)
+}
+
+/// Merges `count` inputs that `fetch` reads one at a time (it gets the
+/// position of the input, 0-based, and returns the complete file), and
+/// writes the merged PDF to `target` piece by piece. Neither the inputs
+/// nor the result are held in memory together: the merge holds one input
+/// at a time, and a few small ones.
+///
+/// Every input is fetched once to see what the merge has to carry, and
+/// most are fetched a second time when their turn comes to be copied, so
+/// `fetch` must return the same bytes each time. The result is the one
+/// [`merge_pdfs_with`] gives for the same inputs.
+///
+/// `target` is written to as by [`merge_pdfs_to`].
+///
+/// # Errors
+/// As [`merge_pdfs_to`]; [`MergeError::Invalid`] also when `fetch` fails.
+///
+/// # Examples
+/// ```
+/// use pdfc_ops::merge::{MergeError, MergeOptions, merge_fetched};
+/// let fetch = |_input: usize| -> std::io::Result<Vec<u8>> { unreachable!() };
+/// let result = merge_fetched(0, fetch, &MergeOptions::default(), Vec::new());
+/// assert!(matches!(result, Err(MergeError::Invalid(_))));
+/// ```
+pub fn merge_fetched<W: Write>(
+    count: usize,
+    fetch: impl FnMut(usize) -> std::io::Result<Vec<u8>>,
+    options: &MergeOptions,
+    target: W,
+) -> Result<Vec<MergeNote>, MergeError> {
+    let source = Fetched {
+        fetch,
+        options: *options,
+        read: Kept::up_to(FETCHED_BYTES_KEPT_MAX),
+    };
+    merge_loaded(count, source, target)
+}
+
+/// Merges the files at `paths` into `target`: [`merge_fetched`] with
+/// inputs read from the file system.
+///
+/// # Errors
+/// As [`merge_fetched`].
+///
+/// # Examples
+/// ```
+/// use pdfc_ops::merge::{MergeError, MergeOptions, merge_files};
+/// let paths: [&str; 0] = [];
+/// let result = merge_files(&paths, &MergeOptions::default(), Vec::new());
+/// assert!(matches!(result, Err(MergeError::Invalid(_))));
+/// ```
+pub fn merge_files<P: AsRef<Path>, W: Write>(
+    paths: &[P],
+    options: &MergeOptions,
+    target: W,
+) -> Result<Vec<MergeNote>, MergeError> {
+    merge_fetched(
+        paths.len(),
+        |input| std::fs::read(&paths[input]),
+        options,
+        target,
+    )
+}
+
+/// Raw inputs of [`merge_fetched`] stay in memory between the look at all
+/// inputs and their copy while they are together at most this long, which
+/// saves reading small inputs twice.
+const FETCHED_BYTES_KEPT_MAX: usize = 4 << 20;
+
+/// Damaged inputs, which cannot be looked at without parsing all of them,
+/// stay parsed until their copy while they are together at most this long.
+const DAMAGED_BYTES_KEPT_MAX: usize = 4 << 20;
+
+/// What the facts of an input are read from (see [`InputFacts`]).
+const FACT_PATHS: [&[&[u8]]; 4] = [
+    &[b"Version"],
+    &[b"Lang"],
+    &[b"URI", b"Base"],
+    &[b"StructTreeRoot"],
+];
+
+/// What a merge has to know of every input before it copies the first.
+#[derive(Debug, PartialEq, Eq)]
+struct InputFacts {
+    version: String,
+    /// The catalog holds data that only the document-level path carries.
+    document_level: bool,
+    /// The catalog language, for a tagged input.
+    tagged: Option<Option<Vec<u8>>>,
+    /// The base address of relative links.
+    base: Option<Vec<u8>>,
+    /// The catalog names a tree of document parts.
+    parts: bool,
+}
+
+impl InputFacts {
+    /// The facts of a loaded input. Everything here comes from the
+    /// catalog and [`FACT_PATHS`], so that it can be read without loading
+    /// the whole input.
+    fn read(document: &Document<'_>) -> Self {
+        let catalog = document.catalog().ok();
+        let language = |catalog| catalog_language(document, catalog);
+        Self {
+            version: document.effective_version().to_string(),
+            document_level: has_document_level(document),
+            tagged: is_tagged(document).then(|| catalog.and_then(language)),
+            base: base_of(document),
+            parts: declares_parts(document),
+        }
+    }
+
+    /// The facts of the input `bytes`, without loading all of it; `None`
+    /// for an input that needs repair or is encrypted.
+    fn peek(bytes: &[u8]) -> Option<Self> {
+        let mut document = Document::load_catalog(bytes, &FACT_PATHS)?;
+        settle_structure_root(&mut document);
+        Some(Self::read(&document))
+    }
+}
+
+/// The notes on one input while it is loaded.
+type LoadNotes = Vec<MergeNoteKind>;
+
+/// The inputs of a merge. The merge asks for the facts of each input in
+/// order, and then for each document in order.
+trait Inputs<'a> {
+    fn facts(&mut self, input: usize) -> Result<InputFacts, MergeError>;
+    fn document(&mut self, input: usize, notes: &mut LoadNotes)
+    -> Result<Document<'a>, MergeError>;
+}
+
+/// Inputs that are in memory.
+struct InMemory<'a, 'i> {
+    inputs: &'i [&'a [u8]],
+    options: MergeOptions,
+    /// Damaged inputs that are parsed already.
+    parsed: Kept<(Document<'a>, LoadNotes)>,
+}
+
+impl<'a> Inputs<'a> for InMemory<'a, '_> {
+    fn facts(&mut self, input: usize) -> Result<InputFacts, MergeError> {
+        let bytes = self.inputs[input];
+        if let Some(facts) = InputFacts::peek(bytes) {
+            return Ok(facts);
+        }
+        let mut notes = LoadNotes::new();
+        let document = load_for_merge(bytes, self.options, &mut notes)?;
+        let facts = InputFacts::read(&document);
+        self.parsed.keep(input, bytes.len(), (document, notes));
+        Ok(facts)
+    }
+
+    fn document(
+        &mut self,
+        input: usize,
+        notes: &mut LoadNotes,
+    ) -> Result<Document<'a>, MergeError> {
+        if let Some((document, found)) = self.parsed.take(input) {
+            *notes = found;
+            return Ok(document);
+        }
+        load_for_merge(self.inputs[input], self.options, notes)
+    }
+}
+
+/// Inputs that a function reads one at a time.
+struct Fetched<F> {
+    fetch: F,
+    options: MergeOptions,
+    /// Small inputs that are read already.
+    read: Kept<Vec<u8>>,
+}
+
+impl<F: FnMut(usize) -> std::io::Result<Vec<u8>>> Fetched<F> {
+    fn bytes(&mut self, input: usize) -> Result<Vec<u8>, MergeError> {
+        if let Some(bytes) = self.read.take(input) {
+            return Ok(bytes);
+        }
+        (self.fetch)(input).map_err(|error| {
+            MergeError::Invalid(format!("input {input} could not be read: {error}"))
+        })
+    }
+}
+
+impl<F: FnMut(usize) -> std::io::Result<Vec<u8>>> Inputs<'static> for Fetched<F> {
+    fn facts(&mut self, input: usize) -> Result<InputFacts, MergeError> {
+        let bytes = self.bytes(input)?;
+        let facts = match InputFacts::peek(&bytes) {
+            Some(facts) => facts,
+            None => {
+                let document = load_for_merge(&bytes, self.options, &mut LoadNotes::new())?;
+                InputFacts::read(&document)
+            }
+        };
+        self.read.keep(input, bytes.len(), bytes);
+        Ok(facts)
+    }
+
+    fn document(
+        &mut self,
+        input: usize,
+        notes: &mut LoadNotes,
+    ) -> Result<Document<'static>, MergeError> {
+        let bytes = self.bytes(input)?;
+        // The document outlives the bytes, so it takes the stream contents
+        // with it.
+        Ok(load_for_merge(&bytes, self.options, notes)?.into_owned())
+    }
+}
+
+/// Values kept for inputs from the first pass over them to the second,
+/// for as many inputs as fit a number of bytes.
+struct Kept<T> {
+    values: VecDeque<(usize, T)>,
+    bytes_left: usize,
+}
+
+impl<T> Kept<T> {
+    const fn up_to(bytes: usize) -> Self {
+        Self {
+            values: VecDeque::new(),
+            bytes_left: bytes,
+        }
+    }
+
+    /// Keeps the value of `input`, which is `bytes` long, if there is room.
+    /// Inputs come in ascending order.
+    fn keep(&mut self, input: usize, bytes: usize, value: T) {
+        if let Some(left) = self.bytes_left.checked_sub(bytes) {
+            debug_assert!(self.values.back().is_none_or(|(last, _)| *last < input));
+            self.bytes_left = left;
+            self.values.push_back((input, value));
+        }
+    }
+
+    /// The value kept for `input`, which is the first still kept or none.
+    fn take(&mut self, input: usize) -> Option<T> {
+        if self.values.front()?.0 != input {
+            return None;
+        }
+        self.values.pop_front().map(|(_, value)| value)
+    }
+}
+
+/// The merge itself: a first pass over the inputs for what the result has
+/// to hold, and a second that copies each input and writes it out before
+/// the next is loaded.
+fn merge_loaded<'a, W: Write>(
+    count: usize,
+    mut inputs: impl Inputs<'a>,
+    target: W,
+) -> Result<Vec<MergeNote>, MergeError> {
+    if count == 0 {
         return Err(MergeError::Invalid(
             "at least one input PDF is required".to_string(),
         ));
     }
-    if inputs.len() > MAX_MERGE_INPUTS {
+    if count > MAX_MERGE_INPUTS {
         return Err(MergeError::Invalid("too many merge inputs".to_string()));
     }
-    let mut notes = Vec::new();
-    let mut documents = Vec::with_capacity(inputs.len());
-    let mut max_version = "1.5".to_string();
-    for (input, bytes) in inputs.iter().enumerate() {
-        let document = load_for_merge(bytes, input, *options, &mut notes)?;
-        let version = document.effective_version();
-        if compare_versions(version, &max_version) == Ordering::Greater {
-            max_version = version.to_string();
+    let mut facts = Vec::with_capacity(count);
+    for input in 0..count {
+        facts.push(inputs.facts(input)?);
+    }
+    let mut version = "1.5".to_string();
+    for input in &facts {
+        if compare_versions(&input.version, &version) == Ordering::Greater {
+            version.clone_from(&input.version);
         }
-        documents.push(document);
     }
-    debug_assert_eq!(documents.len(), inputs.len());
-    if documents.iter().any(has_document_level) {
-        return merge_documents(documents, max_version, notes);
-    }
+    let mut notes = Vec::new();
+    let with_level = facts.iter().any(|input| input.document_level);
+    let mut output = if with_level {
+        let languages: Vec<_> = facts.iter().filter_map(|i| i.tagged.clone()).collect();
+        let untagged = languages.len() < count;
+        if !languages.is_empty() {
+            let untagged = (0..count).filter(|&input| facts[input].tagged.is_none());
+            notes.extend(untagged.map(|input| MergeNote {
+                input,
+                kind: MergeNoteKind::Untagged,
+            }));
+        }
+        // One base address for the result only when all inputs agree on it.
+        let first = facts.first().and_then(|input| input.base.as_deref());
+        let common = first.filter(|&base| facts.iter().all(|i| i.base.as_deref() == Some(base)));
+        OutputBuilder::documents(&languages, untagged, common.map(<[u8]>::to_vec))?
+    } else {
+        // Pages only: nothing in any catalog needs carrying.
+        OutputBuilder::new()
+    };
+    // The document parts are written again at the end from the pages and
+    // parts of all inputs, which therefore stay in memory.
+    let keep_plain = facts.iter().any(|input| input.parts);
 
-    // Pages only: nothing in any catalog needs carrying.
-    let inputs = documents.len();
-    let mut output = OutputBuilder::new();
-    for (input, mut document) in documents.into_iter().enumerate() {
-        let (pages, parts) = pages_for_merge(&mut document, input, &mut notes)?;
-        let named = NamedDestinations::Ignored;
-        output.append_pages_owned(document, &pages, &pages, named, parts.as_ref())?;
+    let mut loading: Vec<LoadNotes> = Vec::with_capacity(count);
+    let mut writer = ObjectWriter::new(target, &version).map_err(MergeError::from)?;
+    for (input, facts) in facts.iter().enumerate() {
+        let mut found = LoadNotes::new();
+        let mut document = inputs.document(input, &mut found)?;
+        loading.push(found);
+        if InputFacts::read(&document) != *facts {
+            // The result was laid out for something else. A file cannot
+            // read differently the second time unless it changed.
+            return Err(MergeError::Invalid(format!(
+                "input {input} changed while it was merged"
+            )));
+        }
+        if with_level {
+            let tagged = is_tagged(&document);
+            let structure = tagged.then(|| SourceStructure::read(&document));
+            let structure = structure.transpose()?;
+            let level = SourceLevel::read(&document);
+            let (pages, parts) = pages_for_merge(&mut document, input, &mut notes)?;
+            output.append_document(document, &pages, &pages, structure, level, parts.as_ref())?;
+        } else {
+            let (pages, parts) = pages_for_merge(&mut document, input, &mut notes)?;
+            let named = NamedDestinations::Ignored;
+            output.append_pages_owned(document, &pages, &pages, named, parts.as_ref())?;
+        }
+        output.flush_to(&mut writer, keep_plain)?;
     }
-    let finished = output.finish_with_notes(max_version);
-    let found = finished.notes.into_iter();
+    let (_, found) = output.finish_to(writer, version)?;
+    let found = found.into_iter();
     notes.extend(found.map(|(input, kind)| MergeNote { input, kind }));
-    let notes = by_input(&notes, inputs);
-    Ok(Merged {
-        bytes: finished.bytes,
-        notes,
-    })
+    Ok(by_input(loading, &notes))
 }
 
-/// Merges documents of which at least one has tags or document-level data.
-fn merge_documents(
-    documents: Vec<Document<'_>>,
-    version: String,
-    mut notes: Vec<MergeNote>,
-) -> Result<Merged, MergeError> {
-    let mut structures = Vec::with_capacity(documents.len());
-    for document in &documents {
-        let tagged = is_tagged(document);
-        let structure = tagged.then(|| SourceStructure::read(document));
-        structures.push(structure.transpose()?);
+/// The notes ordered by input: for each input what loading it found, then
+/// the `later` notes in the order they were made.
+fn by_input(loading: Vec<Vec<MergeNoteKind>>, later: &[MergeNote]) -> Vec<MergeNote> {
+    let mut ordered = Vec::with_capacity(later.len());
+    // At most `MAX_MERGE_INPUTS` passes over the few later notes.
+    for (input, found) in loading.into_iter().enumerate() {
+        ordered.extend(found.into_iter().map(|kind| MergeNote { input, kind }));
+        ordered.extend(later.iter().filter(|note| note.input == input));
     }
-    let languages: Vec<_> = structures
-        .iter()
-        .flatten()
-        .map(SourceStructure::language)
-        .collect();
-    let untagged = languages.len() < documents.len();
-    if !languages.is_empty() {
-        let untagged = structures
-            .iter()
-            .enumerate()
-            .filter(|(_, tags)| tags.is_none());
-        notes.extend(untagged.map(|(input, _)| MergeNote {
-            input,
-            kind: MergeNoteKind::Untagged,
-        }));
-    }
-    let inputs = documents.len();
-    let levels: Vec<SourceLevel<'_>> = documents.iter().map(SourceLevel::read).collect();
-    // One base address for the result only when all inputs agree on it.
-    let common_base = levels
-        .first()
-        .and_then(SourceLevel::base)
-        .filter(|&base| levels.iter().all(|level| level.base() == Some(base)));
-    let common_base = common_base.map(<[u8]>::to_vec);
-    let mut output = OutputBuilder::documents(&languages, untagged, common_base)?;
-    let sources = documents.into_iter().zip(structures).zip(levels);
-    for (input, ((mut document, structure), level)) in sources.enumerate() {
-        let (pages, parts) = pages_for_merge(&mut document, input, &mut notes)?;
-        output.append_document(document, &pages, &pages, structure, level, parts.as_ref())?;
-    }
-    let finished = output.finish_with_notes(version);
-    let found = finished.notes.into_iter();
-    notes.extend(found.map(|(input, kind)| MergeNote { input, kind }));
-    let notes = by_input(&notes, inputs);
-    Ok(Merged {
-        bytes: finished.bytes,
-        notes,
-    })
-}
-
-/// The notes ordered by input, keeping the order they were made in for
-/// each input. There are few notes, so no sort is needed.
-fn by_input(notes: &[MergeNote], inputs: usize) -> Vec<MergeNote> {
-    if notes.is_sorted_by_key(|note| note.input) {
-        return notes.to_vec();
-    }
-    let mut ordered = Vec::with_capacity(notes.len());
-    // At most `MAX_MERGE_INPUTS` passes over the notes.
-    for input in 0..inputs {
-        ordered.extend(notes.iter().filter(|note| note.input == input));
-    }
-    debug_assert_eq!(ordered.len(), notes.len());
     ordered
 }
 
@@ -388,12 +664,11 @@ fn pages_for_merge(
 /// Loads one merge input and applies `options` to damage and signatures.
 fn load_for_merge<'b>(
     bytes: &'b [u8],
-    input: usize,
     options: MergeOptions,
-    notes: &mut Vec<MergeNote>,
+    notes: &mut Vec<MergeNoteKind>,
 ) -> Result<Document<'b>, MergeError> {
     let mut document = Document::load(bytes)?;
-    let mut note = |kind: MergeNoteKind| notes.push(MergeNote { input, kind });
+    let mut note = |kind: MergeNoteKind| notes.push(kind);
     if document.is_encrypted() || document.was_encrypted() || document.trailer.has(b"Encrypt") {
         return Err(MergeError::Unsupported(
             "encrypted PDFs are not supported by the Rust PDF merger",

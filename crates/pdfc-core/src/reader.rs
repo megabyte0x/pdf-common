@@ -2,6 +2,8 @@
 //! streams, encryption, and recovery for damaged files
 //! (ISO 32000-1 §7.5, §7.5.7, §7.5.8).
 
+mod peek;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -275,9 +277,8 @@ pub(crate) struct Loader<'a, 'o> {
 }
 
 impl<'a, 'o> Loader<'a, 'o> {
-    pub(crate) fn load(data: &'a [u8], options: &'o LoadOptions) -> Result<Document<'a>> {
-        let (header_offset, version) = find_header(data)?;
-        let mut loader = Loader {
+    fn new(data: &'a [u8], options: &'o LoadOptions, header_offset: usize) -> Self {
+        Loader {
             data,
             options,
             header_offset,
@@ -286,7 +287,12 @@ impl<'a, 'o> Loader<'a, 'o> {
             length_limit: Cell::new(None),
             encrypted: false,
             length_containers: RefCell::new(BTreeMap::new()),
-        };
+        }
+    }
+
+    pub(crate) fn load(data: &'a [u8], options: &'o LoadOptions) -> Result<Document<'a>> {
+        let (header_offset, version) = find_header(data)?;
+        let mut loader = Loader::new(data, options, header_offset);
         let mut document = Document::with_version(version);
         let chain = match loader.read_chain() {
             Ok(chain) => Some(chain),
@@ -916,16 +922,7 @@ impl<'a, 'o> Loader<'a, 'o> {
                 return Err(error);
             }
         };
-        let mut loader = Loader {
-            data: &[],
-            options,
-            header_offset: 0,
-            decoded_total: Cell::new(0),
-            parse_bytes_left: Cell::new(options.max_total_decode),
-            length_limit: Cell::new(None),
-            encrypted: false,
-            length_containers: RefCell::new(BTreeMap::new()),
-        };
+        let mut loader = Loader::new(&[], options, 0);
         loader.finish_decryption(document, &handler, state)?;
         document.recompute_max_id();
         Ok(())

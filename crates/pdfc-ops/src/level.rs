@@ -70,6 +70,20 @@ pub(crate) fn has_document_level(document: &Document<'_>) -> bool {
     })
 }
 
+/// The base address of relative links that the catalog of `document`
+/// declares.
+pub(crate) fn base_of(document: &Document<'_>) -> Option<Vec<u8>> {
+    document
+        .catalog()
+        .ok()?
+        .get_deref(b"URI", document)
+        .and_then(Object::as_dict)
+        .and_then(|uri| uri.get_deref(b"Base", document)?.as_str())
+        .ok()
+        .filter(|base| !base.is_empty())
+        .map(<[u8]>::to_vec)
+}
+
 type Entries<'a> = Vec<(Vec<u8>, Object<'a>)>;
 
 /// Bookmarks of one input.
@@ -266,22 +280,11 @@ impl<'a> SourceLevel<'a> {
                 .map(<[u8]>::to_vec);
             level.intents.push((subtype, intent));
         }
-        level.base = catalog
-            .get_deref(b"URI", document)
-            .and_then(Object::as_dict)
-            .and_then(|uri| uri.get_deref(b"Base", document)?.as_str())
-            .ok()
-            .filter(|base| !base.is_empty())
-            .map(<[u8]>::to_vec);
+        level.base = base_of(document);
         if let Some(labels) = catalog.get_optional(b"PageLabels") {
             level.labels = read_number_tree(document, labels);
         }
         level
-    }
-
-    /// The base address of relative links, if the input declares one.
-    pub(crate) fn base(&self) -> Option<&[u8]> {
-        self.base.as_deref()
     }
 
     /// Objects that copied objects may reference but that are replaced.
@@ -1216,6 +1219,13 @@ impl<'a> LevelOutput<'a> {
             catalog.set("PageLabels", labels);
         }
         self.notes
+    }
+
+    /// The first and last bookmark of every input so far. They are
+    /// chained by [`LevelOutput::write`], so they must still be in the
+    /// output document then.
+    pub(crate) fn chain_ends(&self) -> impl Iterator<Item = ObjectId> {
+        self.chains.iter().flat_map(|&(first, last)| [first, last])
     }
 
     fn write_outline(&self, document: &mut Document<'a>, catalog: &mut Dictionary<'a>) {

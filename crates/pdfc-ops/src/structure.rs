@@ -403,6 +403,19 @@ pub(crate) fn walk_elements(
     Ok((nodes, index_of))
 }
 
+/// The language that `catalog` declares for `document`.
+pub(crate) fn catalog_language(
+    document: &Document<'_>,
+    catalog: &Dictionary<'_>,
+) -> Option<Vec<u8>> {
+    catalog
+        .get_deref(b"Lang", document)
+        .and_then(Object::as_str)
+        .ok()
+        .filter(|language| !language.is_empty())
+        .map(<[u8]>::to_vec)
+}
+
 fn read_facts(document: &Document<'_>, catalog: &Dictionary<'_>, whole: bool) -> Facts {
     let flag = |holder: &[u8], key: &[u8]| {
         catalog
@@ -412,12 +425,7 @@ fn read_facts(document: &Document<'_>, catalog: &Dictionary<'_>, whole: bool) ->
             .unwrap_or(false)
     };
     let mut facts = Facts {
-        language: catalog
-            .get_deref(b"Lang", document)
-            .and_then(Object::as_str)
-            .ok()
-            .filter(|language| !language.is_empty())
-            .map(<[u8]>::to_vec),
+        language: catalog_language(document, catalog),
         display_title: flag(b"ViewerPreferences", b"DisplayDocTitle"),
         suspects: flag(b"MarkInfo", b"Suspects"),
         title: read_info(document)
@@ -894,6 +902,13 @@ impl<'a> StructureOutput<'a> {
         }
         self.write_outline(document, catalog);
         self.write_facts(document, catalog);
+    }
+
+    /// The first and last bookmark of every input so far. They are
+    /// chained by [`StructureOutput::write`], so they must still be in
+    /// the output document then.
+    pub(crate) fn chain_ends(&self) -> impl Iterator<Item = ObjectId> {
+        self.chains.iter().flat_map(|&(first, last)| [first, last])
     }
 
     fn write_outline(&self, document: &mut Document<'a>, catalog: &mut Dictionary<'a>) {

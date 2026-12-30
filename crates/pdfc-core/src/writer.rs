@@ -24,15 +24,15 @@ use crate::lexer::is_regular;
 use crate::object::{Object, ObjectId, StringFormat};
 
 /// Maximum number of objects packed into one object stream.
-const OBJECTS_PER_STREAM: usize = 256;
+pub(crate) const OBJECTS_PER_STREAM: usize = 256;
 /// zlib level used for generated object and cross-reference streams.
-const COMPRESSION_LEVEL: u8 = 6;
+pub(crate) const COMPRESSION_LEVEL: u8 = 6;
 /// The binary-marker comment written after the header (ISO 32000-1 §7.5.2).
-const BINARY_MARKER: &[u8] = b"%\xE2\xE3\xCF\xD3\n";
+pub(crate) const BINARY_MARKER: &[u8] = b"%\xE2\xE3\xCF\xD3\n";
 
 /// Where an object ended up in the output.
 #[derive(Clone, Copy)]
-enum Location {
+pub(crate) enum Location {
     Offset(usize, u16),
     Packed { container: u32, index: u32 },
 }
@@ -324,7 +324,7 @@ fn integrity_fits(settings: &EncryptionSettings, file: Vec<u8>) -> Result<Vec<u8
 }
 
 /// Bytes hashed from each end of the body for a generated file identifier.
-const IDENTIFIER_SAMPLE_BYTES: usize = 4096;
+pub(crate) const IDENTIFIER_SAMPLE_BYTES: usize = 4096;
 
 /// A file identifier for a document that has none: MD5 over the size of
 /// the body written so far, the number of objects, and the first and last
@@ -345,12 +345,23 @@ fn file_identifier(body: &[u8], objects: usize) -> [u8; 16] {
 /// subsections so a single large object number cannot dictate memory use.
 fn xref_ranges(locations: &BTreeMap<u32, Location>) -> Vec<(u32, u32)> {
     let last = locations.keys().next_back().copied().unwrap_or(0);
-    if last < u32::MAX && last as usize <= locations.len().saturating_mul(2).saturating_add(256) {
+    let numbers = locations.range(1..).map(|(&number, _)| number);
+    xref_ranges_of(last, locations.len(), numbers)
+}
+
+/// As [`xref_ranges`], for `count` object numbers of which `last` is the
+/// highest; `numbers` yields those above zero in ascending order.
+pub(crate) fn xref_ranges_of(
+    last: u32,
+    count: usize,
+    numbers: impl Iterator<Item = u32>,
+) -> Vec<(u32, u32)> {
+    if last < u32::MAX && last as usize <= count.saturating_mul(2).saturating_add(256) {
         return vec![(0, last + 1)];
     }
     let mut ranges = Vec::new();
     let (mut start, mut end) = (0_u32, 0_u32);
-    for &number in locations.range(1..).map(|(number, _)| number) {
+    for number in numbers {
         if number - end > 1 {
             ranges.push((start, end - start + 1));
             start = number;
@@ -443,12 +454,46 @@ fn write_xref_stream(
         push_be(&mut rows, field3, width3);
     }
     assert_eq!(rows.len(), row_count * row);
-    let predicted = encode_png_up(&rows, row);
+    let highest = locations.keys().next_back().copied().unwrap_or(xref_number);
+    let table = XrefRows {
+        ranges,
+        rows,
+        widths: (width2, width3),
+        highest,
+    };
+    write_xref_stream_object(out, xref_offset, xref_number, table, trailer);
+}
+
+/// The rows of a cross-reference stream, ready to be compressed.
+pub(crate) struct XrefRows {
+    /// The subsections: first object number and count.
+    pub(crate) ranges: Vec<(u32, u32)>,
+    /// One row per object of `ranges`: the type byte and two fields.
+    pub(crate) rows: Vec<u8>,
+    /// Widths in bytes of the second and third field.
+    pub(crate) widths: (usize, usize),
+    /// The highest object number of the file.
+    pub(crate) highest: u32,
+}
+
+/// Appends the cross-reference stream `table` as object `xref_number`,
+/// with the entries of `trailer`, and the end of the file. `xref_offset`
+/// is the offset in the file at which the appended bytes start.
+pub(crate) fn write_xref_stream_object(
+    out: &mut Vec<u8>,
+    xref_offset: usize,
+    xref_number: u32,
+    table: XrefRows,
+    trailer: &Dictionary<'_>,
+) {
+    let (width2, width3) = table.widths;
+    let row = 1 + width2 + width3;
+    let ranges = table.ranges;
+    let predicted = encode_png_up(&table.rows, row);
     let compressed = pdfc_flate::zlib_compress(&predicted, COMPRESSION_LEVEL);
     let mut dict = Dictionary::with_capacity(8 + trailer.len());
     dict.set("Type", Object::name("XRef"));
-    let highest = locations.keys().next_back().copied().unwrap_or(xref_number);
-    dict.set("Size", Object::Integer(i64::from(highest) + 1));
+    dict.set("Size", Object::Integer(i64::from(table.highest) + 1));
     if ranges.len() > 1 {
         let index = ranges
             .into_iter()
@@ -524,7 +569,7 @@ fn write_packed<'o, 'a>(
 }
 
 /// The header version, raised to 1.5 when a cross-reference stream is used.
-fn header_version(version: &str, needs_15: bool) -> String {
+pub(crate) fn header_version(version: &str, needs_15: bool) -> String {
     let valid = !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit() || b == b'.');
     let version = if valid { version } else { "1.7" };
     if !needs_15 {
@@ -635,6 +680,23 @@ pub(crate) fn write_stream_object<'o, 'a>(
     content: &[u8],
     open: &mut Vec<Pending<'o, 'a>>,
 ) {
+    write_stream_head(out, id, dict, content.len(), open);
+    out.extend_from_slice(content);
+    out.extend_from_slice(STREAM_END);
+}
+
+/// What follows the content of a stream object.
+pub(crate) const STREAM_END: &[u8] = b"\nendstream\nendobj\n";
+
+/// The start of a stream object up to its content: the object header and
+/// the dictionary with a `/Length` of `length`.
+pub(crate) fn write_stream_head<'o, 'a>(
+    out: &mut Vec<u8>,
+    id: ObjectId,
+    dict: &'o Dictionary<'a>,
+    length: usize,
+    open: &mut Vec<Pending<'o, 'a>>,
+) {
     write_object_header(out, id);
     out.extend_from_slice(b"<<");
     for (key, value) in dict.iter() {
@@ -645,10 +707,8 @@ pub(crate) fn write_stream_object<'o, 'a>(
         write_object_with(out, value, open);
     }
     out.extend_from_slice(b"/Length ");
-    write_usize(out, content.len());
+    write_usize(out, length);
     out.extend_from_slice(b">>stream\n");
-    out.extend_from_slice(content);
-    out.extend_from_slice(b"\nendstream\nendobj\n");
 }
 
 /// Inserts a space when the previous byte and the next token's first byte
@@ -699,7 +759,7 @@ impl Object<'_> {
 /// Serialises a direct object, keeping open containers on `open` instead
 /// of recursing. Callers that write many objects pass the same `open` so
 /// that its buffer is allocated once.
-fn write_object_with<'o, 'a>(
+pub(crate) fn write_object_with<'o, 'a>(
     out: &mut Vec<u8>,
     object: &'o Object<'a>,
     open: &mut Vec<Pending<'o, 'a>>,
