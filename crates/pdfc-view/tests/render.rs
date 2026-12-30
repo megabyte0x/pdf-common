@@ -333,6 +333,17 @@ fn a_group_leaves_nothing_behind_for_the_next() {
     assert!(r == g && r.abs_diff(64) <= 1 && b == 255, "{r} {g} {b}");
 }
 
+#[test]
+fn a_form_is_no_part_of_itself() {
+    // Painted twice in itself, and so on, it would never end.
+    let form = "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length 38 \
+        /Resources << /XObject << /A 5 0 R >> >> >>\n\
+        stream\n/A Do /A Do 1 0 0 rg 10 10 20 20 re f  \nendstream";
+    let image = plain("/XObject << /A 5 0 R >>", "/A Do", &[form]);
+    assert_eq!(at(&image, 20, 20), [255, 0, 0]);
+    assert_eq!(at(&image, 45, 45), WHITE);
+}
+
 // Bits that look like chance.
 fn noise(seed: &mut u32) -> bool {
     *seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);

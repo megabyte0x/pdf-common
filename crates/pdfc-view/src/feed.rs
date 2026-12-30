@@ -28,8 +28,16 @@ const CUT_BYTES: usize = 4096;
 const PIECES_MAX: usize = 96;
 /// Errands that may wait to be run, or for the ones before them.
 const ERRANDS_MAX: usize = 32;
-/// Streams decoded at the same time.
-const STREAMS_AHEAD: usize = 4;
+/// Groups of streams decoded at the same time.
+const DECODERS_MAX: usize = 4;
+/// Groups of streams that may be decoded or wait before the first is run to
+/// its end.
+const GROUPS_AHEAD: usize = 16;
+/// Encoded bytes and streams in a group, but for the last stream.
+const GROUP_BYTES: usize = if cfg!(test) { 2 << 10 } else { 128 << 10 };
+const GROUP_STREAMS_MAX: usize = 4096;
+/// Streams of up to this many encoded bytes are decoded at once.
+const SMALL_BYTES: usize = if cfg!(test) { 512 } else { 16 << 10 };
 
 /// Bytes of contents that lie in a larger buffer.
 #[derive(Debug, Default)]
@@ -83,9 +91,9 @@ struct Queue {
 }
 
 struct State {
-    // The streams not yet run to their end.
-    streams: VecDeque<Queue>,
-    // How many streams were.
+    // The groups not yet run to their end.
+    groups: VecDeque<Queue>,
+    // How many groups were.
     done: usize,
     // Errands to run, and what was painted: `None` until it is. The number
     // of an errand counts from the first one ever.
@@ -101,9 +109,11 @@ struct State {
 
 pub(crate) struct Feed {
     streams: Vec<Arc<Stream>>,
+    // The streams of each group: a page may have a great many small ones.
+    groups: Vec<Range<usize>>,
     // Whether pieces may be run apart.
     apart: bool,
-    next_stream: AtomicUsize,
+    next_group: AtomicUsize,
     state: Mutex<State>,
     // For those who read pieces, who decode, and who runs them.
     raw: Condvar,
@@ -127,15 +137,32 @@ impl Drop for Closer<'_> {
     }
 }
 
+// Puts small streams that follow on each other into groups.
+fn groups(streams: &[Arc<Stream>]) -> Vec<Range<usize>> {
+    let mut groups = Vec::new();
+    let (mut from, mut bytes) = (0, 0);
+    for (i, s) in streams.iter().enumerate() {
+        bytes += s.data.len();
+        let next = i + 1;
+        if bytes >= GROUP_BYTES || next - from >= GROUP_STREAMS_MAX || next == streams.len() {
+            groups.push(from..next);
+            (from, bytes) = (next, 0);
+        }
+    }
+    groups
+}
+
 impl Feed {
     pub(crate) fn new(streams: Vec<Arc<Stream>>, apart: bool) -> Self {
-        let queues = streams.iter().map(|_| Queue::default()).collect();
+        let groups = groups(&streams);
+        let queues = groups.iter().map(|_| Queue::default()).collect();
         Self {
             streams,
+            groups,
             apart,
-            next_stream: AtomicUsize::new(0),
+            next_group: AtomicUsize::new(0),
             state: Mutex::new(State {
-                streams: queues,
+                groups: queues,
                 done: 0,
                 errands: VecDeque::new(),
                 drawn: VecDeque::new(),
@@ -152,55 +179,35 @@ impl Feed {
 
     /// Threads worth having for decoding.
     pub(crate) fn decoders(&self) -> usize {
-        self.streams.len().min(STREAMS_AHEAD)
+        self.groups.len().min(DECODERS_MAX)
     }
 
     /// Decodes streams until there are no more, each on up to `threads`
     /// threads if it is large.
     pub(crate) fn decode(&self, doc: &Document, max: usize, threads: usize) {
         loop {
-            let i = self.next_stream.fetch_add(1, Ordering::Relaxed);
-            let Some(s) = self.streams.get(i) else {
+            let i = self.next_group.fetch_add(1, Ordering::Relaxed);
+            let Some(group) = self.groups.get(i) else {
                 return;
             };
-            let mut pieces = Pieces {
-                feed: self,
-                stream: i,
-                rest: Vec::new(),
-                count: 0,
-            };
-            let done = filter::decode_buffers(doc, s, max, threads, &mut pieces);
-            let Pieces {
-                mut rest, count, ..
-            } = pieces;
-            // What came before the damage is the same however it is decoded.
-            let mut skip = if done { usize::MAX } else { count };
-            let mut slowly = |bytes: &[u8]| {
-                let known = skip.min(bytes.len());
-                skip -= known;
-                for part in bytes[known..].chunks(PIECE_BYTES / 4) {
-                    rest.extend_from_slice(part);
-                    if rest.len() >= PIECE_BYTES
-                        && let Some(at) = cut(&rest)
-                    {
-                        let mut new = self.buffer();
-                        new.clear();
-                        new.extend_from_slice(&rest[at..]);
-                        rest.truncate(at);
-                        self.push(i, Chunk::new(std::mem::replace(&mut rest, new)));
-                    }
-                }
-            };
-            if !done {
-                filter::decode_parts(doc, s, max, &mut slowly);
+            if !self.wait_for_turn(i) {
+                return;
             }
-            // The streams of a page are joined by white space.
-            rest.push(b'\n');
+            let mut rest = Vec::new();
+            for s in &self.streams[group.clone()] {
+                if s.data.len() <= SMALL_BYTES {
+                    self.add(i, &mut rest, &filter::decode_plain(doc, s, max));
+                } else {
+                    self.decode_large(i, &mut rest, doc, s, max, threads);
+                }
+                // The streams of a page are joined by white space.
+                rest.push(b'\n');
+            }
             self.push(i, Chunk::new(rest));
             let mut state = lock(&self.state);
             if let Some(q) = i
                 .checked_sub(state.done)
-                .and_then(|i| state.streams.get_mut(i))
+                .and_then(|i| state.groups.get_mut(i))
             {
                 q.complete = true;
             }
@@ -209,16 +216,76 @@ impl Feed {
         }
     }
 
+    // Waits until a group is among the next ones to run; `false` if nobody
+    // runs them any more.
+    fn wait_for_turn(&self, group: usize) -> bool {
+        let mut state = lock(&self.state);
+        while !state.closed && group >= state.done + GROUPS_AHEAD {
+            state = wait(&self.room, state);
+        }
+        !state.closed
+    }
+
+    fn decode_large(
+        &self,
+        group: usize,
+        rest: &mut Vec<u8>,
+        doc: &Document,
+        s: &Stream,
+        max: usize,
+        threads: usize,
+    ) {
+        // The first buffer begins with nothing of the streams before.
+        if !rest.is_empty() {
+            self.push(group, Chunk::new(std::mem::take(rest)));
+        }
+        let mut pieces = Pieces {
+            feed: self,
+            group,
+            rest: std::mem::take(rest),
+            count: 0,
+        };
+        let done = filter::decode_buffers(doc, s, max, threads, &mut pieces);
+        let count = pieces.count;
+        *rest = pieces.rest;
+        if !done {
+            // What came before the damage is the same however it is decoded.
+            let mut skip = count;
+            filter::decode_parts(doc, s, max, &mut |bytes| {
+                let known = skip.min(bytes.len());
+                skip -= known;
+                self.add(group, rest, &bytes[known..]);
+            });
+        }
+    }
+
+    // Adds decoded bytes to what is left of a group, and hands over the
+    // pieces that are full.
+    fn add(&self, group: usize, rest: &mut Vec<u8>, bytes: &[u8]) {
+        for part in bytes.chunks(PIECE_BYTES / 4) {
+            rest.extend_from_slice(part);
+            if rest.len() >= PIECE_BYTES
+                && let Some(at) = cut(rest)
+            {
+                let mut new = self.buffer();
+                new.clear();
+                new.extend_from_slice(&rest[at..]);
+                rest.truncate(at);
+                self.push(group, Chunk::new(std::mem::replace(rest, new)));
+            }
+        }
+    }
+
     fn buffer(&self) -> Vec<u8> {
         lock(&self.state).bytes.pop().unwrap_or_default()
     }
 
-    fn push(&self, stream: usize, data: Chunk) {
+    fn push(&self, group: usize, data: Chunk) {
         let mut state = lock(&self.state);
         while !state.closed
-            && stream
+            && group
                 .checked_sub(state.done)
-                .and_then(|i| state.streams.get(i))
+                .and_then(|i| state.groups.get(i))
                 .is_some_and(|q| q.slots.len() >= PIECES_MAX)
         {
             state = wait(&self.room, state);
@@ -226,9 +293,9 @@ impl Feed {
         if state.closed {
             return;
         }
-        if let Some(q) = stream
+        if let Some(q) = group
             .checked_sub(state.done)
-            .and_then(|i| state.streams.get_mut(i))
+            .and_then(|i| state.groups.get_mut(i))
         {
             q.slots.push_back(Slot::Raw(data));
         }
@@ -237,10 +304,10 @@ impl Feed {
         self.read.notify_all();
     }
 
-    // Takes the first piece nobody has read: its stream, its number and what
+    // Takes the first piece nobody has read: its group, its number and what
     // it holds.
     fn take(state: &mut State) -> Option<(usize, usize, Chunk, Tape)> {
-        for (i, q) in state.streams.iter_mut().enumerate() {
+        for (i, q) in state.groups.iter_mut().take(GROUPS_AHEAD).enumerate() {
             let number = q.taken.max(q.gone);
             if let Some(slot) = q.slots.get_mut(number - q.gone)
                 && let Slot::Raw(data) = slot
@@ -273,7 +340,7 @@ impl Feed {
             self.read.notify_all();
             return (state, true);
         }
-        let Some((stream, number, data, mut tape)) = Self::take(&mut state) else {
+        let Some((group, number, data, mut tape)) = Self::take(&mut state) else {
             return (state, false);
         };
         drop(state);
@@ -291,9 +358,9 @@ impl Feed {
             plan,
         });
         let mut state = lock(&self.state);
-        if let Some(q) = stream
+        if let Some(q) = group
             .checked_sub(state.done)
-            .and_then(|i| state.streams.get_mut(i))
+            .and_then(|i| state.groups.get_mut(i))
             && let Some(slot) = number.checked_sub(q.gone).and_then(|i| q.slots.get_mut(i))
         {
             *slot = Slot::Read(piece);
@@ -338,7 +405,7 @@ impl Feed {
                 if waiting == 0 {
                     return Next::Nothing;
                 }
-            } else if let Some(q) = state.streams.front_mut() {
+            } else if let Some(q) = state.groups.front_mut() {
                 if waiting < ERRANDS_MAX && matches!(q.slots.front(), Some(Slot::Read(_))) {
                     let slot = q.slots.pop_front();
                     q.gone += 1;
@@ -350,8 +417,9 @@ impl Feed {
                     };
                 }
                 if q.slots.is_empty() && q.complete {
-                    state.streams.pop_front();
+                    state.groups.pop_front();
                     state.done += 1;
+                    self.room.notify_all();
                     continue;
                 }
             } else if waiting == 0 {
@@ -388,7 +456,7 @@ impl Feed {
 /// Cuts what is decoded of a stream into pieces, in the buffers it comes in.
 struct Pieces<'a> {
     feed: &'a Feed,
-    stream: usize,
+    group: usize,
     // What follows the last piece: the next buffer begins with it.
     rest: Vec<u8>,
     // Bytes that came.
@@ -407,7 +475,7 @@ impl pdfc_flate::Buffers for Pieces<'_> {
         self.rest.clear();
         self.rest.extend_from_slice(&buffer[to..new.end]);
         let within = from..to;
-        self.feed.push(self.stream, Chunk { buffer, within });
+        self.feed.push(self.group, Chunk { buffer, within });
     }
 }
 

@@ -362,7 +362,7 @@ mod tests {
         }
     }
 
-    fn file(content: &str) -> Vec<u8> {
+    fn file(contents: &[&str]) -> Vec<u8> {
         let mut out = String::from(
             "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
              2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
@@ -372,13 +372,22 @@ mod tests {
              /ColorSpace << /Mine [/CalGray << /WhitePoint [1 1 1] /Gamma 2 >>] >>\n\
              /ExtGState << /Half << /ca 0.5 >> /Full << /ca 1 >> >> >> >>\nendobj\n",
         );
-        let len = content.len();
+        let mut refs = String::new();
+        for (i, content) in contents.iter().enumerate() {
+            let (n, len) = (5 + i, content.len());
+            write!(refs, "{n} 0 R ").unwrap();
+            write!(
+                out,
+                "{n} 0 obj\n<< /Length {len} >>\nstream\n{content}\nendstream\nendobj\n"
+            )
+            .unwrap();
+        }
+        let size = 5 + contents.len();
         write!(
             out,
-            "4 0 obj\n<< /Length {len} >>\nstream\n{content}\nendstream\nendobj\n"
+            "4 0 obj\n[{refs}]\nendobj\ntrailer\n<< /Size {size} /Root 1 0 R >>\n"
         )
         .unwrap();
-        out.push_str("trailer\n<< /Size 5 /Root 1 0 R >>\n");
         out.into_bytes()
     }
 
@@ -460,6 +469,27 @@ mod tests {
     }
 
     #[test]
+    fn a_great_many_streams_are_read() {
+        // Each is a stripe of its own, and together they fill the page.
+        let stripes: Vec<_> = (0..30_000)
+            .map(|i| format!("0 0 1 rg 0 {} 200 0.01 re f", f64::from(i) / 150.0))
+            .collect();
+        let stripes: Vec<_> = stripes.iter().map(String::as_str).collect();
+        let doc = Arc::new(Document::open(file(&stripes)).unwrap());
+        let page = doc.page(1).unwrap();
+        let [one, three] = [1, 3].map(|threads| {
+            let options = RenderOptions {
+                threads,
+                ..RenderOptions::default()
+            };
+            doc.render(&page, 50, 50, &options).unwrap()
+        });
+        assert!(one.rgb.chunks(3).all(|p| p[0] < 128 && p[2] > 250));
+        let mut pairs = one.rgb.iter().zip(&three.rgb);
+        assert!(pairs.all(|(a, b)| a.abs_diff(*b) <= 2));
+    }
+
+    #[test]
     fn running_apart_changes_nothing() {
         for seed in 1..=24 {
             let mut rng = Rng(0x9E37_79B9_7F4A_7C15u64.wrapping_mul(seed));
@@ -473,18 +503,39 @@ mod tests {
                 }
                 content.push_str("ET 0 Tr Q Q Q Q Q Q Q Q\n");
             }
-            let doc = Arc::new(Document::open(file(&content)).unwrap());
-            let page = doc.page(1).unwrap();
-            let [one, three] = [1, 3].map(|threads| {
+            // The same in one stream, and in many small and large ones, also
+            // cut within an operator.
+            let mut parts = Vec::new();
+            let mut left = content.as_str();
+            while !left.is_empty() {
+                let most = if rng.below(9) == 0 { 40_000 } else { 700 };
+                let from = left.len().min(rng.below(most) as usize);
+                let at = left[from..]
+                    .find(['\n', ' '])
+                    .map_or(left.len(), |i| from + i);
+                let (part, rest) = left.split_at(at);
+                parts.push(part);
+                left = rest.get(1..).unwrap_or("");
+            }
+            let docs = [&[content.as_str()][..], &parts].map(|contents| {
+                let doc = Arc::new(Document::open(file(contents)).unwrap());
+                let page = doc.page(1).unwrap();
+                (doc, page)
+            });
+            let drawn = [(1, 0), (3, 0), (1, 1), (3, 1)].map(|(threads, doc)| {
+                let (doc, page) = &docs[doc];
                 let options = RenderOptions {
                     threads,
                     ..RenderOptions::default()
                 };
-                doc.render(&page, 100, 100, &options).unwrap()
+                doc.render(page, 100, 100, &options).unwrap()
             });
             // Where batches end may still change how something is rounded.
-            let mut pairs = one.rgb.iter().zip(&three.rgb);
-            assert!(pairs.all(|(a, b)| a.abs_diff(*b) <= 2), "seed {seed}");
+            for (doc, [one, three]) in drawn.as_chunks().0.iter().enumerate() {
+                let mut pairs = one.rgb.iter().zip(&three.rgb);
+                let close = pairs.all(|(a, b)| a.abs_diff(*b) <= 2);
+                assert!(close, "seed {seed}, file {doc}");
+            }
         }
     }
 }
