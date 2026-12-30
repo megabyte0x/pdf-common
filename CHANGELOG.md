@@ -2,7 +2,7 @@
 
 All crates share one version. Until 1.0 the API can change between versions; changes that can break a build are listed under each version.
 
-## Unreleased
+## 0.2.0
 
 ### Added
 
@@ -28,16 +28,27 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - `pdfc_view::Document::render_pages` draws many pages with one on every thread, which is quicker than one page after another. `RenderOptions::scale` draws a page at an exact scale from its upper left corner.
 - `pdfc_flate::zlib_decompress_split` unpacks one large stream on several threads, and `zlib_decompress_buffers` hands over the buffers it unpacks into, without a copy. Both are for streams of many megabytes that others wait for.
 
-### Changed
+### Speed, memory and size
 
-- **Drawing pages is faster.** On one core of a Linux machine, `pdfc-view` draws pages of 612 real files in less than half the time of 0.1.1 in all, and a typical file in about a sixth less. With several threads in a page the total falls by a third. The most is gained on scans, on pictures with soft edges or many pixels, and on pages with many transparency groups.
+- **Drawing pages.** On one core of a Linux machine, `pdfc-view` draws 1,757 pages of 613 real files in 7.4 s, where 0.1.1 took 17.8 s; a typical file takes 21% less. With four threads in each page the total falls by 44%. The most is gained on scans, on pictures with soft edges or many pixels, and on pages with many transparency groups.
 - **Heavy pages use every core.** `pdfc-view` unpacks and reads the contents of large pages, decodes large JPEG and JPEG 2000 pictures, and works out small shapes on all threads. A plan with millions of shapes that took 1.7 seconds to show on an M2 Pro Mac takes 0.4. On a Mac it also opens fewer font files to find the fonts of a page.
-- `pdfc_view::RenderOptions` has a new field, `scale`. Code that names every field has to add it, or end with `..RenderOptions::default()`.
+- **Opening files.** Loading a document takes 12 to 16% fewer instructions, and a parsed `Document` takes about 30% less memory.
+- **Merging.** `merge_pdfs` holds the parsed objects of one input at a time instead of all inputs, which halves its peak memory on a merge of 589 files. `merge_files` needs a seventeenth.
+- **What got slower.** 43 of the 613 files draw no faster than before on one core. One small file takes 29% longer, 9.6 ms instead of 7.5, and another 10%. A very heavy page can take longer because `pdfc-view` now uses the time it has for a finer drawing: the `fractal` page of PDF Arena went from 13 s to 31 s when that came in, and came out closer to the right answer. No benchmark of the repository does more than 1.2% extra work.
+- **What grew.** The browser module (`pdfc-wasm`) is 24% larger, 22% compressed, mostly from keeping metadata and portfolios through a merge and from merging with little memory.
+
+### Changes that can break a build or change a result
+
+- **Merged and split files now carry the title, author and other information of their source**, which 0.1.1 left out. That can be personal data. Call `metadata::clear_info` and `metadata::remove_xmp` where it should not travel on.
+- `pdfc_ops::intents::OutputIntent` has two new public fields, `mixing_hints` and `spectral_colorants`, and is no longer `Eq`; it is still `PartialEq`. `intents::NewOutputIntent` has two new public fields, `mixing_hints` and `spectral_data`.
+- `pdfc_render::RenderOptions` has a new public field, `output_intents`, and `pdfc_view::RenderOptions` a new one, `scale`. Code that names every field of these structs has to add them, or end with `..Default::default()`.
+- In `pdfc-sign`, `signing::prepare`, `sign`, `timestamp_document`, `add_validation_data` and `Signature::later_changes` take `impl Into<PdfFile>` instead of `&[u8]`. `&[u8]`, `&Vec<u8>` and `&[u8; N]` compile as before; other types that turned into a slice by themselves, such as `&Box<[u8]>`, need `&file[..]`.
+- `pdfc_sign::signing::sign` refuses to fill a signature field whose seed values it would not keep to, and applies the field's lock. `pdfc-sign` now depends on `pdfc-ops`.
+- `pdfc-render` and `pdfc-view` paint an annotation that names a blend mode with that mode, and `pdfc-render` applies black point compensation where a page asks for it.
+- `pdfc-view` chooses other stand-ins for fonts that a file leaves out, and no longer stretches their letters to wider widths. Such text keeps its place but can look different, with more room between letters.
 - `pdfc-jpeg` averages the samples of a picture decoded at 1/2, 1/4 or 1/8 size. It used to pick single samples, so thin strokes in scans could vanish. Pictures decoded at these sizes come out a little different than before.
-- `merge_pdfs` holds the parsed objects of one input at a time instead of all inputs. The objects of a merged file come in another order than before.
-- A parsed `Document` takes about 30% less memory, and loading takes about 14% fewer instructions.
-- Files made by merging or splitting now hold the author and other information of their source, which they did not before. Use `metadata::clear_info` and `metadata::remove_xmp` where that is not wanted.
-- `pdfc_sign::signing::sign` now refuses to fill a signature field whose seed values it would not keep to, and applies the field's lock.
+- The objects of a merged file come in another order than before.
+- `n_up`, `booklet` and page stamps keep the transparency group of a page, so pages with blend modes can look different than before, closer to the original.
 
 ### Fixed
 
