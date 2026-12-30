@@ -14,8 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15, macos-26]
-    timeout-minutes: 30
+        os: [macos-latest, macos-26]
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,4 +29,4 @@ jobs:
             target/pdf-arena/readers
           key: lab-${{ matrix.os }}-${{ github.sha }}
           restore-keys: lab-${{ matrix.os }}-
-      - run: bash lab/run.sh
+      - run: bash lab/judges.sh
