@@ -176,10 +176,10 @@ fn threads_make_no_difference() {
 fn refining_closes_seams() {
     let mut content = String::from("0 g\n");
     let edge = |i: i32| {
-        let t = f64::from(i) / 400.0 * std::f64::consts::TAU;
+        let t = f64::from(i) / 600.0 * std::f64::consts::TAU;
         [50.0 + 90.0 * t.cos(), 50.0 + 90.0 * t.sin()]
     };
-    for i in 0..400 {
+    for i in 0..600 {
         let ([ax, ay], [bx, by]) = (edge(i), edge(i + 1));
         writeln!(content, "50 50 m {ax:.4} {ay:.4} l {bx:.4} {by:.4} l f").unwrap();
     }
@@ -331,6 +331,37 @@ fn a_group_leaves_nothing_behind_for_the_next() {
     assert_eq!(at(&image, 70, 20), WHITE);
     let [r, g, b] = at(&image, 70, 70);
     assert!(r == g && r.abs_diff(64) <= 1 && b == 255, "{r} {g} {b}");
+}
+
+#[test]
+fn a_form_is_no_part_of_itself() {
+    // Painted twice in itself, and so on, it would never end.
+    let form = "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length 38 \
+        /Resources << /XObject << /A 5 0 R >> >> >>\n\
+        stream\n/A Do /A Do 1 0 0 rg 10 10 20 20 re f  \nendstream";
+    let image = plain("/XObject << /A 5 0 R >>", "/A Do", &[form]);
+    assert_eq!(at(&image, 20, 20), [255, 0, 0]);
+    assert_eq!(at(&image, 45, 45), WHITE);
+}
+
+#[test]
+fn a_glyph_is_no_part_of_itself() {
+    // Twice in itself, as the form above.
+    let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+        /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 /Widths [1000] \
+        /Encoding << /Differences [65 /a] >> /CharProcs << /a 6 0 R >> \
+        /Resources << /Font << /F 5 0 R >> >> >>";
+    let glyph = "<< /Length 62 >>\nstream\n\
+        1000 0 d0 0 0 500 500 re f BT /F 500 Tf 500 500 Td (AA) Tj ET \nendstream";
+    let image = plain(
+        "/Font << /F 5 0 R >>",
+        "BT /F 40 Tf 10 10 Td (AA) Tj ET",
+        &[font, glyph],
+    );
+    for (x, y) in [(20, 20), (60, 20)] {
+        assert_eq!(at(&image, x, y), [0, 0, 0]);
+        assert_eq!(at(&image, x + 13, y + 13), WHITE);
+    }
 }
 
 // Bits that look like chance.

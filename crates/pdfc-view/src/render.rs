@@ -1,15 +1,16 @@
 //! From a page to pixels.
 use crate::doc::{Document, Error, Page};
+use crate::edges::SHARED_VERBS_MIN;
 use crate::interp::{Interp, Output, Shared};
 use crate::layers::Layers;
 use crate::list::{BAND_ROWS, Batch, Box4, Shape};
 use crate::obj::Obj;
-use crate::paint::{Layer, Painter};
+use crate::paint::{Layer, Painter, SMALL_ITEMS, Small};
 use crate::path::{Back, Matrix};
 use crate::sync::lock;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Pixels along a side of the result.
@@ -31,6 +32,17 @@ const SPARE: f64 = 1.1;
 const THREADS_MAX: usize = 64;
 /// Batches read before the first of them is painted.
 const BATCHES_AHEAD: usize = 2;
+/// Painted batches whose memory is kept.
+const BATCHES_SPARE_MAX: usize = BATCHES_AHEAD + 2;
+/// Of batches with room for fewer points, more are kept.
+const BATCH_SMALL_POINTS: usize = 1 << 17;
+const SMALL_SPARE_MAX: usize = 64;
+/// How much more work each batch holds than the one before, and how much is
+/// always enough (counted as in `BATCH_WORK_MIN`).
+const BATCH_WORK_STEP: usize = 1000;
+const BATCH_WORK_ENOUGH: usize = 200_000;
+/// With fewer runs of items than this, small shapes are worked out one by one.
+const SMALL_RUNS_MIN: usize = 2;
 /// Stack of the threads: contents nest inside one another.
 const STACK_BYTES: usize = 8 << 20;
 
@@ -141,6 +153,8 @@ struct Band<'b> {
     out: Option<&'b mut [u8]>,
     // Batches painted here so far.
     batches: usize,
+    // Threads that wait for that.
+    waiting: u32,
 }
 
 /// A batch on its way to the page.
@@ -151,6 +165,10 @@ struct Job {
     // Items whose edges several bands need.
     wide: Vec<u32>,
     next_wide: AtomicUsize,
+    // What small items cover, for every `SMALL_ITEMS` of them; none when
+    // there are few.
+    small: Vec<OnceLock<Small>>,
+    next_small: AtomicUsize,
     number: usize,
     last: bool,
     next_shader: AtomicUsize,
@@ -180,7 +198,13 @@ struct Stage<'b> {
     // With more of them than this, what is painted is of no use.
     enough: u64,
     queue: Mutex<Queue>,
+    // There is a batch to paint, or there will be none.
     changed: Condvar,
+    // A batch is painted. Only the reader waits for that.
+    painted: Condvar,
+    // Painted batches, emptied. Growing new ones means copying them over and
+    // over, and each time into memory nobody has touched yet.
+    spare: Mutex<Vec<Batch>>,
 }
 
 /// Lets the painters go home, also when reading the page fails.
@@ -209,6 +233,7 @@ impl<'b> Stage<'b> {
                         layers: Vec::new(),
                         out: Some(out),
                         batches: 0,
+                        waiting: 0,
                     };
                     (Mutex::new(band), Condvar::new())
                 })
@@ -219,6 +244,20 @@ impl<'b> Stage<'b> {
             enough,
             queue: Mutex::default(),
             changed: Condvar::new(),
+            painted: Condvar::new(),
+            spare: Mutex::default(),
+        }
+    }
+
+    /// Lets go of a job. The last to do so keeps the memory of its batch.
+    fn release(&self, job: Arc<Job>) {
+        if let Some(Job { mut batch, .. }) = Arc::into_inner(job) {
+            batch.clear();
+            let mut spare = lock(&self.spare);
+            let small = batch.pts.capacity() < BATCH_SMALL_POINTS && spare.len() < SMALL_SPARE_MAX;
+            if small || spare.len() < BATCHES_SPARE_MAX {
+                spare.push(batch);
+            }
         }
     }
 
@@ -239,7 +278,7 @@ impl<'b> Stage<'b> {
                 if job.last {
                     return;
                 }
-                drop(job);
+                self.release(job);
                 number += 1;
                 queue = lock(&self.queue);
             } else if queue.closed {
@@ -266,6 +305,13 @@ impl<'b> Stage<'b> {
             painter.outline_whole(batch, *i);
         }
         loop {
+            let run = job.next_small.fetch_add(1, Ordering::Relaxed);
+            let Some(small) = job.small.get(run) else {
+                break;
+            };
+            small.get_or_init(|| painter.small(batch, run));
+        }
+        loop {
             let k = job.next_band.fetch_add(1, Ordering::Relaxed);
             let Some((band, painted)) = self.bands.get(k) else {
                 return;
@@ -273,7 +319,9 @@ impl<'b> Stage<'b> {
             let mut band = lock(band);
             // Another thread may still be painting an earlier batch here.
             while band.batches < job.number {
+                band.waiting += 1;
                 band = wait(painted, band);
+                band.waiting -= 1;
             }
             self.band(k, job, &mut band, painter);
             band.batches += 1;
@@ -281,14 +329,21 @@ impl<'b> Stage<'b> {
                 self.late.store(true, Ordering::Relaxed);
             }
             self.partly.fetch_add(painter.partly(), Ordering::Relaxed);
+            // Most batches leave most bands alone, and nobody waits there.
+            let waiting = band.waiting > 0;
             drop(band);
-            painted.notify_all();
+            if waiting {
+                painted.notify_all();
+            }
             if job.done_bands.fetch_add(1, Ordering::AcqRel) + 1 == self.bands.len() {
                 let mut queue = lock(&self.queue);
                 queue.done += 1;
-                queue.jobs.pop_front();
+                let done = queue.jobs.pop_front();
                 drop(queue);
-                self.changed.notify_all();
+                self.painted.notify_one();
+                if let Some(done) = done {
+                    self.release(done);
+                }
             }
         }
     }
@@ -309,7 +364,7 @@ impl<'b> Stage<'b> {
         {
             layers.push(Layer::paper(b, out));
         }
-        painter.batch(&job.batch, items, layers);
+        painter.batch(&job.batch, items, &job.small, layers);
         if job.last {
             while layers.len() > 1 {
                 painter.pop(layers);
@@ -355,9 +410,19 @@ pub(crate) struct Press<'a, 'b> {
 }
 
 impl Press<'_, '_> {
-    /// Whether nobody has anything to paint.
-    pub(crate) fn hungry(&self) -> bool {
-        self.ahead > 0 && self.stage.idle.load(Ordering::Relaxed) >= self.ahead
+    /// Whether painters wait for this much work.
+    pub(crate) fn hungry(&self, work: usize) -> bool {
+        // Each batch wakes them all. On many cores some always wait, and on a
+        // page of millions of shapes small batches would keep them busy with
+        // waking up. So the first ones are small, and later ones larger.
+        self.ahead > 0
+            && work > (self.sent * BATCH_WORK_STEP).min(BATCH_WORK_ENOUGH)
+            && self.stage.idle.load(Ordering::Relaxed) >= self.ahead
+    }
+
+    /// An empty batch.
+    pub(crate) fn empty(&self) -> Batch {
+        lock(&self.stage.spare).pop().unwrap_or_default()
     }
 
     // Which items each band has to paint.
@@ -380,7 +445,10 @@ impl Press<'_, '_> {
                 Shape::Pop => r = self.open.pop().unwrap_or([0, 0]),
                 _ => {}
             }
-            if r[1] > r[0] + 1 && matches!(item.shape, Shape::Fill { .. } | Shape::Stroke { .. }) {
+            if r[1] > r[0] + 1
+                && let Shape::Fill { geom, .. } | Shape::Stroke { geom, .. } = &item.shape
+                && batch.verbs_of(geom).len() > SHARED_VERBS_MIN
+            {
                 wide.push(i as u32);
             }
             for bin in bins.iter_mut().take(r[1]).skip(r[0]) {
@@ -394,11 +462,18 @@ impl Press<'_, '_> {
     /// are written out.
     pub(crate) fn paint(&mut self, batch: Batch, last: bool) {
         let (bins, wide) = self.sort(&batch);
+        let runs = if batch.items.len() < SMALL_RUNS_MIN * SMALL_ITEMS {
+            0
+        } else {
+            batch.items.len().div_ceil(SMALL_ITEMS)
+        };
         let job = Job {
             batch,
             bins,
             wide,
             next_wide: AtomicUsize::new(0),
+            small: std::iter::repeat_with(OnceLock::new).take(runs).collect(),
+            next_small: AtomicUsize::new(0),
             number: self.sent,
             last,
             next_shader: AtomicUsize::new(0),
@@ -418,9 +493,10 @@ impl Press<'_, '_> {
             if let Some(job) = queue.jobs.iter().find(open).cloned() {
                 drop(queue);
                 stage.work(&job, &mut self.hired.painter);
+                stage.release(job);
                 queue = lock(&stage.queue);
             } else {
-                queue = wait(&stage.changed, queue);
+                queue = wait(&stage.painted, queue);
             }
         }
     }

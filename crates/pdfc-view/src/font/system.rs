@@ -1,5 +1,7 @@
 //! Fonts installed on this machine, for documents that name one without
-//! embedding it. The folders are read once, and only when that happens.
+//! embedding it. The folders are listed once, and only when that happens;
+//! all the files in them are opened only when those called like the font
+//! turn out not to hold it, but for the hundreds that come with macOS.
 use super::cmap::Collection;
 use super::program::Program;
 use super::read::{u16_at, u32_at};
@@ -25,6 +27,24 @@ const NAME_TABLE_BYTES_MAX: usize = 1 << 18;
 const FIRST_BYTES: usize = 4096;
 /// Files worth a thread.
 const FILES_EACH_MIN: usize = 8;
+/// Letters that the names of a file and of a font start with alike when the
+/// file is likely to hold the font.
+const LIKELY_LETTERS_MIN: usize = 4;
+/// Fonts that come with macOS. Their files are called like the fonts in them,
+/// or as [`OTHER_NAMES`] has it.
+const MAC_FOLDER: &str = "/System/Library/Fonts";
+/// How files there are called, and how the fonts in them.
+const OTHER_NAMES: [(&str, &str); 9] = [
+    ("ヒラ", "hira"),
+    ("STHeiti", "heiti"),
+    ("STHeiti", "stheiti"),
+    ("Trebuchet MS", "trebuchet"),
+    ("Bodoni 72", "bodonisvtytwo"),
+    ("Songti", "songti"),
+    ("Songti", "stsong"),
+    ("ArialHB", "arialhebrew"),
+    ("STIXGeneralBolIta", "stixgeneralbolditalic"),
+];
 /// Bytes of a font file.
 const FILE_BYTES_MAX: u64 = 256 << 20;
 
@@ -40,15 +60,60 @@ pub fn allow_system_fonts(allow: bool) {
 /// A file and the number of a font in it.
 type Place = (u32, u32);
 
-#[derive(Debug, Default)]
-struct Catalog {
-    files: Vec<PathBuf>,
-    names: HashMap<String, Place>,
+/// The names in a file, each with the number of its font.
+type Names = Vec<(String, u32)>;
+
+/// A font file, read when it first matters.
+#[derive(Debug)]
+struct FontFile {
+    path: PathBuf,
+    /// Its name without the extension, as names are compared.
+    stem: String,
+    /// What else its fonts are called.
+    others: Vec<&'static str>,
+    /// Whether that and the name tell which fonts it holds.
+    told: bool,
+    names: OnceLock<Names>,
+}
+
+impl FontFile {
+    fn new(path: PathBuf) -> Self {
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let told = path.starts_with(MAC_FOLDER);
+        let others = OTHER_NAMES
+            .iter()
+            .filter(|o| told && stem.starts_with(o.0))
+            .map(|o| o.1)
+            .collect();
+        Self {
+            stem: plain(stem.as_bytes()),
+            others,
+            told,
+            path,
+            names: OnceLock::new(),
+        }
+    }
+
+    fn names(&self) -> &Names {
+        self.names
+            .get_or_init(|| names_of(&self.path).unwrap_or_default())
+    }
+
+    /// Whether the file is called much like a font.
+    fn likely(&self, name: &str) -> bool {
+        std::iter::once(self.stem.as_str())
+            .chain(self.others.iter().copied())
+            .any(|stem| {
+                let shorter = stem.len().min(name.len());
+                shorter >= LIKELY_LETTERS_MIN
+                    && stem.as_bytes()[..shorter] == name.as_bytes()[..shorter]
+            })
+    }
 }
 
 fn folders() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = [
-        "/System/Library/Fonts",
+        MAC_FOLDER,
         "/Library/Fonts",
         "/usr/share/fonts",
         "/usr/local/share/fonts",
@@ -63,6 +128,13 @@ fn folders() -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// Whether an entry is a folder or leads to one. The disk is only asked
+/// again about links.
+fn is_folder(e: &std::fs::DirEntry) -> bool {
+    e.file_type()
+        .is_ok_and(|t| t.is_dir() || t.is_symlink() && e.path().is_dir())
 }
 
 fn list(folder: &Path, depth: u32, out: &mut Vec<PathBuf>) {
@@ -81,7 +153,7 @@ fn list(folder: &Path, depth: u32, out: &mut Vec<PathBuf>) {
             if out.len() < FILES_MAX {
                 out.push(path);
             }
-        } else if depth < FOLDER_DEPTH_MAX && path.is_dir() {
+        } else if depth < FOLDER_DEPTH_MAX && is_folder(&e) {
             list(&path, depth + 1, out);
         }
     }
@@ -165,8 +237,7 @@ fn names_at(f: &mut File, first: &[u8], start: u64) -> Option<Vec<String>> {
     Some(full)
 }
 
-/// The names in a file, each with the number of its font.
-fn names_of(path: &Path) -> Option<Vec<(String, u32)>> {
+fn names_of(path: &Path) -> Option<Names> {
     let mut f = File::open(path).ok()?;
     let first = read_at(&mut f, 0, FIRST_BYTES)?;
     let starts: Vec<u64> = if first.starts_with(b"ttcf") {
@@ -185,38 +256,48 @@ fn names_of(path: &Path) -> Option<Vec<(String, u32)>> {
     Some(out)
 }
 
-fn catalog() -> &'static Catalog {
-    static CATALOG: OnceLock<Catalog> = OnceLock::new();
-    CATALOG.get_or_init(|| {
-        let mut c = Catalog::default();
+fn files() -> &'static [FontFile] {
+    static FILES: OnceLock<Vec<FontFile>> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let mut paths = Vec::new();
         for f in folders() {
-            list(&f, 0, &mut c.files);
+            list(&f, 0, &mut paths);
         }
+        paths.into_iter().map(FontFile::new).collect()
+    })
+}
+
+/// Every font of this machine by name, but for those in files that tell.
+fn catalog() -> &'static HashMap<&'static str, Place> {
+    static CATALOG: OnceLock<HashMap<&'static str, Place>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let files: Vec<_> = (0..).zip(files()).filter(|(_, f)| !f.told).collect();
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        let part = c.files.len().div_ceil(threads).max(FILES_EACH_MIN);
-        let read = |files: &[PathBuf]| -> Vec<_> {
-            files
-                .iter()
-                .map(|p| names_of(p).unwrap_or_default())
-                .collect()
-        };
-        let names: Vec<_> = std::thread::scope(|s| {
-            let parts: Vec<_> = c
-                .files
-                .chunks(part)
-                .map(|files| s.spawn(move || read(files)))
-                .collect();
-            parts
-                .into_iter()
-                .flat_map(|p| p.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-                .collect()
+        let part = files.len().div_ceil(threads).max(FILES_EACH_MIN);
+        std::thread::scope(|s| {
+            for files in files.chunks(part) {
+                s.spawn(move || {
+                    for (_, f) in files {
+                        f.names();
+                    }
+                });
+            }
         });
-        for (i, names) in (0..).zip(names) {
-            for (name, k) in names {
-                c.names.entry(name).or_insert((i, k));
+        let mut catalog = HashMap::new();
+        for (i, f) in files {
+            for (name, k) in f.names() {
+                catalog.entry(name.as_str()).or_insert((i, *k));
             }
         }
-        c
+        catalog
+    })
+}
+
+/// Where a font is, when a file called like it holds it.
+fn at_hand(name: &str) -> Option<Place> {
+    (0..).zip(files()).find_map(|(i, f)| {
+        let names = f.likely(name).then(|| f.names())?;
+        names.iter().find(|(n, _)| n == name).map(|(_, k)| (i, *k))
     })
 }
 
@@ -226,13 +307,14 @@ pub(super) fn find(names: &[&str]) -> Option<Arc<Program>> {
     if !ALLOWED.load(Ordering::Relaxed) {
         return None;
     }
-    let catalog = catalog();
-    let place = *names.iter().find_map(|&n| catalog.names.get(n))?;
+    let place = names
+        .iter()
+        .find_map(|&n| at_hand(n).or_else(|| catalog().get(n).copied()))?;
     let mut loaded = lock(LOADED.get_or_init(Mutex::default));
     loaded
         .entry(place)
         .or_insert_with(|| {
-            let path = catalog.files.get(place.0 as usize)?;
+            let path = &files().get(place.0 as usize)?.path;
             if std::fs::metadata(path).ok()?.len() > FILE_BYTES_MAX {
                 return None;
             }
@@ -379,5 +461,30 @@ mod tests {
     #[test]
     fn names_that_nobody_has_are_not_found() {
         assert!(find(&["nofontiscalledthis"]).is_none());
+    }
+
+    #[test]
+    fn files_called_like_a_font_hold_the_same_one() {
+        for (&name, &place) in catalog() {
+            if let Some(found) = at_hand(name) {
+                let names = files()[found.0 as usize].names();
+                assert!(names.contains(&(name.to_owned(), found.1)), "{name}");
+                assert!(found.0 >= place.0 || files()[found.0 as usize].told);
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_is_likely_to_hold_the_fonts_called_like_it() {
+        let file = |p: &str| FontFile::new(PathBuf::from(p));
+        assert!(file("/f/Arial.ttf").likely("arialmt"));
+        assert!(file("/f/Times New Roman Bold.ttf").likely("timesnewromanbold"));
+        assert!(file("/f/HelveticaNeue.ttc").likely("helvetica"));
+        assert!(!file("/f/Arial.ttf").likely("verdana"));
+        assert!(!file("/f/SF.ttf").likely("sfpro"));
+        let hiragino = format!("{MAC_FOLDER}/ヒラギノ角ゴシック W3.ttc");
+        assert!(file(&hiragino).likely("hiraginosansw3"));
+        assert!(file(&hiragino).likely("hirakakupronw3"));
+        assert!(!file("/f/STHeiti Light.ttc").likely("heititc"));
     }
 }

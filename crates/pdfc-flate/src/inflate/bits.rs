@@ -47,6 +47,21 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    /// Starts reading at bit `bit` of `input`.
+    pub(super) fn at(input: &'a [u8], bit: usize) -> Self {
+        let mut reader = Self::new(input);
+        reader.seek(bit / 8);
+        reader.refill();
+        reader.consume((bit % 8) as u32);
+        reader
+    }
+
+    /// The bit of the input that comes next.
+    pub(super) fn position(&self) -> usize {
+        let loaded = self.pos + self.phantom as usize;
+        loaded * 8 - self.count as usize
+    }
+
     /// Whether [`Self::refill_fast`] may be called.
     #[inline]
     pub(super) fn can_refill_fast(&self) -> bool {

@@ -3,7 +3,7 @@ use crate::blend;
 use crate::color::{BLACK, COMPONENTS_MAX, Rgb, Space};
 use crate::doc::Document;
 use crate::edges::{Cap, Join, Speck, StrokeStyle};
-use crate::feed::{self, Feed};
+use crate::feed::{self, Feed, Next, Piece};
 use crate::filter;
 use crate::font::{Char, Font};
 use crate::func::Function;
@@ -14,7 +14,7 @@ use crate::list::{
     BAND_ROWS, Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look,
     Paint, Pen, Shade, Shape, SoftMask, fresh_id, hollow, outward,
 };
-use crate::obj::{Data, Dict, Obj, Stream};
+use crate::obj::{Data, Dict, Name, Obj, Stream};
 use crate::path::{Back, EMPTY, Matrix, Path, Verb, grow, intersect, is_empty};
 use crate::render::Press;
 use crate::shade::Shading;
@@ -39,6 +39,10 @@ const KEPT_BYTES_MAX: usize = 64 << 20;
 /// Contents with at least this many bytes in the file are read by several
 /// threads.
 const FEED_BYTES_MIN: usize = 256 << 10;
+/// With this many threads they are decoded and run by several as well. That
+/// takes half as much work again, and on fewer threads the page is waited for
+/// no less. Tests want it on any number.
+const APART_THREADS_MIN: usize = if cfg!(test) { 2 } else { 6 };
 /// Operands of one operator.
 const OPERANDS_MAX: usize = 1 << 16;
 /// A batch is painted when it has this many path points or items.
@@ -104,6 +108,12 @@ impl State {
     const fn touch(&mut self) {
         self.looks = [None; 2];
     }
+
+    // Whether shapes and text depend on nothing that is made only once for
+    // the page, and text leaves the clip alone.
+    const fn is_simple(&self) -> bool {
+        self.fill.pattern.is_none() && self.stroke.pattern.is_none() && self.mode < 4
+    }
 }
 
 /// What a run of the interpreter shares with the ones it starts.
@@ -117,6 +127,8 @@ pub(crate) struct Shared {
     stamps: stamp::Book,
     shadings: HashMap<(usize, [u64; 6], Box4), Paint>,
     tapes: Vec<Tape>,
+    // The forms and glyphs being painted, one in the other.
+    forms: Vec<usize>,
     pub(crate) deadline: Option<Instant>,
     pub(crate) threads: usize,
     /// The page is painted this many times larger, to be averaged; 0 for one
@@ -202,6 +214,71 @@ pub(crate) fn blend_mode(name: &[u8]) -> Option<Blend> {
         b"Luminosity" => Blend::Luminosity,
         _ => return None,
     })
+}
+
+/// A piece of the contents of a page to be run apart, and how things stand
+/// where it begins.
+pub(crate) struct Errand {
+    pub(crate) piece: Box<Piece>,
+    state: State,
+    // Those of the saved states it goes back to.
+    saved: Vec<State>,
+    trace: Tracer,
+    tm: Matrix,
+    tlm: Matrix,
+    marks: Vec<bool>,
+    hidden: u32,
+    // An empty one, to paint into.
+    batch: Batch,
+}
+
+/// What an errand painted.
+#[derive(Default)]
+pub(crate) struct Drawn {
+    batches: Vec<Batch>,
+    stopped: bool,
+    /// The piece, which is done with.
+    pub(crate) piece: Option<Box<Piece>>,
+}
+
+/// What stays the same while the contents of a page run.
+#[derive(Clone)]
+struct Setting {
+    doc: Arc<Document>,
+    layers: Arc<Layers>,
+    res: Res,
+    view: Box4,
+    back: Option<Back>,
+    base: Matrix,
+}
+
+impl Setting {
+    fn run(&self, shared: &mut Shared, errand: Errand) -> Drawn {
+        let output = Output::List(List::default());
+        let (doc, layers) = (self.doc.clone(), self.layers.clone());
+        let clip = errand.state.clip.rect;
+        let mut run = Interp::new(doc, shared, layers, output, self.base, self.view, clip, 0);
+        run.back = self.back;
+        run.state = errand.state;
+        run.saved = errand.saved;
+        // Every shape counts its clip.
+        let clip = run.state.clip.clone();
+        run.state.clip = clip.apart();
+        for s in run.saved.iter_mut().filter(|s| s.clip.is(&clip)) {
+            s.clip = run.state.clip.clone();
+        }
+        run.trace = errand.trace;
+        (run.tm, run.tlm) = (errand.tm, errand.tlm);
+        (run.marks, run.hidden) = (errand.marks, errand.hidden);
+        run.batch = errand.batch;
+        run.play(&errand.piece.tape, &self.res, 0);
+        let stopped = run.stopped;
+        Drawn {
+            batches: run.finish().unwrap_or_default().batches,
+            stopped,
+            piece: Some(errand.piece),
+        }
+    }
 }
 
 /// Resources of the content being run.
@@ -310,7 +387,11 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     fn flush(&mut self, last: bool) {
-        let batch = std::mem::take(&mut self.batch);
+        let empty = match &self.output {
+            Output::Press(p) => p.empty(),
+            Output::List(_) => Batch::default(),
+        };
+        let batch = std::mem::replace(&mut self.batch, empty);
         self.marked |= !batch.items.is_empty();
         self.batch_id = fresh_id();
         self.state.touch();
@@ -397,21 +478,46 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     fn run_large(&mut self, streams: Vec<Arc<Stream>>, res: &Res) {
-        let feed = Feed::new(streams);
-        let doc = self.doc.clone();
+        let apart = self.shared.threads >= APART_THREADS_MIN;
+        let feed = Feed::new(streams, apart);
+        let setting = Setting {
+            doc: self.doc.clone(),
+            layers: self.layers.clone(),
+            res: res.clone(),
+            view: self.view,
+            back: self.back,
+            base: self.base,
+        };
+        let (deadline, threads, fine) =
+            (self.shared.deadline, self.shared.threads, self.shared.fine);
+        // Every thread has caches of its own.
+        let runner = || {
+            let setting = setting.clone();
+            let mut shared = Shared {
+                deadline,
+                threads: 1,
+                fine,
+                ..Shared::default()
+            };
+            move |errand: Errand| setting.run(&mut shared, errand)
+        };
         std::thread::scope(|s| {
             let _closer = feed::Closer(&feed);
             let start = |name: &str| std::thread::Builder::new().name(name.into());
             let mut decoders = 0;
+            let (feed, doc) = (&feed, &setting.doc);
+            // A few decode faster than all others together read, and the fewer
+            // there are, the less each has to guess.
+            let split = if apart { threads.div_ceil(3) } else { 1 };
             for _ in 0..feed.decoders() {
-                let decode = || feed.decode(&doc, CONTENT_BYTES_MAX);
+                let decode = move || feed.decode(doc, CONTENT_BYTES_MAX, split);
                 decoders += usize::from(start("decode").spawn_scoped(s, decode).is_ok());
             }
-            for _ in 1..self.shared.threads {
-                let _ = start("lex").spawn_scoped(s, || feed.serve());
+            for _ in 1..threads {
+                let _ = start("lex").spawn_scoped(s, || feed.serve(&mut runner()));
             }
             if decoders > 0 {
-                self.run_feed(&feed, res);
+                self.run_feed(feed, res, &mut runner());
             }
         });
     }
@@ -430,18 +536,35 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     // Runs what the feed brings, read ahead by other threads.
-    fn run_feed(&mut self, feed: &Feed, res: &Res) {
+    fn run_feed(&mut self, feed: &Feed, res: &Res, run: &mut dyn FnMut(Errand) -> Drawn) {
         let floor = self.saved.len();
         let mut own = Tape::default();
-        while !self.stopped
-            && let Some(mut piece) = feed.next()
-        {
+        // Names known to be color spaces.
+        let mut spaces = Vec::new();
+        while !self.stopped {
+            let piece = match feed.next(false, run) {
+                Next::Piece(piece) => piece,
+                Next::Drawn(drawn) => {
+                    self.take(drawn);
+                    continue;
+                }
+                Next::Nothing => break,
+            };
+            let piece = match self.errand(piece, res, floor, &mut spaces) {
+                Ok(errand) => {
+                    feed.send(errand);
+                    continue;
+                }
+                Err(piece) => piece,
+            };
+            while let Next::Drawn(drawn) = feed.next(true, run) {
+                self.take(drawn);
+            }
             self.play(&piece.tape, res, floor);
             if let End::Open(at) | End::Image(at) = piece.end {
-                let data = std::mem::take(&mut piece.data);
                 let image = matches!(piece.end, End::Image(_));
                 self.go_on(
-                    Cow::Owned(data),
+                    Cow::Borrowed(piece.data.bytes()),
                     at,
                     image,
                     Some(feed),
@@ -455,6 +578,95 @@ impl<'a, 'b> Interp<'a, 'b> {
         while self.saved.len() > floor {
             self.restore();
         }
+    }
+
+    // Takes what an errand painted.
+    fn take(&mut self, drawn: Drawn) {
+        self.stopped |= drawn.stopped;
+        for batch in drawn.batches {
+            self.marked = true;
+            match &mut self.output {
+                Output::Press(s) => s.paint(batch, false),
+                Output::List(l) => l.batches.push(batch),
+            }
+        }
+    }
+
+    // Makes an errand of a piece and goes on to where the piece ends, if it
+    // can be run apart. Otherwise the piece comes back.
+    fn errand(
+        &mut self,
+        piece: Box<Piece>,
+        res: &Res,
+        floor: usize,
+        spaces: &mut Vec<Name>,
+    ) -> Result<Errand, Box<Piece>> {
+        let Some(plan) = &piece.plan else {
+            return Err(piece);
+        };
+        // Going back without a saved state does nothing, and then what was set
+        // before still counts.
+        let Some(from) = self
+            .saved
+            .len()
+            .checked_sub(plan.pops)
+            .filter(|n| *n >= floor)
+        else {
+            return Err(piece);
+        };
+        let ready = self.rest.0.is_empty()
+            && self.rest.1.is_empty()
+            && self.clip_next.is_none()
+            && self.text_clip.is_empty()
+            && (plan.paints || self.trace.is_empty())
+            && self.saved.len() < STATES_MAX / 2
+            && !self.uncolored
+            && self.saved[from..]
+                .iter()
+                .chain([&self.state])
+                .all(State::is_simple);
+        if !ready {
+            return Err(piece);
+        }
+        for name in &plan.spaces {
+            if !spaces.contains(name) {
+                if Space::load(&self.doc, &Obj::Name(name.clone()), res.as_deref()).is_none() {
+                    return Err(piece);
+                }
+                spaces.push(name.clone());
+            }
+        }
+        if !self.batch.items.is_empty() {
+            self.flush(false);
+        }
+        let errand = Errand {
+            state: self.state.clone(),
+            saved: self.saved[from..].to_vec(),
+            trace: std::mem::take(&mut self.trace),
+            tm: self.tm,
+            tlm: self.tlm,
+            marks: self.marks.clone(),
+            hidden: self.hidden,
+            batch: match &self.output {
+                Output::Press(p) => p.empty(),
+                Output::List(_) => Batch::default(),
+            },
+            piece,
+        };
+        // Nothing of this is to be painted.
+        self.guessed += 1;
+        if let Some(plan) = &errand.piece.plan {
+            for at in &plan.ops {
+                self.step(&errand.piece.tape, *at as usize, res, floor);
+            }
+        }
+        self.guessed -= 1;
+        // Text is shown again to tell where it ends; the errand paints it.
+        self.batch.clear();
+        self.batch_id = fresh_id();
+        self.state.touch();
+        self.keep_rest(&errand.piece.tape);
+        Ok(errand)
     }
 
     // Reads and runs from `at`; the feed brings what follows.
@@ -538,54 +750,64 @@ impl<'a, 'b> Interp<'a, 'b> {
 
     // Runs operators that were read.
     fn play(&mut self, tape: &Tape, res: &Res, floor: usize) {
-        for (i, op) in tape.ops.iter().enumerate() {
+        for i in 0..tape.ops.len() {
             if self.out_of_time() {
                 return;
             }
-            match op {
-                Op::Path(r) => self
-                    .trace
-                    .append(&tape.runs[*r as usize], &tape.tracer.path),
-                Op::Show(r) => {
-                    self.show(tape.text_of(*r), res);
-                    self.full();
-                }
-                Op::ShowParts(r) => {
-                    for p in &tape.parts[r[0] as usize..r[1] as usize] {
-                        match p {
-                            Part::Shift(v) => self.shift_text(*v),
-                            Part::Text(r) => self.show(tape.text_of(*r), res),
-                        }
-                    }
-                    self.full();
-                }
-                Op::Word {
-                    word,
-                    len,
-                    nums,
-                    objs,
-                } => {
-                    let Some(word) = word.get(..usize::from(*len)) else {
-                        self.rest.0.clear();
-                        self.rest.1.clear();
-                        continue;
-                    };
-                    let nums = &tape.nums[nums[0] as usize..nums[1] as usize];
-                    let objs = &tape.objs[objs[0] as usize..objs[1] as usize];
-                    if i == 0 && !(self.rest.0.is_empty() && self.rest.1.is_empty()) {
-                        let (mut n, mut o) = std::mem::take(&mut self.rest);
-                        n.extend_from_slice(nums);
-                        o.extend_from_slice(objs);
-                        self.operator(word, &n, &o, res, floor);
-                    } else {
-                        self.operator(word, nums, objs, res, floor);
-                    }
-                }
-            }
+            self.step(tape, i, res, floor);
         }
+        self.keep_rest(tape);
+    }
+
+    // Keeps the operands whose operator is still to come.
+    fn keep_rest(&mut self, tape: &Tape) {
         if self.rest.0.len() + self.rest.1.len() < OPERANDS_MAX {
             self.rest.0.extend_from_slice(&tape.nums[tape.rest[0]..]);
             self.rest.1.extend_from_slice(&tape.objs[tape.rest[1]..]);
+        }
+    }
+
+    #[inline]
+    fn step(&mut self, tape: &Tape, i: usize, res: &Res, floor: usize) {
+        match &tape.ops[i] {
+            Op::Path(r) => self
+                .trace
+                .append(&tape.runs[*r as usize], &tape.tracer.path),
+            Op::Show(r) => {
+                self.show(tape.text_of(*r), res);
+                self.full();
+            }
+            Op::ShowParts(r) => {
+                for p in &tape.parts[r[0] as usize..r[1] as usize] {
+                    match p {
+                        Part::Shift(v) => self.shift_text(*v),
+                        Part::Text(r) => self.show(tape.text_of(*r), res),
+                    }
+                }
+                self.full();
+            }
+            Op::Word {
+                word,
+                len,
+                nums,
+                objs,
+            } => {
+                let Some(word) = word.get(..usize::from(*len)) else {
+                    self.rest.0.clear();
+                    self.rest.1.clear();
+                    return;
+                };
+                let nums = &tape.nums[nums[0] as usize..nums[1] as usize];
+                let objs = &tape.objs[objs[0] as usize..objs[1] as usize];
+                if i == 0 && !(self.rest.0.is_empty() && self.rest.1.is_empty()) {
+                    let (mut n, mut o) = std::mem::take(&mut self.rest);
+                    n.extend_from_slice(nums);
+                    o.extend_from_slice(objs);
+                    self.operator(word, &n, &o, res, floor);
+                } else {
+                    self.operator(word, nums, objs, res, floor);
+                }
+            }
         }
     }
 
@@ -699,6 +921,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             b"cs" | b"CS" => {
                 if let Some(name) = o.last()
                     && !self.uncolored
+                    && !self.same_space(name, word[0] == b'C')
                     && let Some(space) = Space::load(&self.doc, name, res.as_deref())
                 {
                     let c = space.initial();
@@ -754,7 +977,12 @@ impl<'a, 'b> Interp<'a, 'b> {
                         font,
                     });
                 }
-                self.state.font = self.named.as_ref().and_then(|f| f.font.clone());
+                let font = self.named.as_ref().and_then(|f| f.font.as_ref());
+                // Not even counted when it stays the same: threads that run
+                // pieces of a page count the same fonts.
+                if font.map(Arc::as_ptr) != self.state.font.as_ref().map(Arc::as_ptr) {
+                    self.state.font = font.cloned();
+                }
             }
             b"Td" => {
                 if let Some(&[x, y]) = tail(2) {
@@ -836,14 +1064,15 @@ impl<'a, 'b> Interp<'a, 'b> {
     // Has a batch painted once it is large enough.
     #[inline]
     fn full(&mut self) {
-        if self.batch.pts.len() > BATCH_POINTS_MAX
-            || self.batch.items.len() > BATCH_ITEMS_MAX
-            || self.batch.glyphs.len() > BATCH_POINTS_MAX
-            || self.batch.dots.len() > BATCH_POINTS_MAX
-            || self.batch.pts.len() + 16 * self.batch.items.len() + 4 * self.batch.glyphs.len()
-                > BATCH_WORK_MIN
+        let batch = &self.batch;
+        let work = batch.pts.len() + 16 * batch.items.len() + 4 * batch.glyphs.len();
+        if batch.pts.len() > BATCH_POINTS_MAX
+            || batch.items.len() > BATCH_ITEMS_MAX
+            || batch.glyphs.len() > BATCH_POINTS_MAX
+            || batch.dots.len() > BATCH_POINTS_MAX
+            || work > BATCH_WORK_MIN
                 && self.guessed == 0
-                && matches!(&self.output, Output::Press(p) if p.hungry())
+                && matches!(&self.output, Output::Press(p) if p.hungry(work))
         {
             self.flush(false);
         }
@@ -899,12 +1128,14 @@ impl<'a, 'b> Interp<'a, 'b> {
             } else {
                 &mut self.state.fill
             };
+            let same = std::mem::discriminant(&*old.space) == std::mem::discriminant(&space);
             // The same color again: keep the look.
-            if old.rgb == rgb
-                && old.pattern.is_none()
-                && !old.none
-                && std::mem::discriminant(&*old.space) == std::mem::discriminant(&space)
-            {
+            if same && old.rgb == rgb && old.pattern.is_none() && !old.none {
+                return;
+            }
+            if same && old.pattern.is_none() {
+                (old.rgb, old.none) = (rgb, false);
+                self.state.looks[usize::from(stroke)] = None;
                 return;
             }
             self.set_ink(
@@ -919,35 +1150,48 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
     }
 
+    // Sets the first color of the space the ink has already, if it is named.
+    fn same_space(&mut self, name: &Obj, stroke: bool) -> bool {
+        let ink = if stroke {
+            &mut self.state.stroke
+        } else {
+            &mut self.state.fill
+        };
+        if let Some(space) = name.name().and_then(Space::device)
+            && Arc::ptr_eq(space, &ink.space)
+        {
+            ink.rgb = space.rgb(&space.initial());
+            ink.pattern = None;
+            ink.none = space.paints_nothing();
+            self.state.looks[usize::from(stroke)] = None;
+            return true;
+        }
+        false
+    }
+
     fn color(&mut self, n: &[f64], o: &[Obj], res: &Res, stroke: bool) {
         if self.uncolored {
             return;
         }
-        let old = if stroke {
-            &self.state.stroke
+        let pattern = o
+            .last()
+            .is_some_and(|v| v.name().is_some())
+            .then(|| self.resource(res, b"Pattern", o).unwrap_or(Obj::Null));
+        let ink = if stroke {
+            &mut self.state.stroke
         } else {
-            &self.state.fill
+            &mut self.state.fill
         };
-        let space = old.space.clone();
-        let mut ink = Ink {
-            rgb: BLACK,
-            pattern: None,
-            none: space.paints_nothing(),
-            space: space.clone(),
-        };
-        if o.last().is_some_and(|v| v.name().is_some()) {
-            ink.pattern = Some(self.resource(res, b"Pattern", o).unwrap_or(Obj::Null));
-            ink.rgb = space.rgb(n);
+        let n = if pattern.is_some() {
+            n
         } else {
-            let want = space.comps().min(COMPONENTS_MAX);
-            let n = if n.len() > want {
-                &n[n.len() - want..]
-            } else {
-                n
-            };
-            ink.rgb = space.rgb(n);
-        }
-        self.set_ink(ink, stroke);
+            &n[n.len()
+                .saturating_sub(ink.space.comps().min(COMPONENTS_MAX))..]
+        };
+        ink.rgb = ink.space.rgb(n);
+        ink.none = ink.space.paints_nothing();
+        ink.pattern = pattern;
+        self.state.looks[usize::from(stroke)] = None;
     }
 
     fn ext_state(&mut self, d: &Arc<Dict>, res: &Res) {
@@ -1214,11 +1458,12 @@ impl<'a, 'b> Interp<'a, 'b> {
             self.batch.shaders.push(s.clone());
         }
         self.faint |= alpha < 1.0 || self.state.mask.is_some() || matches!(paint, Paint::Shader(_));
+        let clip = self.batch.clip(&self.state.clip);
         self.batch.looks.push(Look {
             paint,
             alpha,
             blend: self.state.blend,
-            clip: self.state.clip.clone(),
+            clip,
             mask: self.state.mask.clone(),
         });
         self.batch.looks.len() as u32 - 1
@@ -1352,7 +1597,8 @@ impl<'a, 'b> Interp<'a, 'b> {
             r[0] <= v[0] + 1e-3 && r[1] <= v[1] + 1e-3 && r[2] >= v[2] - 0.5 && r[3] >= v[3] - 0.5
         };
         let plain = look.alpha >= 1.0 && look.blend == Blend::Normal && look.mask.is_none();
-        if plain && look.clip.chain.is_none() && whole(look.clip.rect) && whole(r) {
+        let clip = &self.batch.clips[look.clip as usize];
+        if plain && clip.chain.is_none() && whole(clip.rect) && whole(r) {
             return s.copies();
         }
         None
@@ -1513,8 +1759,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.state.clip.chain = Some(Arc::new(ClipNode {
             id: fresh_id(),
             parent: self.state.clip.chain.take(),
-            shape,
-            edges: OnceLock::new(),
+            shape: Arc::new((shape, OnceLock::new())),
         }));
     }
 
@@ -1728,7 +1973,9 @@ impl<'a, 'b> Interp<'a, 'b> {
     /// Paints a form: its matrix, its clip, its group and its content.
     /// With `whole`, the form is a group even if it does not say so.
     pub(crate) fn form(&mut self, s: &Arc<Stream>, res: &Res, whole: bool) {
-        if self.depth >= NESTING_DEPTH_MAX {
+        // A form cannot be a part of itself.
+        let id = Arc::as_ptr(s) as usize;
+        if self.depth >= NESTING_DEPTH_MAX || self.shared.forms.contains(&id) {
             return;
         }
         let doc = self.doc.clone();
@@ -1791,8 +2038,10 @@ impl<'a, 'b> Interp<'a, 'b> {
             let data = self.content(s);
             let own = doc.get(d, b"Resources").dict().cloned();
             self.depth += 1;
+            self.shared.forms.push(id);
             let uncolored = self.uncolored;
             self.run(&data, if own.is_some() { &own } else { res });
+            self.shared.forms.pop();
             self.uncolored = uncolored;
             self.depth -= 1;
             self.guessed -= 1;
@@ -1839,7 +2088,7 @@ impl<'a, 'b> Interp<'a, 'b> {
 
     fn image(&mut self, img: Arc<Image>) {
         let m = self.state.ctm;
-        let snapped = image::Placed::snapped(&m, img.is_stencil());
+        let snapped = image::Placed::snapped(&m, img.is_precise());
         let b = snapped.unwrap_or_else(|| m.bounds([0.0, 0.0, 1.0, 1.0]));
         let Some(bounds) = self.seen(b) else {
             return;
@@ -1938,9 +2187,15 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     fn show(&mut self, text: &[u8], res: &Res) {
-        let Some(font) = self.state.font.clone() else {
+        let Some(font) = self.state.font.take() else {
             return;
         };
+        self.show_in(&font, text, res);
+        self.state.font = Some(font);
+    }
+
+    // The state has no font until this returns.
+    fn show_in(&mut self, font: &Arc<Font>, text: &[u8], res: &Res) {
         let s = &self.state;
         if s.mode == 0 && self.hidden == 0 && font.type3.is_none() {
             let glyph = Matrix([s.size * s.stretch, 0.0, 0.0, s.size, 0.0, s.rise]);
@@ -1963,7 +2218,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         if mode == 0 && font.type3.is_none() && self.hidden == 0 {
             let m = glyph_matrix.then(&self.tm).then(&self.state.ctm);
             if m.shrinks_below(TINY_TEXT) {
-                self.tiny_text(&font, &chars, &glyph_matrix);
+                self.tiny_text(font, &chars, &glyph_matrix);
                 self.chars = chars;
                 return;
             }
@@ -1977,6 +2232,8 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
             if let Some(t3) = &font.type3 {
                 if self.hidden == 0 && mode != 3 {
+                    // Its glyphs may show text without setting a font.
+                    self.state.font = Some(font.clone());
                     self.type3(t3, c, &at, res);
                 }
             } else if (self.hidden == 0 && mode != 3)
@@ -2028,13 +2285,18 @@ impl<'a, 'b> Interp<'a, 'b> {
     // Text of a one-byte font as points: `m` takes them to pixels.
     fn grains<'g>(
         &mut self,
-        grains: impl Iterator<Item = (u8, &'g crate::font::Grain)>,
+        mut grains: impl Iterator<Item = (u8, &'g crate::font::Grain)>,
         m: &Matrix,
     ) {
+        // Letters looked at together: the same is worked out for each.
+        const TOGETHER: usize = 16;
         let s = &self.state;
-        let (size, stretch) = (s.size, s.stretch);
         let (cs, ws) = (s.char_space, s.word_space);
         let det = m.det().abs();
+        // What a letter and the space after it add to the way done, for a
+        // width of 1.
+        let letter = s.size * s.stretch;
+        let space = [cs * s.stretch, (cs + ws) * s.stretch];
         let line = self.tm.then(&s.ctm);
         let first = self.batch.dots.len();
         let (mut done, mut bounds) = (0.0, EMPTY);
@@ -2049,25 +2311,41 @@ impl<'a, 'b> Interp<'a, 'b> {
                 dots.push(Speck {
                     x: cell[0] as i32,
                     y: cell[1] as i32,
-                    share: ink as f32,
+                    share: (ink * det) as f32,
                 });
             }
         };
-        for (b, g) in grains {
-            if let Some(d) = &g.dot {
-                let p = [
-                    m.0[0] * d.at[0] + m.0[2] * d.at[1] + m.0[4] + done * line.0[0],
-                    m.0[1] * d.at[0] + m.0[3] * d.at[1] + m.0[5] + done * line.0[1],
-                ];
-                let to = [p[0].floor(), p[1].floor()];
-                if to != cell {
+        loop {
+            let mut at = [[0.0; TOGETHER]; 3];
+            let mut inks = [0.0; TOGETHER];
+            let mut n = 0;
+            for (i, (b, g)) in (0..TOGETHER).zip(&mut grains) {
+                at[0][i] = g.dot.at[0];
+                at[1][i] = g.dot.at[1];
+                at[2][i] = done;
+                inks[i] = g.dot.area;
+                done += g.width * letter + space[usize::from(b == b' ')];
+                n = i + 1;
+            }
+            let cells = [0, 1].map(|k| {
+                let mut cells = [0.0; TOGETHER];
+                for (i, c) in cells.iter_mut().enumerate() {
+                    let p = m.0[k] * at[0][i] + m.0[2 + k] * at[1][i] + m.0[4 + k];
+                    *c = (p + at[2][i] * line.0[k]).floor();
+                }
+                cells
+            });
+            for i in 0..n {
+                let to = [cells[0][i], cells[1][i]];
+                if to != cell && inks[i] > 0.0 {
                     put(cell, ink);
                     (cell, ink) = (to, 0.0);
                 }
-                ink += d.area * det;
+                ink += inks[i];
             }
-            let extra = if b == 32 { cs + ws } else { cs };
-            done += (g.width * size + extra) * stretch;
+            if n < TOGETHER {
+                break;
+            }
         }
         put(cell, ink);
         self.tm = Matrix::translate(done, 0.0).then(&self.tm);
@@ -2210,7 +2488,9 @@ impl<'a, 'b> Interp<'a, 'b> {
         let Some(Some(proc)) = t3.procs.get(c.glyph as usize) else {
             return;
         };
-        if self.depth >= NESTING_DEPTH_MAX {
+        // A glyph that shows itself is no part of itself, like a form.
+        let id = Arc::as_ptr(proc) as usize;
+        if self.depth >= NESTING_DEPTH_MAX || self.shared.forms.contains(&id) {
             return;
         }
         let keep = self.state.clone();
@@ -2226,8 +2506,10 @@ impl<'a, 'b> Interp<'a, 'b> {
             let data = self.content(proc);
             let uncolored = self.uncolored;
             self.depth += 1;
+            self.shared.forms.push(id);
             let own = t3.resources.dict().cloned();
             self.run(&data, if own.is_some() { &own } else { res });
+            self.shared.forms.pop();
             self.depth -= 1;
             self.uncolored = uncolored;
         }

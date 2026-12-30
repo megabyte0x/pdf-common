@@ -209,7 +209,8 @@ pub(crate) struct Look {
     pub(crate) paint: Paint,
     pub(crate) alpha: f32,
     pub(crate) blend: Blend,
-    pub(crate) clip: Clip,
+    /// Which of the clips of the batch.
+    pub(crate) clip: u32,
     pub(crate) mask: Option<Arc<SoftMask>>,
 }
 
@@ -235,8 +236,30 @@ pub(crate) enum ClipShape {
 pub(crate) struct ClipNode {
     pub(crate) id: u64,
     pub(crate) parent: Option<Arc<Self>>,
-    pub(crate) shape: ClipShape,
-    pub(crate) edges: OnceLock<Traced>,
+    pub(crate) shape: Arc<(ClipShape, OnceLock<Traced>)>,
+}
+
+impl Clip {
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        let chain = |c: &Self| c.chain.as_ref().map(Arc::as_ptr);
+        self.rect == other.rect && chain(self) == chain(other)
+    }
+
+    /// The same clip, but counted apart. Threads that count the same thing
+    /// all the time wait for each other.
+    pub(crate) fn apart(&self) -> Self {
+        let own = |n: &Arc<ClipNode>| {
+            Arc::new(ClipNode {
+                id: n.id,
+                parent: n.parent.clone(),
+                shape: n.shape.clone(),
+            })
+        };
+        Self {
+            rect: self.rect,
+            chain: self.chain.as_ref().map(own),
+        }
+    }
 }
 
 impl Drop for ClipNode {
@@ -283,11 +306,35 @@ pub(crate) struct Batch {
     pub(crate) glyphs: Vec<Glyph>,
     pub(crate) dots: Vec<Speck>,
     pub(crate) looks: Vec<Look>,
+    pub(crate) clips: Vec<Clip>,
     pub(crate) items: Vec<Item>,
     pub(crate) shaders: Vec<Arc<dyn Shade>>,
 }
 
 impl Batch {
+    /// Empties it, for the next batch to use its memory.
+    pub(crate) fn clear(&mut self) {
+        self.verbs.clear();
+        self.pts.clear();
+        self.matrices.clear();
+        self.pens.clear();
+        self.glyphs.clear();
+        self.dots.clear();
+        self.looks.clear();
+        self.clips.clear();
+        self.items.clear();
+        self.shaders.clear();
+    }
+
+    /// The number of a clip, which is not counted again when it is the last
+    /// one.
+    pub(crate) fn clip(&mut self, clip: &Clip) -> u32 {
+        if !self.clips.last().is_some_and(|c| c.is(clip)) {
+            self.clips.push(clip.clone());
+        }
+        self.clips.len() as u32 - 1
+    }
+
     pub(crate) fn verbs_of(&self, g: &Geom) -> &[Verb] {
         &self.verbs[g.verbs[0] as usize..g.verbs[1] as usize]
     }

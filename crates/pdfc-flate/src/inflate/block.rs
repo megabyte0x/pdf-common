@@ -2,6 +2,7 @@
 
 use super::bits::{BitReader, REFILL_BITS_MIN};
 use super::output::{Output, SLACK_BYTES, copy_match};
+use super::split::CHUNK_OUTPUT_BYTES_MAX;
 use super::table::{
     Alphabet, CODELEN_TABLE_BITS, CodeLenTable, DOUBLE_LITERAL, DistTable, END_OF_BLOCK, INVALID,
     LITERAL, LITLEN_TABLE_BITS, LitLenTable, SUBTABLE, entry_len, entry_value, extra_bits,
@@ -227,8 +228,7 @@ fn fast_loop(
         macro_rules! literal {
             () => {
                 let value = entry_value(entry);
-                buf[pos] = value as u8;
-                buf[pos + 1] = (value >> 8) as u8;
+                buf[pos..pos + 2].copy_from_slice(&(value as u16).to_le_bytes());
                 pos += 1 + ((entry & DOUBLE_LITERAL) >> 7) as usize;
                 consume!(entry_len(entry));
                 entry = litlen.primary(bitbuf);
@@ -284,6 +284,103 @@ fn fast_loop(
     debug_assert!(pos <= out_end + MATCH_LENGTH_MAX);
     out.pos = pos;
     status
+}
+
+/// Room for units is made in steps of this many.
+const UNITS_STEP: usize = 64 << 10;
+/// Units moved at a time.
+const UNITS_MOVED: usize = 8;
+/// Units a step of the loop may write from its position on: two literals, or
+/// a match and what is moved beyond it.
+const UNITS_ROOM: usize = MATCH_LENGTH_MAX + 2 * UNITS_MOVED;
+
+/// Like [`huffman`], for output whose window is not known: see
+/// [`super::split`]. Writes at `pos`, with the window before it, and returns
+/// where the block ended. `None` when the block is damaged, comes too near to
+/// the end of the input or has too much output.
+#[inline(always)]
+pub(super) fn units(
+    bits: &mut BitReader<'_>,
+    units: &mut Vec<u16>,
+    mut pos: usize,
+    litlen: &LitLenTable,
+    dist: &DistTable,
+) -> Option<usize> {
+    // Every iteration makes at least one unit, or it is the last.
+    loop {
+        if units.len() < pos + UNITS_STEP / 2 {
+            if pos > CHUNK_OUTPUT_BYTES_MAX {
+                return None;
+            }
+            units.resize(pos + UNITS_STEP, 0);
+        }
+        let buf = &mut units[..];
+        let end = buf.len() - UNITS_ROOM;
+        // As in `fast_loop`, a step takes at most 48 bits, so that 8 of the 56
+        // are left; a refill comes before every look-up here.
+        while pos < end {
+            if !bits.can_refill_fast() {
+                return None;
+            }
+            bits.refill_fast();
+            let mut entry = litlen.decode(bits.peek());
+            if entry & LITERAL != 0 {
+                for more in [true, true, false] {
+                    let value = entry_value(entry);
+                    buf[pos] = value as u16 & 0xff;
+                    buf[pos + 1] = (value >> 8) as u16;
+                    pos += 1 + ((entry & DOUBLE_LITERAL) >> 7) as usize;
+                    bits.consume(entry_len(entry));
+                    if !more {
+                        break;
+                    }
+                    entry = litlen.primary(bits.peek());
+                    if entry & LITERAL == 0 {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if entry & (END_OF_BLOCK | INVALID) != 0 {
+                bits.consume(entry_len(entry));
+                return (entry & INVALID == 0).then_some(pos);
+            }
+            let saved = bits.peek();
+            bits.consume(entry_len(entry));
+            let length = entry_value(entry) as usize + extra_bits(entry, saved);
+            let entry = dist.decode(bits.peek());
+            if entry & INVALID != 0 {
+                return None;
+            }
+            let saved = bits.peek();
+            bits.consume(entry_len(entry));
+            let distance = entry_value(entry) as usize + extra_bits(entry, saved);
+            debug_assert!(distance <= WINDOW_SIZE_BYTES && distance <= pos);
+            pos = copy_units(buf, pos, distance, length);
+        }
+    }
+}
+
+/// Writes `len` units at `pos` copied from `dist` units back and returns the
+/// new end. Up to [`UNITS_ROOM`] units from `pos` on are written.
+#[inline(always)]
+fn copy_units(buf: &mut [u16], pos: usize, dist: usize, len: usize) -> usize {
+    let end = pos + len;
+    if dist < UNITS_MOVED {
+        for at in pos..end {
+            buf[at] = buf[at - dist];
+        }
+        return end;
+    }
+    let mut at = pos;
+    // Moves whole groups, from finished output only: at most 33 times.
+    while at < end {
+        let mut group = [0; UNITS_MOVED];
+        group.copy_from_slice(&buf[at - dist..at - dist + UNITS_MOVED]);
+        buf[at..at + UNITS_MOVED].copy_from_slice(&group);
+        at += UNITS_MOVED;
+    }
+    end
 }
 
 /// Decodes a single symbol with full checks. Returns `true` at end-of-block.

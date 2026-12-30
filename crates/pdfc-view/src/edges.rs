@@ -50,6 +50,10 @@ pub(crate) struct Kept {
     pub(crate) pieces: u32,
 }
 
+/// Paths with no more operators than this are traced again for each band:
+/// that costs less than keeping their edges for the other bands.
+pub(crate) const SHARED_VERBS_MIN: usize = 8;
+
 /// Shapes with fewer edges than this are not sorted into bands.
 const SORTED_EDGES_MIN: usize = 128;
 
@@ -210,9 +214,32 @@ pub(crate) struct Sink {
     pub(crate) flatness: f64,
     // The visible box, with a margin.
     clip: [f64; 4],
+    /// Working memory of strokes.
+    pub(crate) lines: Lines,
     /// The pieces of the strokes so far. They lie on top of each other: only
     /// one alone covers nothing twice.
     pub(crate) pieces: u32,
+}
+
+/// Points of the lines and joins of a stroke, and whether a line goes on
+/// smoothly there.
+#[derive(Default)]
+pub(crate) struct Lines {
+    poly: Vec<[f64; 2]>,
+    line: Vec<[f64; 2]>,
+    smooth: Vec<bool>,
+}
+
+impl Lines {
+    /// Lets go of room for more than `most` points.
+    pub(crate) fn rest(&mut self, most: usize) {
+        for v in [&mut self.poly, &mut self.line] {
+            v.clear();
+            v.shrink_to(most);
+        }
+        self.smooth.clear();
+        self.smooth.shrink_to(most);
+    }
 }
 
 impl Sink {
@@ -224,8 +251,15 @@ impl Sink {
             last: ([0.0; 4], 0.0),
             flatness: FLATNESS,
             clip,
+            lines: Lines::default(),
             pieces: 0,
         }
+    }
+
+    /// Turns to another shape, which is seen in this box.
+    pub(crate) fn start(&mut self, clip: [f64; 4]) {
+        self.clip = clip;
+        self.last = ([0.0; 4], 0.0);
     }
 
     #[inline]
@@ -1045,6 +1079,11 @@ pub(crate) fn stroke(
     // Ends and joins lie on top of lines and of each other.
     sink.small = false;
     let step = 2.0 * (1.0 - (FLATNESS / r.max(FLATNESS)).min(1.0)).acos();
+    let Lines {
+        poly,
+        mut line,
+        mut smooth,
+    } = std::mem::take(&mut sink.lines);
     let mut s = Stroker {
         sink,
         m: *m,
@@ -1058,10 +1097,8 @@ pub(crate) fn stroke(
             let far = 1.0 + JOIN_SLACK / r.max(JOIN_SLACK);
             (2.0 / (far * far) - 1.0).max(0.7)
         },
-        poly: Vec::new(),
+        poly,
     };
-    let mut line: Vec<[f64; 2]> = Vec::new();
-    let mut smooth: Vec<bool> = Vec::new();
     let mut p = pts.iter().copied();
     let mut next = || p.next().unwrap_or([f64::NAN; 2]);
     let mut finish = |line: &mut Vec<[f64; 2]>, smooth: &mut Vec<bool>, closed: bool, had: bool| {
@@ -1134,6 +1171,8 @@ pub(crate) fn stroke(
         }
     }
     finish(&mut line, &mut smooth, false, had);
+    let poly = std::mem::take(&mut s.poly);
+    s.sink.lines = Lines { poly, line, smooth };
 }
 
 // The part of a segment within `reach` of the visible box, as distances.

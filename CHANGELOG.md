@@ -26,10 +26,12 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - **Pairing two files page by page.** `overlay_pages` in `pdfc-ops` draws page 1 of one document over or under page 1 of another, and so on; `overlay_pairs` takes any pairs you list. When the overlay runs out of pages the rest stay as they are, or get its last page, or start again from its first. Fonts and pictures that several pages share are copied once. Links, notes and form fields of the overlaid pages are not carried over.
 - **Turning chosen pages.** `rotate_pages` in `pdfc-ops` turns some or all pages of an opened document, by an angle or to one. It takes password-protected and repaired files, which `rotate_pdf_right_angle` refuses.
 - `pdfc_view::Document::render_pages` draws many pages with one on every thread, which is quicker than one page after another. `RenderOptions::scale` draws a page at an exact scale from its upper left corner.
+- `pdfc_flate::zlib_decompress_split` unpacks one large stream on several threads, and `zlib_decompress_buffers` hands over the buffers it unpacks into, without a copy. Both are for streams of many megabytes that others wait for.
 
 ### Speed, memory and size
 
 - **Drawing pages.** On one core of a Linux machine, `pdfc-view` draws 1,757 pages of 613 real files in 7.4 s, where 0.1.1 took 17.4 s; a typical file takes 18% less. With four threads in each page the total falls by 36%. The most is gained on scans, on pictures with soft edges or many pixels, and on pages with many transparency groups.
+- **Heavy pages use every core.** `pdfc-view` unpacks and reads the contents of large pages, decodes large JPEG and JPEG 2000 pictures, and works out small shapes on all threads. A plan with millions of shapes that took 1.7 seconds to show on an M2 Pro Mac takes 0.4. On a Mac it also opens fewer font files to find the fonts of a page.
 - **Opening files.** Loading a document takes 12 to 16% fewer instructions, and a parsed `Document` takes about 30% less memory.
 - **Merging.** `merge_pdfs` holds the parsed objects of one input at a time instead of all inputs, which halves its peak memory on a merge of 589 files. `merge_files` needs a seventeenth.
 - **What got slower.** Of the 613 files, one draws 29% slower on one core (195 ms against 151 ms for six pages). A very heavy page can take longer because `pdfc-view` now has time for a finer drawing: the `fractal` page of PDF Arena takes 31 s instead of 13 s, and comes out closer to the right answer. No benchmark of the repository does more than 1.2% extra work.
@@ -49,6 +51,7 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 
 ### Fixed
 
+- `pdfc-view` paints no form or Type 3 glyph inside itself. Damaged files that do this could take half a minute.
 - A stream that names its own crypt filter is encrypted the way a reader decrypts it. Before, its content came back unreadable from `save_encrypted`.
 - ICC profiles whose tables do not start at a multiple of four bytes are read. Twelve profiles in our real files are like that.
 - `viewer::read_viewer_preferences` reads preferences that are stored as references.
