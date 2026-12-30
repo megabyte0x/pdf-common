@@ -11,11 +11,12 @@
 //! | page ranges | [`range::parse_page_range`]: `"1-3,5,end-2-end,odd,even,reverse"` |
 //! | select, reorder, reverse, delete, duplicate, blank pages | [`pages`] |
 //! | split (single pages, every N, ranges, bookmarks), extract | [`subset`], [`split`] |
-//! | merge, rotate, size analysis | [`merge`], [`rotate`], [`size`] |
+//! | merge, rotate (all or chosen pages), size analysis | [`merge`], [`rotate`], [`size`] |
 //! | page boxes, crop, scale, scale to fit | [`boxes`] |
 //! | pages as form `XObjects`, import a page | [`xobject`] |
 //! | n-up (2, 4, 9, ... per sheet), booklets | [`impose`] |
 //! | text stamps, page numbers, Bates numbers, PDF watermarks | [`stamp`], [`std14`] |
+//! | the pages of one document over or under those of another | [`overlay`] |
 //! | redaction | [`redact`] |
 //! | bookmarks, page labels, attachments | [`outline`], [`labels`], [`attach`], [`nametree`] |
 //! | Info dictionary, XMP | [`metadata`], [`xmp`] |
@@ -76,6 +77,7 @@ pub mod impose;
 pub mod intents;
 pub mod inventory;
 pub mod labels;
+mod layers;
 mod level;
 pub mod measure;
 pub mod media;
@@ -83,6 +85,7 @@ pub mod merge;
 pub mod metadata;
 pub mod nametree;
 pub mod outline;
+pub mod overlay;
 pub mod pages;
 mod part_pages;
 pub mod parts;
@@ -108,6 +111,9 @@ pub mod xobject;
 
 pub use error::{OpsError, OpsResult};
 pub use merge::{MergeError, merge_files, merge_pdfs, merge_pdfs_with, unpack_inputs};
-pub use rotate::{RotateError, rotate_pdf_right_angle, rotate_pdf_right_angle_with};
+pub use overlay::{OverlayOptions, WhenShort, overlay_pages, overlay_pairs};
+pub use rotate::{
+    RotateError, Turn, rotate_pages, rotate_pdf_right_angle, rotate_pdf_right_angle_with,
+};
 pub use size::{SizeAnalysis, SizeError, analyze_pdf};
 pub use split::{PageExtractor, extract_pages, split_ranges};

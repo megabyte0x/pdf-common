@@ -23,6 +23,8 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - `annotations::read_path` and `set_path` for outlines with curves, and mixing hints and spectral data in `intents`.
 - `pdfc_sign::attest` reads usage rights and reads and writes legal attestations.
 - `metadata::read_object_xmp` and `set_object_xmp` read and write the metadata of a single page, font, image or other object.
+- **Pairing two files page by page.** `overlay_pages` in `pdfc-ops` draws page 1 of one document over or under page 1 of another, and so on; `overlay_pairs` takes any pairs you list. When the overlay runs out of pages the rest stay as they are, or get its last page, or start again from its first. Fonts and pictures that several pages share are copied once. Links, notes and form fields of the overlaid pages are not carried over.
+- **Turning chosen pages.** `rotate_pages` in `pdfc-ops` turns some or all pages of an opened document, by an angle or to one. It takes password-protected and repaired files, which `rotate_pdf_right_angle` refuses.
 - `pdfc_view::Document::render_pages` draws many pages with one on every thread, which is quicker than one page after another. `RenderOptions::scale` draws a page at an exact scale from its upper left corner.
 
 ### Changed
@@ -42,6 +44,12 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - `viewer::read_viewer_preferences` reads preferences that are stored as references.
 - An entry whose name is empty keeps its value when a document is saved. Some checkboxes use such a name for one of their states.
 - `pdfc-view` draws pictures thinner than a pixel, such as rules in tables, and no longer takes a CMYK profile for the standard one when only its shadows differ.
+- **See-through stamps.** A page stamped with an opacity below 1 fades as one picture. Before, things that overlap on the stamped page showed through one another: with 606 real files as the stamp, 127 came out wrong at half opacity.
+- **Pages can be read after a stamp or page numbers.** On pages whose content ends without white space, `pdfc-text` and the PDF/UA check failed on 66 of 588 real files after `stamp_text`, `stamp_page` or `add_page_numbers`. The stamp now starts on a line of its own, and content that comes in several streams is read, and turned into a form, with white space between its parts where two operators would run together.
+- **Stamps in accessible files.** In a tagged document, a stamp, an overlaid page and page numbers are marked as decoration, which PDF/UA asks for. Eight accessible files that failed the check after a page was stamped or overlaid on them now pass. Text stamps still fail it, because the standard fonts they use are not embedded.
+- **Layers of a stamped page keep their state.** Content that its own document hides stays hidden, and the layers are listed in the result.
+- `stamp_page` refuses a stamp from a document that is still encrypted. Before, it drew nothing readable.
+- `xobject::page_to_form`, and with it `stamp_page` and `impose`, takes a page in several streams whatever filters they use, and keeps the transparency group of a page.
 
 ## 0.1.1
 
