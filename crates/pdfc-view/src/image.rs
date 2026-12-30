@@ -772,6 +772,17 @@ impl Converter {
         }
     }
 
+    // Whether rows come out as they go in.
+    fn keeps_bytes(&self) -> bool {
+        self.bits == 8
+            && self.key.is_empty()
+            && match &self.kind {
+                Convert::Rgb => true,
+                Convert::Gray(t) => t.iter().enumerate().all(|(i, v)| i == usize::from(*v)),
+                _ => false,
+            }
+    }
+
     // Splits a packed row into samples, sixteen-bit ones cut to a byte.
     fn unpack(&mut self, row: &[u8], n: usize) {
         self.raw.clear();
@@ -1282,6 +1293,9 @@ pub(crate) struct Cursor {
     line: Vec<u8>,
     none: Vec<u8>,
     sum: Vec<f32>,
+    // Whole source rows added up: samples, or eight counts of bits at a time.
+    mid: Vec<u16>,
+    counts: Vec<u64>,
     // The last target row, when it came from this one source row.
     out: Vec<u8>,
     from: Option<usize>,
@@ -1323,6 +1337,8 @@ impl Sampled {
                     line: Vec::new(),
                     none: Vec::new(),
                     sum: Vec::new(),
+                    mid: Vec::new(),
+                    counts: Vec::new(),
                     out: Vec::new(),
                     from: None,
                     row: None,
@@ -1347,13 +1363,10 @@ impl Sampled {
                 _ => across::<3, _>(&self.x, &c.line, &mut c.out),
             }
         } else {
-            c.sum.clear();
-            c.sum.resize(raw.w * channels, 0.0);
-            for (i, k) in weights.iter().enumerate() {
-                self.source(first + i, c);
-                for (s, v) in c.sum.iter_mut().zip(&c.line) {
-                    *s += f32::from(*v) * k;
-                }
+            if let Some(pair) = self.two_tones() {
+                bits_down(raw, first, weights, pair, c);
+            } else {
+                self.down(first, weights, c);
             }
             match channels {
                 1 => across::<1, _>(&self.x, &c.sum, &mut c.out),
@@ -1362,6 +1375,128 @@ impl Sampled {
         }
         (&c.out, channels)
     }
+}
+
+impl Sampled {
+    // The two grays of an image of single bits that needs nothing else.
+    fn two_tones(&self) -> Option<[f32; 2]> {
+        let c = &self.raw.convert;
+        match &c.kind {
+            Convert::Gray(t)
+                if c.bits == 1
+                    && c.comps == 1
+                    && c.key.is_empty()
+                    && self.matte.is_none()
+                    && self.raw.columns.is_none() =>
+            {
+                Some([t[0], t[1]].map(f32::from))
+            }
+            _ => None,
+        }
+    }
+
+    // Averages source rows into the cursor's sum. All rows but the outer two
+    // weigh the same, so those are added up as whole numbers.
+    fn down(&self, first: usize, weights: &[f32], c: &mut Cursor) {
+        let n = self.raw.w * self.raw.convert.channels;
+        let direct = self.matte.is_none() && self.raw.convert.keeps_bytes();
+        c.sum.clear();
+        c.sum.resize(n, 0.0);
+        let last = weights.len() - 1;
+        for i in [0, last] {
+            let k = weights[i];
+            if !direct {
+                self.source(first + i, c);
+            }
+            let line = if direct {
+                &self.raw.row(first + i)[..n]
+            } else {
+                &c.line[..]
+            };
+            for (s, v) in c.sum.iter_mut().zip(line) {
+                *s += f32::from(*v) * k;
+            }
+        }
+        let mut at = 1;
+        while at < last {
+            let end = last.min(at + ROWS_ADDED_MAX);
+            c.mid.clear();
+            c.mid.resize(n, 0);
+            for i in at..end {
+                if !direct {
+                    self.source(first + i, c);
+                }
+                let line = if direct {
+                    &self.raw.row(first + i)[..n]
+                } else {
+                    &c.line[..]
+                };
+                for (s, v) in c.mid.iter_mut().zip(line) {
+                    *s += u16::from(*v);
+                }
+            }
+            for (s, v) in c.sum.iter_mut().zip(&c.mid) {
+                *s += f32::from(*v) * weights[1];
+            }
+            at = end;
+        }
+    }
+}
+
+/// Rows of bytes, or of single bits, whose sum a number of 16 bits, or a
+/// byte, holds.
+const ROWS_ADDED_MAX: usize = 255;
+
+/// The bits of a byte as bytes of a number, the first pixel lowest.
+static SPREAD: [u64; 256] = {
+    let mut t = [0u64; 256];
+    let mut v = 0;
+    while v < 256 {
+        let mut k = 0;
+        while k < 8 {
+            t[v] |= ((v as u64 >> (7 - k)) & 1) << (8 * k);
+            k += 1;
+        }
+        v += 1;
+    }
+    t
+};
+
+// Averages source rows of single bits into the cursor's sum.
+fn bits_down(raw: &Raw, first: usize, weights: &[f32], [zero, one]: [f32; 2], c: &mut Cursor) {
+    let bytes = raw.w.div_ceil(8);
+    let last = weights.len() - 1;
+    c.sum.clear();
+    c.sum.resize(bytes * 8, zero);
+    let mut add = |counts: &mut dyn Iterator<Item = u64>, k: f32| {
+        let k = k * (one - zero);
+        for (sum, n) in c.sum.chunks_exact_mut(8).zip(counts) {
+            // Paper, mostly.
+            if n != 0 {
+                for (s, n) in sum.iter_mut().zip(n.to_le_bytes()) {
+                    *s += f32::from(n) * k;
+                }
+            }
+        }
+    };
+    for i in [0, last] {
+        let row = &raw.row(first + i)[..bytes];
+        add(&mut row.iter().map(|b| SPREAD[*b as usize]), weights[i]);
+    }
+    let mut at = 1;
+    while at < last {
+        let end = last.min(at + ROWS_ADDED_MAX);
+        c.counts.clear();
+        c.counts.resize(bytes, 0);
+        for i in at..end {
+            for (n, b) in c.counts.iter_mut().zip(raw.row(first + i)) {
+                *n += SPREAD[*b as usize];
+            }
+        }
+        add(&mut c.counts.iter().copied(), weights[1]);
+        at = end;
+    }
+    c.sum.truncate(raw.w);
 }
 
 /// Averages along a row.
