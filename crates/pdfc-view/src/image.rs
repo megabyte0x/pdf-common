@@ -18,6 +18,12 @@ const KEPT_PIXELS_MAX: u64 = 1 << 24;
 /// Bytes of samples kept while an image is painted; larger ones are scaled
 /// as they are read.
 const RAW_BYTES_MAX: usize = 1 << 28;
+/// Decoded bytes, and source rows for one on the page, from which on an image
+/// is scaled while it is decoded.
+const SQUEEZED_BYTES_MIN: usize = 1 << 23;
+const SQUEEZED_TIMES_MIN: f64 = 1.9;
+/// Decoded bytes that are kept meanwhile, besides those in use.
+const WINDOW_BYTES: usize = 1 << 17;
 
 /// The parts of an image dictionary that say how to read its samples.
 #[derive(Clone, Debug)]
@@ -852,6 +858,13 @@ impl Converter {
                     out.extend(row[..w].iter().map(|v| t[*v as usize]));
                     return;
                 }
+                Convert::Table(t) if self.bits == 8 => {
+                    out.resize(w * 3, 0);
+                    for (o, v) in out.as_chunks_mut::<3>().0.iter_mut().zip(row) {
+                        *o = t[*v as usize];
+                    }
+                    return;
+                }
                 Convert::Gray(t) if self.bits == 1 => {
                     let pair = [t[0], t[1]];
                     out.reserve(w + 8);
@@ -1203,6 +1216,8 @@ impl Scaler {
 /// Decoded samples kept as they are: they are converted and scaled by the
 /// threads that paint, each for its own rows.
 struct Raw {
+    // The first row there still is.
+    start: usize,
     w: usize,
     // Rows there are samples for, and rows the image should have.
     have: usize,
@@ -1231,6 +1246,7 @@ impl Raw {
         // Single bits stay bits.
         let bits = self.have >= self.h && self.convert.two_tones().is_some();
         Self {
+            start: 0,
             w: self.h,
             have: self.w,
             h: self.w,
@@ -1251,7 +1267,7 @@ impl Raw {
     fn row(&self, i: usize) -> &[u8] {
         let i = i.min(self.have - 1);
         match &self.columns {
-            None => &self.data[i * self.stride..][..self.stride],
+            None => &self.data[(i - self.start) * self.stride..][..self.stride],
             Some(c) => {
                 let k = i / TURNED_ROWS;
                 let strip = c.strips[k].get_or_init(|| {
@@ -1362,6 +1378,7 @@ pub(crate) struct Cursor {
     opacity: Option<Converter>,
     shown: Vec<u8>,
     line: Vec<u8>,
+    top: Vec<u8>,
     none: Vec<u8>,
     sum: Vec<f32>,
     // Whole source rows added up: samples, or eight counts of bits at a time.
@@ -1406,6 +1423,7 @@ impl Sampled {
                     opacity: self.matte.as_ref().map(|(_, a)| a.convert.clone()),
                     shown: Vec::new(),
                     line: Vec::new(),
+                    top: Vec::new(),
                     none: Vec::new(),
                     sum: Vec::new(),
                     mid: Vec::new(),
@@ -1440,8 +1458,12 @@ impl Sampled {
                 self.down(first, weights, c);
             }
             match channels {
-                1 => across::<1, _>(&self.x, &c.sum, &mut c.out),
-                _ => across::<3, _>(&self.x, &c.sum, &mut c.out),
+                1 => across_gray(&self.x, &c.sum, &mut c.out),
+                _ => {
+                    // Pixels are read four numbers at a time.
+                    c.sum.push(0.0);
+                    across_rgb(&self.x, &c.sum, &mut c.out);
+                }
             }
         }
         (&c.out, channels)
@@ -1460,47 +1482,82 @@ impl Sampled {
     // Averages source rows into the cursor's sum. All rows but the outer two
     // weigh the same, so those are added up as whole numbers.
     fn down(&self, first: usize, weights: &[f32], c: &mut Cursor) {
-        let n = self.raw.w * self.raw.convert.channels;
-        let direct = self.matte.is_none() && self.raw.convert.keeps_bytes();
-        c.sum.clear();
-        c.sum.resize(n, 0.0);
+        let raw = &*self.raw;
+        let n = raw.w * raw.convert.channels;
+        let direct = self.matte.is_none() && raw.convert.keeps_bytes();
         let last = weights.len() - 1;
-        for i in [0, last] {
-            let k = weights[i];
-            if !direct {
-                self.source(first + i, c);
-            }
-            let line = if direct {
-                &self.raw.row(first + i)[..n]
-            } else {
-                &c.line[..]
+        let mut line = std::mem::take(&mut c.line);
+        let mut top = std::mem::take(&mut c.top);
+        let mut mid = std::mem::take(&mut c.mid);
+        let source = |i: usize, c: &mut Cursor, line: &mut Vec<u8>| {
+            std::mem::swap(line, &mut c.line);
+            self.source(first + i, c);
+            std::mem::swap(line, &mut c.line);
+        };
+        macro_rules! row {
+            ($i:expr, $line:ident) => {
+                if direct {
+                    &raw.row(first + $i)[..n]
+                } else {
+                    source($i, c, &mut $line);
+                    &$line[..n]
+                }
             };
-            for (s, v) in c.sum.iter_mut().zip(line) {
-                *s += f32::from(*v) * k;
+        }
+        let mut sum = std::mem::take(&mut c.sum);
+        sum.clear();
+        // The first few rows between the outer ones go together with those.
+        let end = last.min(1 + ROWS_ADDED_MAX);
+        add_rows(&mut mid, 1, end, |i, mid, fresh| {
+            add_row(mid, row!(i, line), fresh);
+        });
+        {
+            let (kt, kb, k) = (weights[0], weights[last], weights[last.min(1)]);
+            let top = row!(0, top);
+            let bottom = row!(last, line);
+            let rows = top.iter().zip(bottom);
+            if end > 1 {
+                sum.extend(rows.zip(&mid).map(|((t, b), m)| {
+                    f32::from(*t) * kt + f32::from(*b) * kb + f32::from(*m) * k
+                }));
+            } else {
+                sum.extend(rows.map(|(t, b)| f32::from(*t) * kt + f32::from(*b) * kb));
             }
         }
-        let mut at = 1;
+        let mut at = end;
         while at < last {
             let end = last.min(at + ROWS_ADDED_MAX);
-            c.mid.clear();
-            c.mid.resize(n, 0);
-            for i in at..end {
-                if !direct {
-                    self.source(first + i, c);
-                }
-                let line = if direct {
-                    &self.raw.row(first + i)[..n]
-                } else {
-                    &c.line[..]
-                };
-                for (s, v) in c.mid.iter_mut().zip(line) {
-                    *s += u16::from(*v);
-                }
-            }
-            for (s, v) in c.sum.iter_mut().zip(&c.mid) {
+            add_rows(&mut mid, at, end, |i, mid, fresh| {
+                add_row(mid, row!(i, line), fresh);
+            });
+            for (s, v) in sum.iter_mut().zip(&mid) {
                 *s += f32::from(*v) * weights[1];
             }
             at = end;
+        }
+        (c.line, c.top, c.mid, c.sum) = (line, top, mid, sum);
+    }
+}
+
+fn add_rows(
+    mid: &mut Vec<u16>,
+    from: usize,
+    to: usize,
+    mut add: impl FnMut(usize, &mut Vec<u16>, bool),
+) {
+    for i in from..to {
+        add(i, mid, i == from);
+    }
+}
+
+// Adds a row to a sum, or begins one with it.
+fn add_row(mid: &mut Vec<u16>, line: &[u8], fresh: bool) {
+    if fresh {
+        mid.clear();
+        mid.extend(line.iter().map(|v| u16::from(*v)));
+    } else {
+        for (s, v) in mid.iter_mut().zip(line) {
+            *s += u16::from(*v);
         }
     }
 }
@@ -1561,6 +1618,12 @@ fn bits_down(raw: &Raw, first: usize, weights: &[f32], [zero, one]: [f32; 2], c:
     c.sum.truncate(raw.w);
 }
 
+/// The whole part of a number from 0 to 255 and a half, read from the bits of
+/// a sum whose fraction starts at the ninth bit from below.
+fn whole(v: f32) -> u8 {
+    ((v + 32768.0).to_bits() >> 8) as u8
+}
+
 /// Averages along a row.
 fn across<const C: usize, T: Copy + Into<f32>>(x: &Spans, src: &[T], out: &mut [u8]) {
     if x.single {
@@ -1568,7 +1631,7 @@ fn across<const C: usize, T: Copy + Into<f32>>(x: &Spans, src: &[T], out: &mut [
             let first = first as usize * C;
             for (o, v) in o.iter_mut().zip(&src[first..first + C]) {
                 let v: f32 = (*v).into();
-                *o = (v + 0.5) as i32 as u8;
+                *o = whole(v + 0.5);
             }
         }
         return;
@@ -1589,51 +1652,194 @@ fn across<const C: usize, T: Copy + Into<f32>>(x: &Spans, src: &[T], out: &mut [
             }
         }
         for (o, s) in o.iter_mut().zip(sum) {
-            *o = s as i32 as u8;
+            *o = whole(s);
         }
+    }
+}
+
+/// The same for averages of rows. Between the outer pixels of a target pixel
+/// all weigh the same.
+fn across_gray(x: &Spans, src: &[f32], out: &mut [u8]) {
+    if x.single {
+        return across::<1, _>(x, src, out);
+    }
+    for (o, &(first, len, at)) in out.iter_mut().zip(&x.sources) {
+        let p = &src[first as usize..(first + len) as usize];
+        let w = &x.weights[at as usize..];
+        let sum = match p {
+            [v] => *v,
+            [a, mid @ .., b] => {
+                let ends = a * w[0] + b * w[p.len() - 1];
+                if mid.is_empty() {
+                    ends
+                } else {
+                    let (fours, rest) = mid.as_chunks::<4>();
+                    let mut s = [0.0f32; 4];
+                    for f in fours {
+                        for (s, v) in s.iter_mut().zip(f) {
+                            *s += v;
+                        }
+                    }
+                    let s = s[0] + s[1] + s[2] + s[3] + rest.iter().sum::<f32>();
+                    ends + s * w[1]
+                }
+            }
+            [] => 0.0,
+        };
+        *o = whole(sum + 0.5);
+    }
+}
+
+/// For colors, with one more number at the end of `src`.
+fn across_rgb(x: &Spans, src: &[f32], out: &mut [u8]) {
+    if x.single {
+        return across::<3, _>(x, src, out);
+    }
+    for (o, &(first, len, at)) in out.as_chunks_mut::<3>().0.iter_mut().zip(&x.sources) {
+        let (first, len) = (first as usize, len as usize);
+        let p = &src[first * 3..(first + len) * 3 + 1];
+        let mut sum = [0.5f32; 4];
+        if len == 1 {
+            for (s, v) in sum.iter_mut().zip(p) {
+                *s += v;
+            }
+        } else {
+            let w = &x.weights[at as usize..][..len];
+            for (p, w) in p.windows(4).step_by(3).zip(w) {
+                for c in 0..4 {
+                    sum[c] += p[c] * w;
+                }
+            }
+        }
+        *o = [sum[0], sum[1], sum[2]].map(whole);
     }
 }
 
 impl Image {
     fn raw(&self, want: [usize; 2]) -> Option<Arc<Raw>> {
         self.raw
-            .get_or_init(|| {
-                let mut o = self.open(want)?;
-                if o.alpha.is_some() {
-                    return None;
-                }
-                let convert = Converter::new(&self.header, &o.rows, &o.space, &[]);
-                let (w, h, stride) = (o.rows.w, o.rows.h, o.rows.stride);
-                let size = stride.checked_mul(h)?;
-                if size == 0 {
-                    return None;
-                }
-                let mut data = match &mut o.rows.from {
-                    From::Whole(data, _) => std::mem::take(data),
-                    From::Pipe(pipe, buf, _) => {
-                        let mut data = std::mem::take(buf);
-                        data.reserve(size.min(RAW_BYTES_MAX));
-                        while data.len() < size && pipe.pull(&mut data) > 0 {}
-                        data
-                    }
-                };
-                data.truncate(size);
-                // A last row cut short is filled up.
-                let have = data.len().div_ceil(stride);
-                data.resize(have * stride, 0);
-                (have > 0).then(|| {
-                    Arc::new(Raw {
-                        w,
-                        have,
-                        h,
-                        stride,
-                        data,
-                        convert,
-                        columns: None,
-                    })
-                })
-            })
+            .get_or_init(|| self.gather(self.open(want)?))
             .clone()
+    }
+
+    fn gather(&self, mut o: Opened<'_>) -> Option<Arc<Raw>> {
+        if o.alpha.is_some() {
+            return None;
+        }
+        let convert = Converter::new(&self.header, &o.rows, &o.space, &[]);
+        let (w, h, stride) = (o.rows.w, o.rows.h, o.rows.stride);
+        let size = stride.checked_mul(h)?;
+        if size == 0 {
+            return None;
+        }
+        let mut data = match &mut o.rows.from {
+            From::Whole(data, _) => std::mem::take(data),
+            From::Pipe(pipe, buf, _) => {
+                let mut data = std::mem::take(buf);
+                data.reserve(size.min(RAW_BYTES_MAX));
+                while data.len() < size && pipe.pull(&mut data) > 0 {}
+                data
+            }
+        };
+        data.truncate(size);
+        // A last row cut short is filled up.
+        let have = data.len().div_ceil(stride);
+        data.resize(have * stride, 0);
+        (have > 0).then(|| {
+            Arc::new(Raw {
+                start: 0,
+                w,
+                have,
+                h,
+                stride,
+                data,
+                convert,
+                columns: None,
+            })
+        })
+    }
+
+    /// The image already scaled, made while it is decoded: for one much
+    /// larger than its place, whose samples need not all be kept.
+    fn squeezed(&self, o: Opened<'_>, bounds: Box4, x: Spans, y: Spans) -> Option<Sampled> {
+        let convert = Converter::new(&self.header, &o.rows, &o.space, &[]);
+        let (w, h, stride) = (o.rows.w, o.rows.h, o.rows.stride);
+        let From::Pipe(mut pipe, data, _) = o.rows.from else {
+            return None;
+        };
+        let channels = convert.channels;
+        let (across, down) = (x.sources.len(), y.sources.len());
+        let mut s = Sampled {
+            matte: None,
+            id: crate::list::fresh_id(),
+            bounds,
+            x,
+            y,
+            raw: Arc::new(Raw {
+                start: 0,
+                w,
+                have: 0,
+                h,
+                stride,
+                data,
+                convert,
+                columns: None,
+            }),
+            opacity: None,
+            opposite: false,
+        };
+        let line = across * channels;
+        let mut out = vec![0; line * down];
+        let mut cursors = Vec::new();
+        let up = s.y.sources.first()?.0 <= s.y.sources.last()?.0;
+        for k in 0..down {
+            let j = if up { k } else { down - 1 - k };
+            let (first, weights) = s.y.of(j);
+            let end = first + weights.len();
+            let raw = Arc::get_mut(&mut s.raw)?;
+            while raw.have < end && raw.have < h {
+                // What is above is not needed again, but the last row is kept
+                // in case nothing follows it.
+                let used = first.min(raw.have.saturating_sub(1)) - raw.start;
+                if used * stride >= WINDOW_BYTES {
+                    raw.data.drain(..used * stride);
+                    raw.start += used;
+                }
+                let more = pipe.pull(&mut raw.data) > 0;
+                if !more {
+                    // A last row cut short is filled up.
+                    let rows = raw.data.len().div_ceil(stride);
+                    raw.data.resize(rows * stride, 0);
+                }
+                raw.have = (raw.start + raw.data.len() / stride).min(h);
+                if !more {
+                    break;
+                }
+            }
+            if raw.have == 0 {
+                return None;
+            }
+            // After the end of the data there is only the last row.
+            let (pixels, _) = s.row(j, &mut cursors);
+            out[j * line..][..line].copy_from_slice(pixels);
+        }
+        let [x, y] = [across, down].map(|n| Spans::new(n, n, [0.0, n as f64]));
+        Some(Sampled {
+            id: crate::list::fresh_id(),
+            x,
+            y,
+            raw: Arc::new(Raw {
+                start: 0,
+                w: across,
+                have: down,
+                h: down,
+                stride: line,
+                data: out,
+                convert: Converter::plain(channels),
+                columns: None,
+            }),
+            ..s
+        })
     }
 
     /// The image as threads can scale it for themselves, unless it is one
@@ -1682,7 +1888,27 @@ impl Image {
             })),
         };
         let shared = self.shared.load(std::sync::atomic::Ordering::Relaxed);
-        let raw = self.raw(if shared { [usize::MAX; 2] } else { want })?;
+        let want = if shared { [usize::MAX; 2] } else { want };
+        let raw = if let Some(raw) = self.raw.get() {
+            raw.clone()?
+        } else {
+            let o = self.open(want)?;
+            let out = [bounds[2] - bounds[0], bounds[3] - bounds[1]].map(|v| v as usize);
+            if !shared
+                && !swap
+                && matte.is_none()
+                && o.alpha.is_none()
+                && matches!(o.rows.from, From::Pipe(..))
+                && o.rows.stride.saturating_mul(o.rows.h) >= SQUEEZED_BYTES_MIN
+                && (v[1] - v[0]).abs() * SQUEEZED_TIMES_MIN <= o.rows.h as f64
+            {
+                let x = Spans::new(o.rows.w, out[0], u);
+                let y = Spans::new(o.rows.h, out[1], v);
+                let s = self.squeezed(o, bounds, x, y)?;
+                return Some(Sampled { opacity, ..s });
+            }
+            self.raw.get_or_init(|| self.gather(o)).clone()?
+        };
         let raw = if swap { Arc::new(raw.turned()) } else { raw };
         if matte
             .as_ref()
