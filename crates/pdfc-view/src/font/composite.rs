@@ -197,6 +197,11 @@ impl Composite {
         }
     }
 
+    /// Whether every code has two bytes.
+    pub(super) fn takes_two(&self) -> bool {
+        self.cmap.identity
+    }
+
     pub(super) fn decode(&self, mut text: &[u8], out: &mut Vec<Char>) {
         while !text.is_empty() {
             let c = self.cmap.next(text);

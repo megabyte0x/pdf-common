@@ -108,6 +108,8 @@ enum State {
     Block,
     Stored(usize),
     Codes,
+    // After the last block, or where the data makes no sense.
+    Ended,
     Done,
 }
 
@@ -125,8 +127,6 @@ pub(crate) struct Inflate<'a> {
     lit: Vec<u32>,
     dist: Vec<u32>,
     zlib: bool,
-    // The last block came to its end.
-    ended: bool,
 }
 
 impl<'a> Inflate<'a> {
@@ -145,14 +145,13 @@ impl<'a> Inflate<'a> {
             lit: Vec::new(),
             dist: Vec::new(),
             zlib,
-            ended: false,
         }
     }
 
     /// Bytes taken from below that come after the data, once it has ended as
     /// it should.
     pub(crate) fn left(&self) -> Option<usize> {
-        self.ended
+        matches!(self.state, State::Ended)
             .then(|| self.input.len() - self.ip + (self.n / 8) as usize)
     }
 
@@ -227,8 +226,7 @@ impl<'a> Inflate<'a> {
 
     fn block(&mut self) -> Option<()> {
         if self.last {
-            self.state = State::Done;
-            self.ended = true;
+            self.state = State::Ended;
             return Some(());
         }
         self.last = self.take(1)? == 1;
@@ -434,7 +432,7 @@ impl Source for Inflate<'_> {
         }
         while self.op < WINDOW + CHUNK {
             let ok = match self.state {
-                State::Done => break,
+                State::Ended | State::Done => break,
                 State::Header => {
                     self.header();
                     Some(())

@@ -329,6 +329,16 @@ fn finished(path: Path) -> Outline {
 }
 
 impl Font {
+    /// Into how long parts a string can be cut without cutting a character.
+    pub(crate) fn part_of(&self, text: &[u8]) -> usize {
+        /// Bytes shown at once.
+        const PART_BYTES: usize = 1 << 16;
+        match &self.kind {
+            Kind::Composite(c) if !c.takes_two() => text.len().max(1),
+            _ => PART_BYTES,
+        }
+    }
+
     /// Splits a string into characters.
     pub(crate) fn decode(&self, text: &[u8], out: &mut Vec<Char>) {
         out.clear();
