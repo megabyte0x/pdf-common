@@ -1693,11 +1693,13 @@ impl Placed {
             return None;
         }
         let b = m.bounds([0.0, 0.0, 1.0, 1.0]);
-        if exact {
-            return Some(b);
-        }
         // A sliver outside the pixel grid does not take a pixel of its own.
         let near = |lo: f64, hi: f64| {
+            // A stencil ends where it ends, unless it is so thin that it
+            // could fade away: those are the rules of a table.
+            if exact && hi - lo >= 1.0 {
+                return (lo, hi);
+            }
             let (a, b) = ((lo + 0.001).floor(), (hi - 0.001).ceil());
             if b > a { (a, b) } else { (lo, hi) }
         };
