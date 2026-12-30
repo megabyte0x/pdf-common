@@ -1,5 +1,5 @@
 use crate::shading;
-use crate::space::{MAX_COMPONENTS, Space};
+use crate::space::{MAX_COMPONENTS, Profiles, Space};
 use pdfc_color::RenderingIntent;
 use pdfc_content::{Context, invalid, numbers};
 use pdfc_core::{Dictionary, Document, Error, Object, Result, Stream};
@@ -9,37 +9,54 @@ use pdfc_raster::{
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Intent {
-    Known(RenderingIntent),
-    Unsupported,
+pub(super) struct Intent {
+    /// `None` for an intent of an unknown name.
+    kind: Option<RenderingIntent>,
+    /// Whether the graphics state asks for black point compensation.
+    compensate: bool,
 }
 
 impl Default for Intent {
     fn default() -> Self {
-        Self::Known(RenderingIntent::RelativeColorimetric)
+        Self {
+            kind: Some(RenderingIntent::RelativeColorimetric),
+            compensate: false,
+        }
     }
 }
 
+/// How an ICC profile's colours are converted.
+#[derive(Clone, Copy)]
+pub(super) struct Conversion {
+    pub intent: RenderingIntent,
+    pub compensate: bool,
+}
+
 impl Intent {
-    pub(super) fn read(value: &Object<'_>) -> Result<Self> {
-        Ok(match value.as_name()? {
-            b"Perceptual" => Self::Known(RenderingIntent::Perceptual),
-            b"RelativeColorimetric" => Self::Known(RenderingIntent::RelativeColorimetric),
-            b"Saturation" => Self::Known(RenderingIntent::Saturation),
-            b"AbsoluteColorimetric" => Self::Known(RenderingIntent::AbsoluteColorimetric),
-            _ => Self::Unsupported,
+    /// This intent with the kind that `value` names.
+    pub(super) fn named(self, value: &Object<'_>) -> Result<Self> {
+        let kind = match value.as_name()? {
+            b"Perceptual" => Some(RenderingIntent::Perceptual),
+            b"RelativeColorimetric" => Some(RenderingIntent::RelativeColorimetric),
+            b"Saturation" => Some(RenderingIntent::Saturation),
+            b"AbsoluteColorimetric" => Some(RenderingIntent::AbsoluteColorimetric),
+            _ => None,
+        };
+        Ok(Self { kind, ..self })
+    }
+
+    pub(super) fn resolve_icc(self) -> Result<Conversion> {
+        let intent = self
+            .kind
+            .ok_or(Error::Unsupported("ICC rendering intent"))?;
+        Ok(Conversion {
+            intent,
+            compensate: self.compensate,
         })
     }
 
-    pub(super) fn resolve_icc(self) -> Result<RenderingIntent> {
-        match self {
-            Self::Known(ri) => Ok(ri),
-            Self::Unsupported => Err(Error::Unsupported("ICC rendering intent")),
-        }
-    }
-
     pub(super) fn check(self, space: &Space) -> Result<()> {
-        if matches!(self, Self::Unsupported) && space.uses_icc() {
+        if self.kind.is_none() && space.uses_icc() {
             return Err(Error::Unsupported("ICC rendering intent"));
         }
         Ok(())
@@ -121,7 +138,7 @@ fn blend(name: &[u8]) -> Result<BlendMode> {
     })
 }
 
-fn blend_value(obj: &Object<'_>, doc: &Document<'_>) -> Result<BlendMode> {
+pub(super) fn blend_value(obj: &Object<'_>, doc: &Document<'_>) -> Result<BlendMode> {
     let obj = doc.dereference(obj);
     if let Ok(name) = obj.as_name() {
         return blend(name);
@@ -210,7 +227,7 @@ impl<'a> Style<'a> {
             match key {
                 b"Type" | b"FL" | b"BG" | b"BG2" | b"UCR" | b"UCR2" | b"HT" | b"HTO" | b"TR"
                 | b"TR2" => {}
-                b"RI" => self.intent = Intent::read(doc.dereference(value))?,
+                b"RI" => self.intent = self.intent.named(doc.dereference(value))?,
                 b"ca" | b"CA" => {
                     self.alpha[usize::from(key == b"CA")] = numbers::<1>(a)?[0].clamp(0., 1.);
                 }
@@ -233,15 +250,14 @@ impl<'a> Style<'a> {
                 b"OP" | b"op" | b"SA" | b"TK" | b"AIS" => {
                     let _ = doc.dereference(value).as_bool()?;
                 }
-                // PDF 2.0. Colors are converted without black point
-                // compensation whatever this asks for.
+                // PDF 2.0. `Default` leaves the choice to the renderer,
+                // which does not compensate.
                 b"UseBlackPtComp" => {
-                    if !matches!(
-                        doc.dereference(value).as_name()?,
-                        b"ON" | b"OFF" | b"Default"
-                    ) {
-                        return Err(invalid("UseBlackPtComp"));
-                    }
+                    self.intent.compensate = match doc.dereference(value).as_name()? {
+                        b"ON" => true,
+                        b"OFF" | b"Default" => false,
+                        _ => return Err(invalid("UseBlackPtComp")),
+                    };
                 }
                 b"OPM" => {
                     if !matches!(doc.dereference(value).as_i64()?, 0 | 1) {
@@ -266,7 +282,7 @@ impl<'a> Style<'a> {
                 let [value] = a else {
                     return Err(invalid("rendering intent"));
                 };
-                self.intent = Intent::read(value)?;
+                self.intent = self.intent.named(value)?;
             }
             b"w" => {
                 let w = one()?;
@@ -330,10 +346,11 @@ impl<'a> Style<'a> {
         k: &[u8],
         a: &[Object<'_>],
         pattern_space: Transform,
+        profiles: &Profiles,
     ) -> Result<()> {
         match k {
             b"ri" | b"w" | b"M" | b"J" | b"j" | b"d" => self.set_line_or_state(k, a),
-            _ => self.color(ctx, k, a, pattern_space),
+            _ => self.color(ctx, k, a, pattern_space, profiles),
         }
     }
 
@@ -359,23 +376,24 @@ impl<'a> Style<'a> {
         k: &[u8],
         a: &[Object<'_>],
         pattern_space: Transform,
+        profiles: &Profiles,
     ) -> Result<()> {
         let i = usize::from(k.first().is_some_and(u8::is_ascii_uppercase));
         match k {
             b"sc" | b"SC" | b"scn" | b"SCN" => {}
             b"g" | b"G" => {
                 if !self.color_locked {
-                    self.space[i] = Space::Gray;
+                    self.space[i] = profiles.device(Space::Gray);
                 }
             }
             b"rg" | b"RG" => {
                 if !self.color_locked {
-                    self.space[i] = Space::Rgb;
+                    self.space[i] = profiles.device(Space::Rgb);
                 }
             }
             b"k" | b"K" => {
                 if !self.color_locked {
-                    self.space[i] = Space::Cmyk;
+                    self.space[i] = profiles.device(Space::Cmyk);
                 }
             }
             _ => return Err(Error::Unsupported("painting operator")),

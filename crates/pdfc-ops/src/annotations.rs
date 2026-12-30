@@ -1,7 +1,8 @@
 //! What PDF 2.0 lets every annotation say about how it is shown (ISO
 //! 32000-2 §12.5.2): the blend mode it is painted with, the opacity of
-//! its strokes and of its fills, and the language of its text; and for a
-//! stamp, what the stamp is (§12.5.6.12).
+//! its strokes and of its fills, and the language of its text; for a
+//! stamp, what the stamp is (§12.5.6.12); and for polygons, polylines and
+//! ink, an outline with curves (§12.5.6.9, §12.5.6.13).
 //!
 //! These are read and written as data. Nothing in this crate draws an
 //! annotation with them; a viewer that honours PDF 2.0 does. Files
@@ -10,8 +11,8 @@
 //!
 //! Stroke opacity (`/CA`) has been part of markup annotations since
 //! PDF 1.4. The blend mode, the fill opacity and the language are new in
-//! PDF 2.0, and so is the intent of a stamp; writing them to an older
-//! document is refused.
+//! PDF 2.0, and so are the intent of a stamp and outlines with curves;
+//! writing them to an older document is refused.
 
 use pdfc_core::{Dictionary, Document, Object, ObjectId};
 
@@ -22,6 +23,8 @@ use crate::text::{decode_text, text_object_for};
 
 /// Most annotations read from one page.
 pub const ANNOTATIONS_MAX: usize = 1 << 16;
+/// Most lines and curves read from or written to one annotation.
+pub const PATH_STEPS_MAX: usize = 1 << 16;
 /// Longest language tag written.
 pub const LANGUAGE_BYTES_MAX: usize = 127;
 
@@ -344,6 +347,177 @@ pub fn set_stamp_intent(
         Some(intent) => dict.set("IT", Object::name(intent.name())),
         None => {
             dict.remove(b"IT");
+        }
+    }
+    Ok(())
+}
+
+/// One step of an annotation's outline, in the page's coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PathStep {
+    /// A straight line to `(x, y)`.
+    Line([f64; 2]),
+    /// A Bézier curve: two control points, then the end point.
+    Curve([f64; 6]),
+}
+
+/// The outline of a polygon, polyline or ink annotation (`/Path`,
+/// PDF 2.0), which may have curves where `/Vertices` and `/InkList` hold
+/// only points.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AnnotationPath {
+    /// Where the outline begins.
+    pub start: [f64; 2],
+    /// The lines and curves that follow, at least one.
+    pub steps: Vec<PathStep>,
+}
+
+impl AnnotationPath {
+    fn all_finite(&self) -> bool {
+        let steps = self.steps.iter().flat_map(|step| match step {
+            PathStep::Line(numbers) => numbers.iter(),
+            PathStep::Curve(numbers) => numbers.iter(),
+        });
+        self.start.iter().chain(steps).all(|n| n.is_finite())
+    }
+
+    /// The start and the end of every step, for readers of older versions.
+    fn corners(&self) -> Vec<Object<'static>> {
+        let ends = self.steps.iter().map(|step| match *step {
+            PathStep::Line(end) => end,
+            PathStep::Curve([.., x, y]) => [x, y],
+        });
+        let points = std::iter::once(self.start).chain(ends);
+        points.flatten().map(number).collect()
+    }
+}
+
+fn numbers<const N: usize>(document: &Document<'_>, list: &[Object<'_>]) -> Option<[f64; N]> {
+    let list: &[Object<'_>; N] = list.try_into().ok()?;
+    let mut out = [0.0; N];
+    for (out, value) in out.iter_mut().zip(list) {
+        *out = document.dereference(value).as_f64().ok()?;
+        if !out.is_finite() {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// The outline of the annotation, or `None` when it has no `/Path` or one
+/// that does not follow the rules: a point, then steps of two or six
+/// numbers.
+///
+/// # Errors
+/// [`OpsError::Invalid`] when the object is not an annotation;
+/// [`OpsError::Limit`] for more than [`PATH_STEPS_MAX`] steps.
+pub fn read_path(
+    document: &Document<'_>,
+    annotation: ObjectId,
+) -> OpsResult<Option<AnnotationPath>> {
+    read_look(document, annotation)?;
+    let steps = document
+        .get_dictionary(annotation)
+        .ok()
+        .and_then(|annotation| annotation.get_optional(b"Path"))
+        .map(|path| document.dereference(path))
+        .and_then(|path| path.as_array().ok());
+    let Some((start, steps)) = steps.and_then(|steps| steps.split_first()) else {
+        return Ok(None);
+    };
+    if steps.len() > PATH_STEPS_MAX {
+        return Err(OpsError::Limit("steps of an annotation's path"));
+    }
+    let operands = |step: &Object<'_>| -> Option<Vec<Object<'static>>> {
+        let step = document.dereference(step).as_array().ok()?;
+        (step.len() <= 6).then(|| step.iter().map(|n| n.clone().into_owned()).collect())
+    };
+    let read = || {
+        let start = numbers(document, &operands(start)?)?;
+        let mut read = Vec::with_capacity(steps.len());
+        for step in steps {
+            let step = operands(step)?;
+            read.push(match step.len() {
+                2 => PathStep::Line(numbers(document, &step)?),
+                6 => PathStep::Curve(numbers(document, &step)?),
+                _ => return None,
+            });
+        }
+        Some(AnnotationPath { start, steps: read })
+    };
+    Ok(read())
+}
+
+/// Gives a polygon, polyline or ink annotation an outline with curves, or
+/// with `None` removes it.
+///
+/// An outline takes the place of the `/Vertices` of a polygon or a
+/// polyline; removing it puts vertices back, at the ends of its steps. The
+/// strokes in an ink annotation's `/InkList` stay, since the standard
+/// requires them. The annotation's rectangle and appearance are not
+/// changed, so draw the outline into the appearance as well: a reader that
+/// does not know the entry shows only that.
+///
+/// # Errors
+/// [`OpsError::Unsupported`] when the document is not PDF 2.0;
+/// [`OpsError::Invalid`] for another kind of annotation, an outline with
+/// no steps or a number that is not finite; [`OpsError::Limit`] for more
+/// than [`PATH_STEPS_MAX`] steps.
+pub fn set_path(
+    document: &mut Document<'_>,
+    annotation: ObjectId,
+    path: Option<&AnnotationPath>,
+) -> OpsResult<()> {
+    require_pdf20(document)?;
+    let former = read_path(document, annotation)?;
+    let subtype = document
+        .get_dictionary(annotation)
+        .ok()
+        .and_then(|annotation| annotation.get_optional(b"Subtype"))
+        .and_then(|subtype| document.dereference(subtype).as_name().ok());
+    let has_vertices = match subtype {
+        Some(b"Polygon" | b"PolyLine") => true,
+        Some(b"Ink") => false,
+        _ => {
+            return Err(invalid(
+                "only polygons, polylines and ink have an outline with curves",
+            ));
+        }
+    };
+    let list = match path {
+        None => None,
+        Some(path) if path.steps.is_empty() || !path.all_finite() => {
+            return Err(invalid("an outline is a point and at least one step"));
+        }
+        Some(path) if path.steps.len() > PATH_STEPS_MAX => {
+            return Err(OpsError::Limit("steps of an annotation's path"));
+        }
+        Some(path) => {
+            let operands = |numbers: &[f64]| -> Object<'static> {
+                Object::Array(numbers.iter().copied().map(number).collect())
+            };
+            let mut list = Vec::with_capacity(path.steps.len() + 1);
+            list.push(operands(&path.start));
+            list.extend(path.steps.iter().map(|step| match step {
+                PathStep::Line(numbers) => operands(numbers),
+                PathStep::Curve(numbers) => operands(numbers),
+            }));
+            Some(list)
+        }
+    };
+    let dict = annotation_mut(document, annotation)?;
+    if let Some(list) = list {
+        dict.set("Path", Object::Array(list));
+        if has_vertices {
+            dict.remove(b"Vertices");
+        }
+    } else {
+        dict.remove(b"Path");
+        if let Some(former) = former
+            && has_vertices
+            && !dict.has(b"Vertices")
+        {
+            dict.set("Vertices", Object::Array(former.corners()));
         }
     }
     Ok(())

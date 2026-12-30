@@ -18,6 +18,11 @@ use pdfc_ops::media::{
     list_media, model_data,
 };
 use pdfc_ops::pdf20::read_extensions;
+use pdfc_ops::views3d::{
+    Anchor, Axis, Camera, CommandArgument, CrossSection, Lighting, Measured, Measurement, Node,
+    Projection, RenderMode, RenderStyle, View, read_views, rich_media_command,
+    rich_media_command_action, set_views,
+};
 
 fn pages(version: &str, count: usize) -> Document<'static> {
     let specs: Vec<PageSpec> = (0..count)
@@ -637,4 +642,237 @@ fn readers_survive_damaged_files() {
         let _ = asset_data(&doc, rich, "a.mp4");
     }
     assert!(loaded > 100, "only {loaded} damaged files loaded");
+}
+
+fn full_view() -> View {
+    let anchor = |at, part: &str| Anchor {
+        at,
+        part: Some(part.into()),
+    };
+    let measurement = |measured, name: &str| Measurement {
+        measured,
+        name: Some(name.into()),
+        text: Some("checked \u{2713}".into()),
+        text_at: [1.0, 2.0, 3.0],
+        text_along: [1.0, 0.0, 0.0],
+        text_up: [0.0, 0.0, 1.0],
+        text_size: Some(10.5),
+        color: Some([1.0, 0.5, 0.0]),
+        precision: Some(2),
+    };
+    let millimetres = |value| (value, "mm".to_owned());
+    let placement = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 5.5, -2.0, 40.0];
+    let glass = RenderMode {
+        edge_color: Some([0.0, 0.0, 0.25]),
+        face_color: Some([1.0; 3]),
+        opacity: Some(0.25),
+        crease: Some(30.0),
+        ..RenderMode::new(RenderStyle::TransparentWireframe)
+    };
+    View {
+        name: "Cut open".into(),
+        internal_name: Some("cut".into()),
+        camera: Some(Camera {
+            to_world: placement,
+            orbit: Some(40.0),
+            projection: Projection::Perspective {
+                angle: 30.0,
+                near: 0.5,
+            },
+        }),
+        background: Some([0.5, 0.75, 1.0]),
+        render_mode: Some(RenderMode::new(RenderStyle::ShadedIllustration)),
+        lighting: Some(Lighting::Cad),
+        sections: vec![
+            CrossSection {
+                center: [1.0, 0.0, 2.0],
+                across: Axis::Y,
+                turns: [15.0, -30.0],
+                plane_visible: false,
+                plane: Some(([0.0, 1.0, 0.0], 0.5)),
+                cut_visible: true,
+                cut_color: Some([1.0, 0.0, 0.0]),
+                spares_transparent: true,
+                closed: true,
+            },
+            CrossSection::default(),
+        ],
+        nodes: vec![Node {
+            name: "Lid".into(),
+            opacity: Some(0.5),
+            visible: Some(true),
+            placement: Some(placement),
+            render_mode: Some(glass),
+        }],
+        restore_nodes: true,
+        measurements: vec![
+            measurement(
+                Measured::Distance {
+                    from: anchor([0.0; 3], "Lid"),
+                    to: anchor([12.5, 0.0, 0.0], "Box"),
+                    along: None,
+                    value: millimetres(12.5),
+                },
+                "width",
+            ),
+            measurement(
+                Measured::Distance {
+                    from: anchor([0.0; 3], "Lid"),
+                    to: anchor([12.5, 3.0, 0.0], "Box"),
+                    along: Some([0.0, 1.0, 0.0]),
+                    value: millimetres(12.5),
+                },
+                "gap",
+            ),
+            measurement(
+                Measured::Angle {
+                    from: anchor([0.0; 3], "Lid"),
+                    to: anchor([1.0, 0.0, 0.0], "Box"),
+                    directions: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                    degrees: 90.0,
+                },
+                "corner",
+            ),
+            measurement(
+                Measured::Radius {
+                    center: [0.0; 3],
+                    edge: anchor([4.0, 0.0, 0.0], "Hole"),
+                    arc: Some([[0.0, 4.0, 0.0], [0.0, -4.0, 0.0]]),
+                    value: millimetres(8.0),
+                    diameter: true,
+                },
+                "hole",
+            ),
+        ],
+    }
+}
+
+#[test]
+fn views_of_a_model_round_trip() {
+    let mut doc = pages("2.0", 1);
+    let options = Model3DOptions {
+        views: vec!["Front".into()],
+        ..Model3DOptions::default()
+    };
+    let rect = [50.0, 50.0, 350.0, 350.0];
+    let model = add_3d_annotation(&mut doc, 0, rect, b"U3D", &ModelFormat::U3D, &options).unwrap();
+    let front = View {
+        name: "Front".into(),
+        ..View::default()
+    };
+    assert_eq!(
+        read_views(&doc, model).unwrap(),
+        std::slice::from_ref(&front)
+    );
+    let comment = Measurement {
+        measured: Measured::Comment(Anchor::default()),
+        name: None,
+        text: Some("Here".into()),
+        text_at: [9.0; 3],
+        // A comment keeps no directions; these are what is read for it.
+        text_along: [1.0, 0.0, 0.0],
+        text_up: [0.0, 1.0, 0.0],
+        text_size: None,
+        color: None,
+        precision: None,
+    };
+    let flat = View {
+        camera: Some(Camera {
+            to_world: [0.0; 12],
+            orbit: None,
+            projection: Projection::Orthographic(2.5),
+        }),
+        measurements: vec![comment],
+        ..front.clone()
+    };
+    let views = [full_view(), front.clone(), flat];
+    set_views(&mut doc, model, &views).unwrap();
+    assert_eq!(model_errors(&doc), Vec::<String>::new());
+    export(&doc, "views.pdf");
+    let mut back = reload(&doc);
+    assert_eq!(read_views(&back, model).unwrap(), views);
+    set_views(&mut back, model, &[]).unwrap();
+    assert_eq!(read_views(&back, model).unwrap(), []);
+
+    // Out of range, or new in PDF 2.0.
+    let spoiled: [fn(&mut View); 9] = [
+        |view| view.name.clear(),
+        |view| view.background = Some([2.0, 0.0, 0.0]),
+        |view| view.camera.as_mut().unwrap().to_world[3] = f64::NAN,
+        |view| {
+            view.camera.as_mut().unwrap().projection = Projection::Perspective {
+                angle: 30.0,
+                near: 0.0,
+            }
+        },
+        |view| view.camera.as_mut().unwrap().orbit = Some(-1.0),
+        |view| view.nodes[0].opacity = Some(1.5),
+        |view| view.sections[0].plane = Some(([0.0; 3], -1.0)),
+        |view| view.measurements[0].text_size = Some(0.0),
+        |view| view.measurements[1].text_at[0] = f64::INFINITY,
+    ];
+    for spoil in spoiled {
+        let mut view = full_view();
+        spoil(&mut view);
+        let refused = set_views(&mut back, model, &[view]);
+        assert!(matches!(refused, Err(OpsError::Invalid(_))), "{refused:?}");
+    }
+    let mut old = pages("1.7", 1);
+    let model = add_3d_annotation(&mut old, 0, rect, b"U3D", &ModelFormat::U3D, &options).unwrap();
+    let refused = set_views(&mut old, model, &[full_view()]);
+    assert!(matches!(refused, Err(OpsError::Unsupported(_))));
+    let mut plain = full_view();
+    plain.measurements.clear();
+    plain.nodes[0].render_mode = None;
+    plain.sections.truncate(1);
+    plain.sections[0].spares_transparent = false;
+    plain.sections[0].closed = false;
+    set_views(&mut old, model, std::slice::from_ref(&plain)).unwrap();
+    assert_eq!(read_views(&reload(&old), model).unwrap(), [plain]);
+    assert_eq!(model_errors(&old), Vec::<String>::new());
+
+    // Damage is read as far as it makes sense.
+    let mut rng = Rng::new(7);
+    let bytes = doc.save();
+    for _ in 0..300 {
+        if let Ok(damaged) = Document::load(&mutate(&bytes, &mut rng)) {
+            let _ = read_views(&damaged, model);
+        }
+    }
+}
+
+#[test]
+fn an_action_sends_a_command_to_rich_media() {
+    let mut doc = pages("2.0", 1);
+    let spec = RichMediaSpec {
+        assets: vec![AssetData {
+            name: "clip.mp4",
+            data: b"film",
+            mime_type: "video/mp4",
+        }],
+        content: MediaContent::Video,
+        scene: None,
+        description: None,
+        activation: Activation::default(),
+    };
+    let rect = [50.0, 50.0, 350.0, 350.0];
+    let film = add_rich_media_annotation(&mut doc, 0, rect, &spec).unwrap();
+    let arguments = [
+        CommandArgument::Text("caf\u{e9}".into()),
+        CommandArgument::Number(2.5),
+        CommandArgument::Flag(true),
+    ];
+    let action = rich_media_command_action(&doc, film, "seek", &arguments).unwrap();
+    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    doc.get_dictionary_mut(root)
+        .unwrap()
+        .set("OpenAction", action);
+    assert_eq!(model_errors(&doc), Vec::<String>::new());
+    let back = reload(&doc);
+    let action = back.catalog().unwrap().get_deref(b"OpenAction", &back);
+    let action = action.unwrap().as_dict().unwrap();
+    let read = rich_media_command(&back, action).unwrap();
+    assert_eq!(read, (film, "seek".to_owned(), arguments.to_vec()));
+    assert!(rich_media_command_action(&doc, film, "", &[]).is_err());
+    assert!(rich_media_command_action(&doc, root, "seek", &[]).is_err());
 }

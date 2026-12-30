@@ -191,8 +191,8 @@ java -cp '/tmp/ua-lib/*' Verdicts.java /tmp/ua-cases > ../../../pdfc-ua/tests/ve
 | UTF-8 text strings | Yes |
 | Structure namespaces and structure destinations | Created, kept when merging, and checked |
 | Containment rules for tags (ISO/TS 32005) | Checked |
-| Black point compensation | Accepted and ignored when rendering |
-| Page-level output intents, black point aware color, spectral data | No |
+| Black point compensation, page-level output intents | Used by `pdfc-render`, output intents on request |
+| Spectral data | Read and write as data |
 | Associated files, document parts, rich media, geospatial data | Kept where a file is only rewritten. No interface for them |
 | Digital signatures, AES-GCM and integrity protection (ISO/TS 32003 and 32004) | Yes; see [PDF 2.0 in pdf-common](PDF20.md) for what each covers |
 

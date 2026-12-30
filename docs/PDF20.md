@@ -41,7 +41,7 @@ transparency and font rules, AES-256 password preparation) are tracked in the
 second table.
 
 <!-- COVERAGE:BEGIN -->
-572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 79%, keep 89%, write 87%**.
+572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 97%, keep 91%, write 98%**.
 
 | Area | What it covers | New objects | Keys added | Keys retired | Read | Keep | Write | Stage |
 | --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
@@ -55,18 +55,18 @@ second table.
 | encryption-retired | The Length key of crypt filters and encryption dictionaries, retired with RC4 and AES-128 | 0 | 0 | 5 | yes | n/a | part | 2 |
 | encryption-wrapper | Unencrypted wrapper documents around an encrypted payload | 1 | 1 | 0 | yes | yes | yes | 2 |
 | signatures | Seed values for signature policies; retired digest keys, usage rights and legal attestation counts | 0 | 4 | 33 | yes | part | yes | 6 |
-| output-intents | Output intents per page and by reference, spectral data, mixing hints | 3 | 4 | 0 | part | part | part | 3, 5 |
-| graphics-state | Black point compensation and halftone origin | 0 | 2 | 0 | part | yes | yes | 5 |
+| output-intents | Output intents per page and by reference, spectral data, mixing hints | 3 | 4 | 0 | yes | part | yes | 3, 5 |
+| graphics-state | Black point compensation and halftone origin | 0 | 2 | 0 | yes | yes | yes | 5 |
 | graphics-retired | Transfer functions and arrays of blend modes, retired | 0 | 0 | 3 | part | yes | yes | 5 |
-| annotations | Blend mode, opacity, language and associated files on every annotation; real paths; stamp intent | 2 | 83 | 0 | part | yes | part | 5, 7 |
-| tagged-pdf | Namespaces, pronunciation hints, references between tags, new attributes; Suspects and revision numbers retired | 4 | 13 | 7 | yes | part | part | 4 |
-| structure-destinations | Links and destinations that point at a tag | 4 | 3 | 0 | yes | yes | part | 4 |
+| annotations | Blend mode, opacity, language and associated files on every annotation; real paths; stamp intent | 2 | 83 | 0 | yes | yes | yes | 5, 7 |
+| tagged-pdf | Namespaces, pronunciation hints, references between tags, new attributes; Suspects and revision numbers retired | 4 | 13 | 7 | yes | yes | yes | 4 |
+| structure-destinations | Links and destinations that point at a tag | 4 | 3 | 0 | yes | yes | yes | 4 |
 | associated-files | Associated files and their file specifications | 2 | 0 | 4 | yes | part | yes | 3, 7 |
 | document-parts | Document parts and the action that goes to one | 2 | 0 | 0 | yes | yes | yes | 3, 7 |
 | collections | Portfolio colours, split view, folders; the Flash navigator, retired | 4 | 0 | 14 | yes | yes | yes | 3, 7 |
 | requirements | The 24 new requirement types | 25 | 2 | 0 | yes | yes | yes | 3, 7 |
 | geospatial | Geospatial measurement and point data | 1 | 2 | 0 | yes | yes | yes | 7 |
-| 3d | 3D views, nodes, cross sections and measurements, as data | 2 | 7 | 1 | part | yes | part | 7 |
+| 3d | 3D views, nodes, cross sections and measurements, as data | 2 | 7 | 1 | yes | yes | yes | 7 |
 | rich-media | Projection and RichMedia annotations and the action that drives them | 2 | 0 | 13 | part | yes | part | 7 |
 | forms | XFA, NeedAppearances, paper metadata and submit character sets, retired | 0 | 1 | 16 | yes | yes | yes | 7 |
 | movie-sound | Movie and Sound annotations and actions, retired | 0 | 9 | 88 | n/a | yes | yes | 7 |
@@ -89,7 +89,7 @@ second table.
 | AES-256 passwords prepared with SASLprep, permissions check value | yes | n/a | yes | 2 |
 | Signature contents never encrypted, attachment-only encryption | yes | yes | part | 2 |
 | Document-level data kept by merge, split and extract (a split drops forms, layers, attachments and, without tags, bookmarks) | n/a | part | n/a | 3 |
-| The PDF 2.0 tag set, headings beyond H6, MathML | yes | yes | part | 4 |
+| The PDF 2.0 tag set, headings beyond H6, MathML | yes | yes | yes | 4 |
 | Transparency rules of 2.0, blending colour space | part | yes | n/a | 5 |
 | ICC version 2 and 4 profiles | part | yes | n/a | 5 |
 | CAdES signatures, timestamps, long-term validation data | yes | part | yes | 6 |
@@ -247,6 +247,33 @@ What a document declares about itself goes with its pages:
   extract. Files with document parts from another producer were not at
   hand.
 
+## Tags
+
+`pdfc-build` and `pdfc-ua` make the tags of a document
+([Accessibility](ACCESSIBILITY.md)). `pdfc_ops::elements` reads the tags of
+any document and adds what PDF 2.0 brought to one that has them:
+
+| Feature | Read | Write | Needs PDF 2.0 |
+| --- | --- | --- | --- |
+| Every element with its type, identifier, language and attributes, those of its classes included | `list_elements` | `set_kind`, `identify` | no |
+| How a text is said, and pronunciation lexicons | `list_elements`, `pronunciation_lexicons` | `set_pronunciation`, `add_pronunciation_lexicon` | yes |
+| References between elements | `list_elements` | `set_references` | yes |
+| Namespaces, their role maps and attributes | `list_namespaces` | `add_namespace`, `set_attribute` | yes |
+| Lists that go on, raised and lowered text, short header cells, kinds of artifact | `list_elements` | `set_attribute` | yes |
+| Links to an element, here or in another file | `action_element` | `go_to_element_action`, `go_to_element_in_file_action` | yes |
+
+- A link to an element also names the page that shows it, for readers that
+  do not know structure destinations.
+- Merges and extracts keep all of this. Identifiers that clash are renamed
+  where they are used, also in lists that go on, and the lexicons of every
+  input stand one after the other.
+- Headings beyond H6 are written with `set_kind`, MathML with
+  `associated::associate_file` on the formula's element.
+- Checked: 5 tests, each result read back and run through `pdfc-check`.
+  No file from another producer with pronunciations, lexicons or structure
+  destinations was at hand. A lexicon's contents and a namespace's schema
+  are not looked at.
+
 ## Forms
 
 PDF 2.0 retires `/NeedAppearances`, the flag that told a reader to draw the
@@ -309,6 +336,8 @@ creates the annotations with a plain poster as their appearance.
 | Feature | Module | Read | Write | Needs PDF 2.0 |
 | --- | --- | --- | --- | --- |
 | 3D annotations: the model (U3D, PRC, STEP), its named views and their measurements | `media` | `list_media`, `model_data` | `add_3d_annotation` (model and view names) | only for STEP |
+| Views of a 3D model: camera, background, render mode, lighting, cross sections, parts, and measurements | `views3d` | `read_views` | `set_views` | measurements and a few entries |
+| Commands to a rich media annotation | `views3d` | `rich_media_command` | `rich_media_command_action` | yes |
 | Rich media annotations: assets, what is played, when | `media` | `list_media`, `asset_data` | `add_rich_media_annotation` | yes |
 | Projection annotations | `media` | `list_media` | `add_projection_annotation` | yes |
 | Viewports with a scale (a plan at 1:100) | `measure` | `read_viewports` | `write_viewports` | no |
@@ -325,26 +354,28 @@ What is checked and what is not:
   another producer with these objects was at hand. Reading has been tried on
   our own output and on hand-built layouts (a model behind a reference
   dictionary, a measurement on a view).
-- Views are written with their name only, so a reader shows each with the
-  model's default camera. Cameras, lighting, render modes, cross sections and
-  3D measurements are read where listed above and never written. The action
-  that sends a command to rich media is kept and not modelled.
+- Views, measurements and commands are read back as written and pass
+  `pdfc-check`; whether a viewer shows them as meant could not be tried.
+  Cameras given inside a U3D file, how a 3D animation plays, the windows and
+  toolbars of rich media, and 2D overlays on a view are kept and not
+  modelled.
 - Nothing projects coordinates: a map's points are stored and returned as
   given.
 
 ## Annotations, graphics states and output intents
 
 PDF 2.0 lets more objects say how they are painted. pdf-common reads and
-writes these entries as data; its renderers do not act on them yet.
+writes these entries, and draws by those that change what is seen.
 
 | Feature | Module | Read | Write | Needs PDF 2.0 |
 | --- | --- | --- | --- | --- |
 | Blend mode, stroke and fill opacity, language of an annotation | `annotations` | `annotations_of`, `read_look` | `write_look` | yes, except stroke opacity |
+| Outlines with curves of polygons, polylines and ink | `annotations` | `read_path` | `set_path` | yes |
 | What a stamp is (a stamp, an image, a snapshot) | `annotations` | `annotations_of` | `set_stamp_intent` | yes |
 | Files associated with an annotation | `associated` | `associated_files_of` | `associate_file` with `Target::Object` | no |
 | Black point compensation and halftone origin of a graphics state | `gstate` | `graphics_states_of` | `add_graphics_state` | yes |
 | Output intents of the document | `intents` | `read_output_intents` | `add_output_intent`, `remove_output_intents` | no |
-| Output intents of a page; a profile given by reference | `intents` | the same | the same | yes |
+| Output intents of a page; a profile given by reference; mixing hints and spectral data of spot colours | `intents` | the same, `spectral_data` | the same | yes |
 
 ```rust
 use pdfc_ops::annotations::{write_look, AnnotationLook, BlendMode};
@@ -375,20 +406,43 @@ add_output_intent(doc, IntentTarget::Page(0), &cover)?;
 # }
 ```
 
+What the renderers do with these entries:
+
+- **Blend mode of an annotation.** `pdfc-render` and `pdfc-view` paint the
+  appearance as one group with that mode. The two opacities and the language
+  are for programs that draw a new appearance; an existing one is not
+  changed by them, as the standard says.
+- **Black point compensation.** Where a graphics state says `ON`,
+  `pdfc-render` maps the darkest colour of an ICC profile to black (ISO
+  18619). `Default` leaves the choice to the renderer, which does not
+  compensate. `pdfc_color::IccTransform::parse_compensated` does the same
+  outside a page.
+- **Output intents.** `pdfc-render` converts device colours with the
+  profiles of the page's or the document's output intents when asked to
+  (`RenderOptions::output_intents`). By default it ignores them, so pages
+  look as they did before.
+- `pdfc-view` ignores black point compensation and output intents. Transfer
+  functions, which PDF 2.0 retires, and the halftone origin are ignored by
+  both.
+
 What is checked and what is not:
 
-- Seven tests write, save and read back each entry and run the saved file
+- Nine tests write, save and read back each entry and run the saved file
   through `pdfc-check` with no error; qpdf 12 finds no syntax problem in the
   exported files, and a pikepdf script finds every key where we put it.
-- These entries change what a conforming reader paints. `pdfc-render` and
-  `pdfc-view` do not use them: an annotation is drawn with normal blending at
-  the opacity of its appearance, CMYK is converted without the output intent,
-  and black point compensation is not applied. That is the "read" column of
-  the coverage table for these rows.
+- Colours with and without compensation agree with LittleCMS 2.19 to one
+  step in 255 for the two press profiles found in the real files, over 3,600
+  colours and three intents. Where a profile's black has a tint, results in
+  the dark differ by up to 4 steps, because the black point is taken as
+  neutral here.
+- 533 pages of the real files are drawn exactly as before. No real file at
+  hand has an annotation with a blend mode, asks for compensation, or paints
+  in device CMYK with an output intent, so these are tested on pages made
+  for the purpose.
 - A profile to embed is checked only as far as its header (it is an ICC
-  profile for gray, RGB, Lab or CMYK). Mixing hints and spectral data are
-  reported as present and not interpreted or written. The exact outline of a
-  polygon or line (`/Path`) is not modelled.
+  profile for gray, RGB, Lab or CMYK). Spectral data is stored as given and
+  checked only for being XML. Palettes keep their plain conversion when
+  output intents are used.
 
 ## Brotli streams
 
@@ -981,6 +1035,37 @@ The races added for this work so far: `load-encrypted/*` (pdf),
 `split-ranges-4x100/*` (editing), `render/images-icc-transparency` (reading),
 `ua2-create/*` (accessibility), `text-string-decode/*`,
 `text-string-encode/*` and `password-prepare/*` (encoding).
+
+### The second round, before and after
+
+Metadata through merge and split, visible signatures, encryption for
+certificates, tags, 3D views and drawing by the entries of 2.0 were counted
+together against main before them (`4789ac3`), in the eight groups whose
+crates changed:
+
+| Group | Races | Geometric mean, old / new | Lowest | Highest |
+| --- | ---: | ---: | --- | --- |
+| accessibility | 17 | 0.999 | 0.993 `ua-split/20p` | 1.002 `check-ua2/report-20p` |
+| creation | 7 | 1.000 | 0.998 `office/docx` | 1.001 `office/xlsx` |
+| crypto | 22 | 1.000 | 0.998 `signature-verify-pdf/prepare-and-wrap-signature` | 1.000 |
+| editing | 10 | 0.999 | 0.991 `split-singles/text-400p` | 1.006 `append-revision/text-400p` |
+| encoding | 18 | 1.000 | 1.000 | 1.000 |
+| pdf | 23 | 0.999 | 0.995 `merge-2x/image-6MiB` | 1.002 `check-model/text-40p` |
+| reading | 10 | 0.998 | 0.989 `render/images-icc-transparency` | 1.000 |
+| sanitize | 3 | 1.000 | 1.000 | 1.000 |
+| **all** | **110** | **0.999** | **0.989** | **1.006** |
+
+- The lowest is a drawing race with ICC images, 1.1% more instructions; a
+  split into single pages needs 0.9% more.
+- `open-aes256-gcm-check-code` is left out. Its file gets new random values
+  in every run, which change how much work the password check is: four counts
+  gave 0.951 to 1.028 for the same two builds.
+- The colour conversion races share a program with a library that valgrind
+  cannot run, so they were timed: seven races, 0.993 on average, none below
+  the line on both readings.
+- After the work that merges files with little memory went in between, 40
+  races of the pdf, editing and creation groups were counted again with that
+  as the base: 0.995 at the lowest.
 
 ### The whole build, before and after
 
