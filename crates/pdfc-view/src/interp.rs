@@ -2041,6 +2041,9 @@ impl<'a, 'b> Interp<'a, 'b> {
         let (size, stretch) = (s.size, s.stretch);
         let (cs, ws) = (s.char_space, s.word_space);
         let det = m.det().abs();
+        // What a letter and the space after it add to the way done, for a
+        // width of 1.
+        let (letter, space) = (size * stretch, [cs * stretch, (cs + ws) * stretch]);
         let line = self.tm.then(&s.ctm);
         let first = self.batch.dots.len();
         let (mut done, mut bounds) = (0.0, EMPTY);
@@ -2072,8 +2075,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                 }
                 ink += d.area * det;
             }
-            let extra = if b == 32 { cs + ws } else { cs };
-            done += (g.width * size + extra) * stretch;
+            done += g.width * letter + space[usize::from(b == b' ')];
         }
         put(cell, ink);
         self.tm = Matrix::translate(done, 0.0).then(&self.tm);

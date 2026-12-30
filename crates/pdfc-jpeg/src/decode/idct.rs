@@ -231,7 +231,7 @@ fn fill_block(value: u8, size: usize, out: &mut [u8], stride: usize) {
 
 /// `C(u) · cos((2x + 1)uπ/8) · 2^13`: the 8-point basis at the centres of
 /// sample pairs, for 4×4 output.
-const REDUCED_4: [[i64; 8]; 4] = [
+const REDUCED_4: [[i32; 8]; 4] = [
     [5793, 7568, 5793, 3135, 0, -3135, -5793, -7568],
     [5793, 3135, -5793, -7568, 0, 7568, 5793, -3135],
     [5793, -3135, -5793, 7568, 0, -7568, 5793, 3135],
@@ -240,17 +240,20 @@ const REDUCED_4: [[i64; 8]; 4] = [
 
 /// `C(u) · cos((2x + 1)uπ/4) · 2^13`: the basis at the centres of sample
 /// quads, for 2×2 output.
-const REDUCED_2: [[i64; 8]; 2] = [
+const REDUCED_2: [[i32; 8]; 2] = [
     [5793, 5793, 0, -5793, -8192, -5793, 0, 5793],
     [5793, -5793, 0, 5793, -8192, 5793, 0, -5793],
 ];
 
 /// Reduced IDCT of a transposed block to `N`×`N` samples with the basis
-/// `matrix`.
-fn idct_reduced<const N: usize>(
+/// `matrix`. Only the first `USED` frequencies of each direction are looked
+/// at: the others are zero. Sums run over arrays of `N` lanes, which
+/// compile to vector code.
+#[inline(always)]
+fn idct_reduced<const N: usize, const USED: usize>(
     coefficients: &[i16; 64],
     quant: &[u16; 64],
-    matrix: &[[i64; 8]; N],
+    matrix: &[[i32; 8]; N],
     out: &mut [u8],
     stride: usize,
 ) {
@@ -258,23 +261,29 @@ fn idct_reduced<const N: usize>(
     // transform a factor 1/4.
     const SHIFT: u32 = 3 + 13 + 2;
     assert!(out.len() >= (N - 1) * stride + N);
-    // Vertical pass, keeping 3 fraction bits beyond the 13 of `matrix`.
-    let mut middle = [[0i64; 8]; N];
-    for (y, basis) in matrix.iter().enumerate() {
-        for (u, target) in middle[y].iter_mut().enumerate() {
-            let mut sum = 0i64;
-            for (v, &b) in basis.iter().enumerate() {
-                let at = u * 8 + v;
-                sum += i64::from(coefficients[at]) * i64::from(quant[at]) * b;
+    // Vertical pass, keeping 3 fraction bits beyond the 13 of `matrix`:
+    // for each horizontal frequency, a column of `N` rows.
+    let mut middle = [[1i32 << 9; N]; USED];
+    for (u, column) in middle.iter_mut().enumerate() {
+        for v in 0..USED {
+            let at = u * 8 + v;
+            let value = i32::from(coefficients[at]).wrapping_mul(i32::from(quant[at]));
+            for (sum, basis) in column.iter_mut().zip(matrix) {
+                *sum = sum.wrapping_add(value.wrapping_mul(basis[v]));
             }
-            *target = (sum + (1 << 9)) >> 10;
         }
     }
-    for (row, target) in middle.iter().zip(out.chunks_mut(stride)) {
-        for (x, basis) in matrix.iter().enumerate() {
-            let sum: i64 = row.iter().zip(basis).map(|(a, b)| a * b).sum();
-            let value = ((sum + (1 << (SHIFT - 1))) >> SHIFT) + 128;
-            target[x] = value.clamp(0, 255) as u8;
+    let mut columns = [[(1i32 << (SHIFT - 1)) + (128 << SHIFT); N]; N];
+    for (column, basis) in columns.iter_mut().zip(matrix) {
+        for (middle, &b) in middle.iter().zip(basis) {
+            for (sum, &value) in column.iter_mut().zip(middle) {
+                *sum = sum.wrapping_add((value >> 10).wrapping_mul(b));
+            }
+        }
+    }
+    for (y, target) in out.chunks_mut(stride).take(N).enumerate() {
+        for (sample, column) in target[..N].iter_mut().zip(&columns) {
+            *sample = (column[y] >> SHIFT).clamp(0, 255) as u8;
         }
     }
 }
@@ -301,10 +310,17 @@ pub(crate) fn idct(
     match (size, support) {
         (8, Support::Quarter) => idct_8x8::<true>(coefficients, quant, out, stride),
         (8, _) => idct_8x8::<false>(coefficients, quant, out, stride),
-        (4, _) => idct_reduced(coefficients, quant, &REDUCED_4, out, stride),
+        (4, Support::Quarter) => {
+            idct_reduced::<4, 4>(coefficients, quant, &REDUCED_4, out, stride);
+        }
+        (4, _) => idct_reduced::<4, 8>(coefficients, quant, &REDUCED_4, out, stride),
+        (_, Support::Quarter) => {
+            assert_eq!(size, 2);
+            idct_reduced::<2, 4>(coefficients, quant, &REDUCED_2, out, stride);
+        }
         _ => {
             assert_eq!(size, 2);
-            idct_reduced(coefficients, quant, &REDUCED_2, out, stride);
+            idct_reduced::<2, 8>(coefficients, quant, &REDUCED_2, out, stride);
         }
     }
 }
@@ -397,7 +413,7 @@ mod tests {
                 for (u, &value) in row.iter().enumerate() {
                     let angle = (2 * x + 1) as f64 * u as f64 * PI / (2 * n) as f64;
                     let expected = (c(u) * angle.cos() * 8192.0).round() as i64;
-                    assert_eq!(value, expected, "n={n} x={x} u={u}");
+                    assert_eq!(i64::from(value), expected, "n={n} x={x} u={u}");
                 }
             }
         }

@@ -1424,29 +1424,48 @@ fn across<const C: usize, T: Copy + Into<f32>>(x: &Spans, src: &[T], out: &mut [
         for (o, &(first, _, _)) in out.chunks_exact_mut(C).zip(&x.sources) {
             let first = first as usize * C;
             for (o, v) in o.iter_mut().zip(&src[first..first + C]) {
-                let v: f32 = (*v).into();
-                *o = (v + 0.5) as i32 as u8;
+                *o = whole((*v).into() + 0.5);
             }
         }
         return;
     }
-    for (o, &(first, len, at)) in out.chunks_exact_mut(C).zip(&x.sources) {
-        let p = &src[first as usize * C..(first + len) as usize * C];
-        let mut sum = [0.5f32; C];
-        if len == 1 {
-            for (s, v) in sum.iter_mut().zip(p) {
-                *s += (*v).into();
-            }
-        } else {
-            let w = &x.weights[at as usize..(at + len) as usize];
-            for (p, w) in p.chunks_exact(C).zip(w) {
-                for c in 0..C {
-                    sum[c] += p[c].into() * w;
+    // Four numbers at once, since that takes one instruction. What is
+    // written past a pixel, the next one overwrites; the last ones have no
+    // room for that.
+    let mut done = 0;
+    for &(first, len, at) in &x.sources {
+        let last = (first + len) as usize * C;
+        let o = out.get_mut(done * C..);
+        let (Some(o), true) = (
+            o.and_then(<[u8]>::first_chunk_mut::<4>),
+            last + 4 <= src.len(),
+        ) else {
+            break;
+        };
+        let w = &x.weights[at as usize..(at + len) as usize];
+        let mut sum = [0.5f32; 4];
+        for (i, w) in w.iter().enumerate() {
+            if let Some(p) = src[(first as usize + i) * C..].first_chunk::<4>() {
+                for (s, p) in sum.iter_mut().zip(p) {
+                    *s += (*p).into() * w;
                 }
             }
         }
+        *o = sum.map(whole);
+        done += 1;
+    }
+    let out = out[done * C..].chunks_exact_mut(C);
+    for (o, &(first, len, at)) in out.zip(&x.sources[done..]) {
+        let p = &src[first as usize * C..(first + len) as usize * C];
+        let w = &x.weights[at as usize..(at + len) as usize];
+        let mut sum = [0.5f32; C];
+        for (p, w) in p.chunks_exact(C).zip(w) {
+            for c in 0..C {
+                sum[c] += p[c].into() * w;
+            }
+        }
         for (o, s) in o.iter_mut().zip(sum) {
-            *o = s as i32 as u8;
+            *o = whole(s);
         }
     }
 }
