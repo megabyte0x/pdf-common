@@ -418,7 +418,11 @@ fn parse_allowed(text: &'static str, unread: &mut Vec<&'static str>) -> Vec<Allo
         .into_iter()
         .map(|item| {
             if let Some((value, gate)) = gated(item) {
-                Allowed::Literal(value, gate)
+                // Text values are written in quotes: `[':2022',':2023']`.
+                let quoted = value
+                    .strip_prefix('\'')
+                    .and_then(|value| value.strip_suffix('\''));
+                Allowed::Literal(quoted.unwrap_or(value), gate)
             } else {
                 let test = expr::parse(item);
                 if test == Expr::Unparsed {

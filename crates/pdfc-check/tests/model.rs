@@ -325,6 +325,46 @@ fn every_kind_of_finding() {
 }
 
 #[test]
+fn text_values_the_model_writes_in_quotes_are_compared_without_them() {
+    let mut s = sample("2.0");
+    let entry = |level: i64, revision: &str, url: &str| {
+        dict([
+            ("Type", name("DeveloperExtensions")),
+            ("BaseVersion", name("2.0")),
+            ("ExtensionLevel", Object::Integer(level)),
+            ("ExtensionRevision", string(revision)),
+            ("URL", string(url)),
+        ])
+    };
+    let set = |s: &mut Sample, entry: Dictionary<'static>| {
+        let catalog = s.doc.get_dictionary_mut(s.catalog).unwrap();
+        catalog.set("Extensions", dict([("ISO_", Object::Dictionary(entry))]));
+    };
+    let url = "https://www.iso.org/standard/45880.html";
+    set(&mut s, entry(32007, "1:2024", url));
+    let sound = check(&s.doc, &Options::default());
+    assert!(sound.conforms(), "{:#?}", sound.findings);
+    // The right year for another extension is not right for this one.
+    set(&mut s, entry(32007, ":2024", url));
+    let wrong = check(&s.doc, &Options::default());
+    assert_eq!(
+        wrong.count(Kind::ValueNotAllowed),
+        0,
+        "{:#?}",
+        wrong.findings
+    );
+    assert_eq!(wrong.count(Kind::RuleBroken), 1, "{:#?}", wrong.findings);
+    set(&mut s, entry(32007, "2024", url));
+    let unknown = check(&s.doc, &Options::default());
+    assert_eq!(
+        unknown.count(Kind::ValueNotAllowed),
+        1,
+        "{:#?}",
+        unknown.findings
+    );
+}
+
+#[test]
 fn an_extension_the_file_declares_is_not_reported() {
     let mut s = sample("1.7");
     let declared = dict([

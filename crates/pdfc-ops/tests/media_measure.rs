@@ -242,6 +242,14 @@ fn extension_levels(doc: &Document<'_>) -> Vec<i64> {
     levels
 }
 
+/// The revision an extension is declared with, as the registry of
+/// extensions spells it.
+fn extension_revision(doc: &Document<'_>, level: i64) -> Option<String> {
+    let extensions = read_extensions(doc);
+    let found = extensions.iter().find(|e| e.level == level)?;
+    found.revision.clone()
+}
+
 #[test]
 fn models_and_rich_media_round_trip_as_data() {
     let mut doc = pages("2.0", 2);
@@ -309,6 +317,8 @@ fn models_and_rich_media_round_trip_as_data() {
     let saved = reload(&doc);
     // STEP and glTF are declared as extensions, once each.
     assert_eq!(extension_levels(&saved), [24064, 32007]);
+    assert_eq!(extension_revision(&saved, 24064).as_deref(), Some("1:2023"));
+    assert_eq!(extension_revision(&saved, 32007).as_deref(), Some("1:2024"));
     let media = list_media(&saved);
     assert_eq!(media.len(), 5);
     let pages_of: Vec<usize> = media.iter().map(|m| m.page).collect();

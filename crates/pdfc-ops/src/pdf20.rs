@@ -95,21 +95,23 @@ impl DeveloperExtension {
     }
 
     /// ISO/TS 24064:2023, STEP AP 242 models in 3D and rich media
-    /// annotations.
+    /// annotations. The registry of extensions gives its revision as
+    /// `1:2023`.
     #[must_use]
     pub fn step() -> Self {
         Self {
             url: Some("https://www.iso.org/standard/77686.html".to_owned()),
-            ..Self::iso(24064, ":2023")
+            ..Self::iso(24064, "1:2023")
         }
     }
 
-    /// ISO/TS 32007:2024, glTF models in rich media annotations.
+    /// ISO/TS 32007:2024, glTF models in rich media annotations. The
+    /// registry of extensions gives its revision as `1:2024`.
     #[must_use]
     pub fn gltf() -> Self {
         Self {
             url: Some("https://www.iso.org/standard/45880.html".to_owned()),
-            ..Self::iso(32007, ":2024")
+            ..Self::iso(32007, "1:2024")
         }
     }
 
