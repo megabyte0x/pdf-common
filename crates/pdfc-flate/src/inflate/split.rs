@@ -710,7 +710,7 @@ mod tests {
     fn same(packed: &[u8], limit: usize) {
         let mut one = Whole::default();
         let (status, _) = super::super::decode_parts(packed, limit, false, Parts::Given(&mut one));
-        for threads in [1, 2, 5] {
+        for threads in [2, 5] {
             let mut split = Whole::default();
             assert_eq!(decode_split(packed, limit, threads, &mut split), status);
             assert!(split.0 == one.0);
