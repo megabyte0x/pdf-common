@@ -23,6 +23,7 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - `annotations::read_path` and `set_path` for outlines with curves, and mixing hints and spectral data in `intents`.
 - `pdfc_sign::attest` reads usage rights and reads and writes legal attestations.
 - `metadata::read_object_xmp` and `set_object_xmp` read and write the metadata of a single page, font, image or other object.
+- **Turning chosen pages.** `rotate_pages` in `pdfc-ops` turns some or all pages of an opened document, by an angle or to one. It takes password-protected and repaired files, which `rotate_pdf_right_angle` refuses.
 - `pdfc_view::Document::render_pages` draws many pages with one on every thread, which is quicker than one page after another. `RenderOptions::scale` draws a page at an exact scale from its upper left corner.
 
 ### Changed

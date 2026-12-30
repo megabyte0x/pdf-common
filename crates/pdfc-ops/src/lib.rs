@@ -11,7 +11,7 @@
 //! | page ranges | [`range::parse_page_range`]: `"1-3,5,end-2-end,odd,even,reverse"` |
 //! | select, reorder, reverse, delete, duplicate, blank pages | [`pages`] |
 //! | split (single pages, every N, ranges, bookmarks), extract | [`subset`], [`split`] |
-//! | merge, rotate, size analysis | [`merge`], [`rotate`], [`size`] |
+//! | merge, rotate (all or chosen pages), size analysis | [`merge`], [`rotate`], [`size`] |
 //! | page boxes, crop, scale, scale to fit | [`boxes`] |
 //! | pages as form `XObjects`, import a page | [`xobject`] |
 //! | n-up (2, 4, 9, ... per sheet), booklets | [`impose`] |
@@ -109,6 +109,8 @@ pub mod xobject;
 
 pub use error::{OpsError, OpsResult};
 pub use merge::{MergeError, merge_files, merge_pdfs, merge_pdfs_with, unpack_inputs};
-pub use rotate::{RotateError, rotate_pdf_right_angle, rotate_pdf_right_angle_with};
+pub use rotate::{
+    RotateError, Turn, rotate_pages, rotate_pdf_right_angle, rotate_pdf_right_angle_with,
+};
 pub use size::{SizeAnalysis, SizeError, analyze_pdf};
 pub use split::{PageExtractor, extract_pages, split_ranges};
