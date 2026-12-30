@@ -94,6 +94,25 @@ impl DeveloperExtension {
         }
     }
 
+    /// ISO/TS 24064:2023, STEP AP 242 models in 3D and rich media
+    /// annotations.
+    #[must_use]
+    pub fn step() -> Self {
+        Self {
+            url: Some("https://www.iso.org/standard/77686.html".to_owned()),
+            ..Self::iso(24064, ":2023")
+        }
+    }
+
+    /// ISO/TS 32007:2024, glTF models in rich media annotations.
+    #[must_use]
+    pub fn gltf() -> Self {
+        Self {
+            url: Some("https://www.iso.org/standard/45880.html".to_owned()),
+            ..Self::iso(32007, ":2024")
+        }
+    }
+
     /// The PDF Association's extension to PDF 2.0 that adds the
     /// `BrotliDecode` stream filter ("Brotli compression in PDF"), filed
     /// under the `PDFa` prefix as that document says.

@@ -22,6 +22,7 @@
 //! | PDF 2.0: upgrading a document, developer extensions | [`pdf20`] |
 //! | PDF 2.0 document-level objects: associated files, document parts, collections, requirements, viewer preferences | [`associated`], [`parts`], [`collection`], [`requirements`], [`viewer`] |
 //! | forms: listing fields, filling them in, drawing them | [`forms`] |
+//! | 3D models, rich media, measurement and map data, as data | [`media`], [`measure`] |
 //! | tags kept by merge and extraction | [`structure`] |
 //! | fonts, images, removing annotations | [`inventory`] |
 //!
@@ -70,6 +71,8 @@ pub mod impose;
 pub mod inventory;
 pub mod labels;
 mod level;
+pub mod measure;
+pub mod media;
 pub mod merge;
 pub mod metadata;
 pub mod nametree;
