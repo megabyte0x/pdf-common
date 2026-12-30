@@ -2,6 +2,18 @@
 
 All crates share one version. Until 1.0 the API can change between versions; changes that can break a build are listed under each version.
 
+## Unreleased
+
+### Added
+
+- **Merging with little memory.** `merge_files` reads the inputs one at a time and writes the result as it is made; `merge_fetched` does the same for inputs from anywhere, and `merge_pdfs_to` for inputs in memory. One merge of 589 files (290 MB) peaks at 72 MB instead of 1.2 GB, with the same result as `merge_pdfs`.
+- In `pdfc-core`: `ObjectWriter` writes a PDF one object at a time, `Document::load_catalog` reads the catalog of a file without the rest, and `Object::parse` reads one object.
+
+### Changed
+
+- `merge_pdfs` holds the parsed objects of one input at a time instead of all inputs. The objects of a merged file come in another order than before.
+- A parsed `Document` takes about 30% less memory, and loading takes about 14% fewer instructions.
+
 ## 0.1.1
 
 ### Security
