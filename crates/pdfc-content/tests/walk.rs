@@ -26,12 +26,13 @@ fn scoped_matrix_and_stream_array() {
     );
     let a = doc.add_object(Stream::new(
         Dictionary::new(),
-        b"q 2 0 0 3 10 20 c".to_vec(),
+        b"q 2 0 0 3 10 20 cm /X Do Q".to_vec(),
     ));
-    let b = doc.add_object(Stream::new(Dictionary::new(), b"m /X Do Q 0 0 m".to_vec()));
+    let b = doc.add_object(Stream::new(Dictionary::new(), b"q Q 0 0 m".to_vec()));
     doc.get_dictionary_mut(page)
         .unwrap()
         .set("Contents", vec![a.into(), b.into()]);
+    // `Q` ends one stream and `q` starts the next: two operators.
     let mut positions = Vec::new();
     Page::new(&doc, 1)
         .unwrap()

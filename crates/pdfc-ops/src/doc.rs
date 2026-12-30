@@ -636,6 +636,47 @@ pub fn add_resource(
     Ok(name)
 }
 
+/// Gives `page` a resource dictionary of its own, with the entries it uses
+/// now, when it inherits its resources or `shared` says that other pages
+/// use the same one. What is then added for this page stays with it.
+pub(crate) fn own_resources(
+    document: &mut Document<'_>,
+    page: ObjectId,
+    shared: impl Fn(ObjectId) -> bool,
+) -> OpsResult<()> {
+    let own = document.get_dictionary(page)?.get(b"Resources").ok();
+    let theirs = match own {
+        Some(Object::Reference(id)) => shared(*id),
+        Some(_) => false,
+        None => true,
+    };
+    let resources = if theirs {
+        inherited(document, page, b"Resources").map(|value| document.dereference(value))
+    } else {
+        own.map(|value| document.dereference(value))
+    };
+    let Some(resources) = resources.and_then(|value| value.as_dict().ok()) else {
+        return Ok(());
+    };
+    let shared_forms = match resources.get(b"XObject") {
+        Ok(Object::Reference(id)) if theirs || shared(*id) => {
+            document.get_dictionary(*id).ok().cloned()
+        }
+        _ => None,
+    };
+    if !theirs && shared_forms.is_none() {
+        return Ok(());
+    }
+    let mut resources = resources.clone();
+    if let Some(forms) = shared_forms {
+        resources.set("XObject", forms);
+    }
+    document
+        .get_dictionary_mut(page)?
+        .set("Resources", resources);
+    Ok(())
+}
+
 /// Where a dictionary lives: an indirect object, or a key path inside one.
 #[derive(Clone, Debug)]
 pub(crate) struct DictLocation {
@@ -645,7 +686,7 @@ pub(crate) struct DictLocation {
 
 /// Finds (creating it if needed) the dictionary stored under `key` of the
 /// dictionary at `parent`, following a reference when the value is one.
-fn locate_dictionary(
+pub(crate) fn locate_dictionary(
     document: &mut Document<'_>,
     parent: impl Into<DictLocation>,
     key: &[u8],
@@ -689,7 +730,7 @@ impl From<ObjectId> for DictLocation {
     }
 }
 
-fn dictionary_at<'s, 'a>(
+pub(crate) fn dictionary_at<'s, 'a>(
     document: &'s mut Document<'a>,
     location: &DictLocation,
 ) -> OpsResult<&'s mut Dictionary<'a>> {

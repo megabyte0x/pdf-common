@@ -14,6 +14,7 @@ use pdfc_bench::qpdf_ref;
 use pdfc_bench::text_pdf;
 use pdfc_core::{EncryptionSettings, Permissions};
 use pdfc_ops::impose::{NupOptions, n_up};
+use pdfc_ops::overlay::{OverlayOptions, overlay_pages};
 use pdfc_ops::pages::{delete_pages, edit_bytes};
 use pdfc_ops::stamp::{Anchor, TextStamp, stamp_text};
 use pdfc_ops::subset::{PageSubsetter, split_single_pages};
@@ -250,6 +251,55 @@ fn nup(h: &mut Harness, pdf: &[u8]) {
         });
 }
 
+/// The best time in seconds of a few runs of the `qpdf` program laying
+/// `over` on `pdf`. Its library offers no overlay to other languages, so
+/// this includes starting the program and its files. `None` without `qpdf`.
+fn run_qpdf_overlay(pdf: &[u8], over: &[u8], quick: bool) -> Option<f64> {
+    let dir = std::env::temp_dir().join(format!("pdfc-overlay-{}", std::process::id()));
+    fs::create_dir_all(&dir).ok()?;
+    let (input, layer, output) = (
+        dir.join("in.pdf"),
+        dir.join("over.pdf"),
+        dir.join("out.pdf"),
+    );
+    fs::write(&input, pdf).ok()?;
+    fs::write(&layer, over).ok()?;
+    let mut best = None;
+    for _ in 0..if quick { 3 } else { 7 } {
+        let start = std::time::Instant::now();
+        let status = Command::new("qpdf")
+            .arg(&input)
+            .arg("--overlay")
+            .arg(&layer)
+            .arg("--")
+            .arg("--object-streams=generate")
+            .arg(&output)
+            .status();
+        let time = start.elapsed().as_secs_f64();
+        if !status.is_ok_and(|status| status.success()) {
+            best = None;
+            break;
+        }
+        best = Some(best.map_or(time, |best: f64| best.min(time)));
+    }
+    let _ = fs::remove_dir_all(&dir);
+    best
+}
+
+/// 400 pages drawn one by one on 400 others.
+fn overlay(h: &mut Harness, pdf: &[u8]) {
+    let mut group = h.group("overlay-pages/text-400p");
+    let quick = group.is_quick();
+    group
+        .sample_size(20)
+        .ours("pdfc-ops", || {
+            let over = pdfc_ops::doc::open(black_box(pdf)).expect("open");
+            let options = OverlayOptions::default();
+            edit_bytes(black_box(pdf), |doc| overlay_pages(doc, &over, &options)).expect("overlay")
+        })
+        .reference_external("qpdf", || run_qpdf_overlay(pdf, pdf, quick));
+}
+
 /// One page rotated and saved as a revision after the original bytes,
 /// as a signed file has to be saved. No reference library: qpdf rewrites.
 fn append_revision(h: &mut Harness, pdf: &[u8]) {
@@ -356,6 +406,7 @@ fn main() {
     encrypt(&mut h, &pdf);
     stamp(&mut h, &pdf);
     nup(&mut h, &pdf);
+    overlay(&mut h, &pdf);
     append_revision(&mut h, &pdf);
     fill_form(&mut h);
     h.finish();

@@ -127,7 +127,7 @@ pub(crate) struct Shared {
     stamps: stamp::Book,
     shadings: HashMap<(usize, [u64; 6], Box4), Paint>,
     tapes: Vec<Tape>,
-    // The forms being painted, one in the other.
+    // The forms and glyphs being painted, one in the other.
     forms: Vec<usize>,
     pub(crate) deadline: Option<Instant>,
     pub(crate) threads: usize,
@@ -2488,7 +2488,9 @@ impl<'a, 'b> Interp<'a, 'b> {
         let Some(Some(proc)) = t3.procs.get(c.glyph as usize) else {
             return;
         };
-        if self.depth >= NESTING_DEPTH_MAX {
+        // A glyph that shows itself is no part of itself, like a form.
+        let id = Arc::as_ptr(proc) as usize;
+        if self.depth >= NESTING_DEPTH_MAX || self.shared.forms.contains(&id) {
             return;
         }
         let keep = self.state.clone();
@@ -2504,8 +2506,10 @@ impl<'a, 'b> Interp<'a, 'b> {
             let data = self.content(proc);
             let uncolored = self.uncolored;
             self.depth += 1;
+            self.shared.forms.push(id);
             let own = t3.resources.dict().cloned();
             self.run(&data, if own.is_some() { &own } else { res });
+            self.shared.forms.pop();
             self.depth -= 1;
             self.uncolored = uncolored;
         }
