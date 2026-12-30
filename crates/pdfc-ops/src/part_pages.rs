@@ -184,6 +184,16 @@ fn read_tree(
     Some((leaves, found))
 }
 
+/// `true` when the catalog of `document` names a part tree, sound or not:
+/// [`mark_pages`] then marks its pages, and [`rebuild`] reads the marks.
+pub(crate) fn declares_parts(document: &Document<'_>) -> bool {
+    document.catalog().is_ok_and(|catalog| {
+        catalog
+            .get_optional(b"DPartRoot")
+            .is_some_and(|root| !root.is_null())
+    })
+}
+
 /// Reads the part tree of `document`, whose pages in order are `pages`,
 /// and makes every page name the leaf it belongs to. A page outside every
 /// leaf loses a mark it should not have. A malformed tree is removed.

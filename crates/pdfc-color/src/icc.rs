@@ -1,6 +1,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod black;
 mod bytelut;
 
 use crate::{
@@ -615,6 +616,25 @@ impl Curve {
     }
 }
 
+impl Curve {
+    /// Takes `black` off the curve and stretches the rest to reach the same
+    /// white.
+    fn lift(&mut self, black: f64, budget: &mut Budget) -> Result<(), Error> {
+        const POINTS: usize = 4096;
+        if black <= 0. || black >= 0.5 {
+            return Ok(());
+        }
+        budget.charge(POINTS * size_of::<u16>())?;
+        let points = (0..POINTS).map(|i| {
+            let value = self.eval(i as f64 / (POINTS - 1) as f64);
+            let value = ((value - black) / (1. - black)).clamp(0., 1.);
+            (value * 65535.).round() as u16
+        });
+        *self = Self::Table(points.collect());
+        Ok(())
+    }
+}
+
 // ICC parametric functions share the type 4 equation once unused
 // coefficients and the implicit threshold of types 1 and 2 are expanded.
 #[derive(Clone, Debug)]
@@ -806,6 +826,36 @@ impl IccTransform {
         intent: RenderingIntent,
         max_bytes: usize,
     ) -> Result<Self, Error> {
+        Self::parse_inner(profile, intent, max_bytes, false)
+    }
+
+    /// Parses an ICC profile like [`Self::parse_with_limit`], with black
+    /// point compensation (ISO 18619): the darkest colour the profile
+    /// describes becomes black, and lighter colours keep their distances.
+    /// Without it, the darkest colour of a printing profile is a dark gray.
+    ///
+    /// An absolute colorimetric transform is not compensated, since it is
+    /// meant to show the medium as it is. The perceptual tables of version 4
+    /// profiles have a fixed black point, which every transform maps to
+    /// black.
+    ///
+    /// # Errors
+    /// As [`Self::parse_with_limit`].
+    pub fn parse_compensated(
+        profile: &[u8],
+        intent: RenderingIntent,
+        max_bytes: usize,
+    ) -> Result<Self, Error> {
+        let compensate = intent != RenderingIntent::AbsoluteColorimetric;
+        Self::parse_inner(profile, intent, max_bytes, compensate)
+    }
+
+    fn parse_inner(
+        profile: &[u8],
+        intent: RenderingIntent,
+        max_bytes: usize,
+        compensate: bool,
+    ) -> Result<Self, Error> {
         let cap = max_bytes.min(MAX_PROFILE_BYTES);
         if profile.len() > cap {
             return Err(Limit);
@@ -837,7 +887,7 @@ impl IccTransform {
         let a2b_tag = select_a2b_tag(intent, header.color_space, header.pcs, &tag);
         let pipeline = if let Some((data, is_a2b0)) = a2b_tag {
             let v4_prmg = header.version == 4 && is_a2b0;
-            let lut = parse_lut_tag(
+            let mut lut = parse_lut_tag(
                 data,
                 header.version,
                 header.color_space.components(),
@@ -846,6 +896,16 @@ impl IccTransform {
                 v4_prmg,
                 &mut budget,
             )?;
+            if compensate && !v4_prmg {
+                lut.black = black::of_tables(
+                    &lut,
+                    header.color_space,
+                    header.device_class,
+                    intent,
+                    header.pcs,
+                    tag(b"B2A0"),
+                );
+            }
             Pipeline::Lut(Box::new(lut))
         } else {
             match (header.color_space, header.pcs) {
@@ -853,7 +913,10 @@ impl IccTransform {
                     let Some(ktrc) = tag(b"kTRC") else {
                         return Err(missing_transform_error(&tag));
                     };
-                    let curve = parse_trc_with_budget(ktrc, header.version, &mut budget)?;
+                    let mut curve = parse_trc_with_budget(ktrc, header.version, &mut budget)?;
+                    if compensate {
+                        curve.lift(curve.eval(0.), &mut budget)?;
+                    }
                     let linear_scale = mat3_vec(pcs_to_linear, D50_ICC);
                     Pipeline::GrayTrc {
                         curve,
@@ -873,11 +936,22 @@ impl IccTransform {
                     };
                     let raw_cols = [xyz(r)?, xyz(g)?, xyz(b)?];
                     validate_rgb_matrix(raw_cols)?;
-                    let curves = [
+                    let mut curves = [
                         parse_trc_with_budget(rt, header.version, &mut budget)?,
                         parse_trc_with_budget(gt, header.version, &mut budget)?,
                         parse_trc_with_budget(bt, header.version, &mut budget)?,
                     ];
+                    if compensate {
+                        // White is the sum of the columns, so taking the
+                        // black point off each curve takes it off the sum.
+                        let black = curves.iter().zip(&raw_cols);
+                        let black =
+                            black.map(|(curve, col)| curve.eval(0.) * f64::from(col[1]) / 65536.);
+                        let black = black.sum();
+                        for curve in &mut curves {
+                            curve.lift(black, &mut budget)?;
+                        }
+                    }
                     let columns = raw_cols
                         .map(|col| mat3_vec(pcs_to_linear, col.map(|v| f64::from(v) / 65536.)));
                     Pipeline::RgbMatrix(Box::new(IccRgb::new(curves, columns)))
@@ -1575,8 +1649,8 @@ struct LutPipeline {
     b_curves: [LutCurve; 3],
     pcs: PcsEncoding,
     pcs_to_linear: Matrix,
-    /// ICC.1:2010 Annex D.2.7 v4 Perceptual Reference Medium Gamut black-point scaling.
-    v4_prmg: bool,
+    /// Y of the black point to map to black, or 0.
+    black: f64,
     fast: FastCache,
 }
 
@@ -1596,6 +1670,19 @@ impl LutPipeline {
     }
 
     fn eval(&self, samples: &[f32]) -> [u8; 3] {
+        let mut xyz = self.connection(samples);
+        if self.black > 0. {
+            let stretch = 1. / (1. - self.black);
+            for (v, d50) in xyz.iter_mut().zip(D50_ICC) {
+                *v = (*v - self.black * d50) * stretch;
+            }
+        }
+        mat3_vec(self.pcs_to_linear, xyz).map(srgb)
+    }
+
+    /// The colour in the connection space, as XYZ.
+    #[inline]
+    fn connection(&self, samples: &[f32]) -> Triple {
         let mut buf = [0.; 4];
         let n = samples.len();
         for i in 0..n {
@@ -1622,7 +1709,7 @@ impl LutPipeline {
         for (v, curve) in pcs.iter_mut().zip(&self.b_curves) {
             *v = curve.eval(*v);
         }
-        let mut xyz = match self.pcs {
+        match self.pcs {
             PcsEncoding::Xyz => pcs.map(|v| v * (65535. / 32768.)),
             PcsEncoding::LabV4 => {
                 let l = pcs[0] * 100.;
@@ -1636,16 +1723,7 @@ impl LutPipeline {
                 let b = (pcs[2] * 65535.) / 256. - 128.;
                 lab_to_xyz(l, a, b, D50_ICC)
             }
-        };
-        if self.v4_prmg {
-            // Map v4 PRMG black point (Y = 0.0034731 * D50) to sRGB zero black.
-            const PRMG_BLACK: f64 = 0.003_473_1;
-            const PRMG_INV_SPAN: f64 = 1. / (1. - PRMG_BLACK);
-            for (v, d50) in xyz.iter_mut().zip(D50_ICC) {
-                *v = (*v - PRMG_BLACK * d50) * PRMG_INV_SPAN;
-            }
         }
-        mat3_vec(self.pcs_to_linear, xyz).map(srgb)
     }
 }
 
@@ -1668,7 +1746,9 @@ fn parse_lut_tag(
         b"mAB " | b"mpet" => return Err(Unsupported),
         _ => return Err(Malformed),
     };
-    lut.v4_prmg = v4_prmg;
+    if v4_prmg {
+        lut.black = black::REFERENCE_MEDIUM;
+    }
     Ok(lut)
 }
 
@@ -1758,7 +1838,7 @@ fn parse_mft1(
             PcsSpace::Lab => PcsEncoding::LabV4,
         },
         pcs_to_linear,
-        v4_prmg: false,
+        black: 0.,
         fast: FastCache::new(),
     })
 }
@@ -1857,7 +1937,7 @@ fn parse_mft2(
             PcsSpace::Lab => PcsEncoding::LabV2,
         },
         pcs_to_linear,
-        v4_prmg: false,
+        black: 0.,
         fast: FastCache::new(),
     })
 }
@@ -2044,7 +2124,7 @@ fn parse_mab(
             PcsSpace::Lab => PcsEncoding::LabV4,
         },
         pcs_to_linear,
-        v4_prmg: false,
+        black: 0.,
         fast: FastCache::new(),
     })
 }

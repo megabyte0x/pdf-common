@@ -58,6 +58,7 @@
 //! has explicit limits. Malformed input gives an error, never a panic.
 //! No `unsafe` code.
 
+mod about;
 pub mod annotations;
 pub mod associated;
 pub mod attach;
@@ -65,6 +66,7 @@ pub mod boxes;
 pub mod collection;
 mod copy;
 pub mod doc;
+pub mod elements;
 mod error;
 pub mod forms;
 pub mod geom;
@@ -85,6 +87,7 @@ pub mod pages;
 mod part_pages;
 pub mod parts;
 pub mod pdf20;
+mod portfolio;
 pub mod range;
 pub mod redact;
 pub mod requirements;
@@ -99,11 +102,12 @@ mod support;
 mod tag_index;
 pub mod text;
 pub mod viewer;
+pub mod views3d;
 pub mod xmp;
 pub mod xobject;
 
 pub use error::{OpsError, OpsResult};
-pub use merge::{MergeError, merge_pdfs, merge_pdfs_with, unpack_inputs};
+pub use merge::{MergeError, merge_files, merge_pdfs, merge_pdfs_with, unpack_inputs};
 pub use rotate::{RotateError, rotate_pdf_right_angle, rotate_pdf_right_angle_with};
 pub use size::{SizeAnalysis, SizeError, analyze_pdf};
 pub use split::{PageExtractor, extract_pages, split_ranges};

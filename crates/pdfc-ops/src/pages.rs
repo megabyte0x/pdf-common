@@ -24,6 +24,7 @@ use std::collections::HashSet;
 
 use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
 
+use crate::about;
 use crate::doc::{
     self, materialize_pages, null_references, page_list, remove_unused_objects, root_pages_id,
 };
@@ -90,6 +91,11 @@ pub fn rebuild_pages(document: &mut Document<'_>, pages: &[PageSource]) -> OpsRe
     if parts.is_some() {
         part_pages::rebuild(document, &kids);
     }
+    let sources = pages.iter().map(|source| match source {
+        PageSource::Existing(index) => Some(*index),
+        PageSource::Blank(_) | PageSource::Object(_) => None,
+    });
+    about::move_print_range(document, current.len(), sources);
     let root_dict = document
         .get_dictionary_mut(root)
         .map_err(|_| invalid("the /Pages root is not a dictionary"))?;

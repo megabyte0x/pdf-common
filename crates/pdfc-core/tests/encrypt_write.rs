@@ -11,7 +11,8 @@ use std::process::Command;
 
 use common::{assert_values_preserved, decoded_streams, sample_document};
 use pdfc_core::{
-    Document, EncryptionAlgorithm, EncryptionSettings, Error, Object, Permissions, Stream,
+    Dictionary, Document, EncryptionAlgorithm, EncryptionSettings, Error, Integrity, Object,
+    ObjectId, Permissions, Stream,
 };
 
 const ALGORITHMS: [EncryptionAlgorithm; 5] = [
@@ -144,7 +145,7 @@ fn seeded_output_is_reproducible_and_unseeded_differs() {
 fn metadata_left_in_clear_when_asked() {
     let mut plain = sample_document(1);
     let xmp = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'/>".to_vec();
-    let mut dict = pdfc_core::Dictionary::new();
+    let mut dict = Dictionary::new();
     dict.set("Type", Object::name("Metadata"));
     dict.set("Subtype", Object::name("XML"));
     let metadata = plain.add_object(Stream::new(dict, xmp.clone()));
@@ -262,7 +263,7 @@ fn permissions_check_value_is_verified() {
 fn signature_contents_are_never_encrypted() {
     let mut plain = sample_document(1);
     let signature_bytes: Vec<u8> = (0..64_u8).map(|i| i.wrapping_mul(37) ^ 0xA5).collect();
-    let mut signature = pdfc_core::Dictionary::new();
+    let mut signature = Dictionary::new();
     signature.set("Type", Object::name("Sig"));
     signature.set("Filter", Object::name("Adobe.PPKLite"));
     signature.set(
@@ -316,7 +317,7 @@ fn embedded_files_follow_their_own_filter() {
     // file says: streams are not encrypted, embedded files are.
     let mut plain = sample_document(1);
     let payload = b"attachment payload, attachment payload".to_vec();
-    let mut dict = pdfc_core::Dictionary::new();
+    let mut dict = Dictionary::new();
     dict.set("Type", Object::name("EmbeddedFile"));
     let embedded = plain.add_object(Stream::new(dict, payload.clone()));
     let bytes = plain
@@ -498,7 +499,6 @@ fn opened<'a>(bytes: &'a [u8], password: &[u8]) -> Document<'a> {
 
 #[test]
 fn integrity_code_round_trip() {
-    use pdfc_core::Integrity;
     let plain = sample_document(3);
     for algorithm in [EncryptionAlgorithm::Aes256, EncryptionAlgorithm::Aes256Gcm] {
         for (layout, bytes) in saves(&plain, &with_code(algorithm)).into_iter().enumerate() {
@@ -547,7 +547,6 @@ fn integrity_code_round_trip() {
 
 #[test]
 fn integrity_code_notices_every_change() {
-    use pdfc_core::Integrity;
     let plain = sample_document(2);
     let bytes = plain
         .save_encrypted(&with_code(EncryptionAlgorithm::Aes256))
@@ -622,7 +621,6 @@ fn integrity_code_notices_every_change() {
 
 #[test]
 fn integrity_codes_written_by_pyhanko() {
-    use pdfc_core::Integrity;
     // The same three pages as `pyhanko-gcm.pdf`, with pyHanko's integrity
     // code, once on AES-GCM and once on AES-256 in CBC mode.
     for bytes in [
@@ -647,4 +645,187 @@ fn integrity_codes_written_by_pyhanko() {
         opened(bytes, b"user").integrity(bytes),
         Integrity::NotProtected
     );
+}
+
+/// Changes a document as an editor would: one object changed, two added.
+fn edited(document: &mut Document<'_>) -> (ObjectId, ObjectId) {
+    let page = document.page_ids()[1];
+    document.get_dictionary_mut(page).unwrap().set("Rotate", 90);
+    let note = document.add_object(Dictionary::from_iter([(
+        "Note",
+        Object::string_literal("a secret word"),
+    )]));
+    let stream = document.add_object(Stream::new(
+        Dictionary::from_iter([("Title", Object::string_literal("a secret name"))]),
+        b"q % a secret drawing\nQ".to_vec(),
+    ));
+    (note, stream)
+}
+
+#[test]
+fn revisions_of_encrypted_files() {
+    let plain = sample_document(3);
+    let dir = std::env::temp_dir().join(format!("pdfc-core-append-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for algorithm in ALGORITHMS {
+        let codes: &[bool] = if algorithm.is_aes256() {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for (&integrity_check, password) in codes
+            .iter()
+            .flat_map(|code| [b"user".as_slice(), b"owner"].map(|password| (code, password)))
+        {
+            let settings = EncryptionSettings {
+                integrity_check,
+                ..settings(algorithm, b"user", b"owner")
+            };
+            for (layout, original) in saves(&plain, &settings).into_iter().enumerate() {
+                let mut document = opened(&original, password);
+                let (note, stream) = edited(&mut document);
+                assert!(matches!(
+                    document.save_incremental(&original),
+                    Err(Error::Unsupported(_))
+                ));
+                assert!(matches!(
+                    document.save_incremental_with_password(&original, b"wrong"),
+                    Err(Error::Decryption(_))
+                ));
+                let revised = document
+                    .save_incremental_with_password(&original, password)
+                    .unwrap();
+                assert!(revised.starts_with(&original));
+                assert!(
+                    !revised.windows(8).any(|bytes| bytes == b"a secret"),
+                    "{algorithm:?}"
+                );
+
+                // A second revision, on top of the first and by the other
+                // password.
+                let mut again = opened(&revised, b"owner");
+                assert_eq!(again.xref_recovery, None);
+                again.get_dictionary_mut(note).unwrap().set("More", 7);
+                let revised = again
+                    .save_incremental_with_password(&revised, b"owner")
+                    .unwrap();
+                for password in [b"user".as_slice(), b"owner"] {
+                    let reread = opened(&revised, password);
+                    assert_eq!(reread.xref_recovery, None);
+                    assert_eq!(reread.xref_section_count, 3);
+                    let page = reread.page_ids()[1];
+                    let page = reread.get_dictionary(page).unwrap();
+                    assert_eq!(page.get(b"Rotate").unwrap(), &Object::Integer(90));
+                    let note = reread.get_dictionary(note).unwrap();
+                    let text = note.get(b"Note").unwrap().as_str().unwrap();
+                    assert_eq!(text, b"a secret word");
+                    assert_eq!(note.get(b"More").unwrap(), &Object::Integer(7));
+                    let stream = reread.get_object(stream).unwrap().as_stream().unwrap();
+                    assert!(*stream.content == *b"q % a secret drawing\nQ");
+                    let expected = decoded_streams(&plain);
+                    let actual = decoded_streams(&reread);
+                    for (id, data) in expected {
+                        assert!(actual.get(&id) == Some(&data), "{algorithm:?} {id:?}");
+                    }
+                    let whole = if integrity_check {
+                        Integrity::Valid
+                    } else {
+                        Integrity::NotProtected
+                    };
+                    assert_eq!(reread.integrity(&revised), whole, "{algorithm:?}");
+                }
+                // qpdf does not have AES-GCM (ISO/TS 32003).
+                if algorithm != EncryptionAlgorithm::Aes256Gcm && qpdf_available() {
+                    let path = dir.join(format!("{layout}.pdf"));
+                    std::fs::write(&path, &revised).unwrap();
+                    let path = path.to_str().unwrap();
+                    let (ok, text) = qpdf(&["--password=user", "--check", path]);
+                    assert!(ok && !text.contains("WARNING"), "{algorithm:?}: {text}");
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The encryption dictionary may stand in the trailer itself, and a file
+/// that is not encrypted takes a revision whatever the password.
+#[test]
+fn revisions_without_an_encryption_object() {
+    let plain = sample_document(2);
+    let original = plain
+        .save_encrypted(&settings(EncryptionAlgorithm::Aes128, b"", b"owner"))
+        .unwrap();
+    // Rebuilt by hand: the dictionary moved into the trailer.
+    let start = find(&original, b"<</Filter/Standard");
+    let end = start + find(&original[start..], b"endobj");
+    let dict = original[start..end].to_vec();
+    let at = find(&original, b"/Encrypt ");
+    let reference = original[at + 9..].iter().position(|&b| b == b'R').unwrap() + 10;
+    let mut direct = original[..at + 9].to_vec();
+    direct.extend_from_slice(&dict);
+    direct.extend_from_slice(&original[at + reference..]);
+
+    let mut document = Document::load(&direct).unwrap();
+    assert!(document.was_encrypted());
+    let (note, _) = edited(&mut document);
+    let revised = document
+        .save_incremental_with_password(&direct, b"")
+        .unwrap();
+    let reread = Document::load(&revised).unwrap();
+    assert_eq!(reread.xref_recovery, None);
+    let note = reread.get_dictionary(note).unwrap();
+    let text = note.get(b"Note").unwrap().as_str().unwrap();
+    assert_eq!(text, b"a secret word");
+
+    let original = plain.save();
+    let mut document = Document::load(&original).unwrap();
+    edited(&mut document);
+    let revised = document
+        .save_incremental_with_password(&original, b"anything")
+        .unwrap();
+    assert!(revised == document.save_incremental(&original).unwrap());
+}
+
+fn find(bytes: &[u8], needle: &[u8]) -> usize {
+    bytes
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .unwrap()
+}
+
+/// A stream that names a crypt filter: the one that leaves it readable
+/// stays so, one of another file is dropped.
+#[test]
+fn crypt_filters_named_by_streams() {
+    let mut plain = sample_document(2);
+    let named = |name: &str| {
+        let parameters = Dictionary::from_iter([("Name", Object::name(name))]);
+        Stream::new(
+            Dictionary::from_iter([
+                ("Filter", Object::Array(vec![Object::name("Crypt")])),
+                (
+                    "DecodeParms",
+                    Object::Array(vec![Object::Dictionary(parameters)]),
+                ),
+            ]),
+            b"for everyone to read".to_vec(),
+        )
+    };
+    let open = plain.add_object(named("Identity"));
+    let foreign = plain.add_object(named("Elsewhere"));
+    for algorithm in ALGORITHMS {
+        for bytes in saves(&plain, &settings(algorithm, b"user", b"owner")) {
+            let count = bytes
+                .windows(20)
+                .filter(|window| window == b"for everyone to read")
+                .count();
+            assert_eq!(count, 1, "{algorithm:?}");
+            let document = opened(&bytes, b"user");
+            for id in [open, foreign] {
+                let stream = document.get_object(id).unwrap().as_stream().unwrap();
+                assert!(*stream.content == *b"for everyone to read");
+            }
+        }
+    }
 }

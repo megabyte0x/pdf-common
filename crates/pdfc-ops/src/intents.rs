@@ -5,17 +5,17 @@
 //! PDF 2.0 adds three things, all read here as data: output intents on a
 //! page, which override the document's for that page; a profile given by
 //! reference (`/DestOutputProfileRef`) with its name, check sum and
-//! addresses in place of an embedded one; and mixing hints and spectral
-//! data, whose presence is reported. Writing covers intents with an
-//! embedded or a referenced profile, on the document or on a page.
+//! addresses in place of an embedded one; and, for spot colours, mixing
+//! hints and measured spectral data. All of it can be written too.
 //!
 //! Nothing here converts colours. The renderers of this workspace do not
 //! use output intents yet.
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
+use pdfc_core::{DecodeOptions, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 
 use crate::doc::catalog_id;
 use crate::error::{OpsError, OpsResult, invalid};
+use crate::geom::number;
 use crate::pdf20::require_pdf20;
 use crate::text::{decode_text, text_object_for};
 
@@ -25,6 +25,13 @@ pub const OUTPUT_INTENTS_MAX: usize = 64;
 pub const PROFILE_URLS_MAX: usize = 16;
 /// Largest profile embedded by [`add_output_intent`].
 pub const PROFILE_BYTES_MAX: usize = 64 << 20;
+/// Most colorants read or written in the hints or spectral data of one
+/// output intent.
+pub const COLORANTS_MAX: usize = 256;
+/// Most samples of a dot gain curve written.
+pub const DOT_GAIN_SAMPLES_MAX: usize = 4_096;
+/// Longest spectral data of one colorant written or read.
+pub const SPECTRAL_BYTES_MAX: usize = 16 << 20;
 
 /// Where output intents are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -68,8 +75,30 @@ pub enum IntentProfile {
     Referenced(ProfileReference),
 }
 
+/// How the inks of a printing condition behave (ISO 32000-2 §8.6.6.5,
+/// Table 72), named by colorant; `Default` stands for the others.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MixingHints {
+    /// How much each ink covers what lies under it, 0 to 1.
+    pub solidities: Vec<(String, f64)>,
+    /// The inks in the order they are laid down. Needed with solidities.
+    pub printing_order: Vec<String>,
+    /// The dot gain of each ink.
+    pub dot_gain: Vec<(String, DotGain)>,
+}
+
+/// The dot gain of one ink: what the amount of ink comes out as.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DotGain {
+    /// The amounts at evenly spaced inputs from 0 to 1, 2 to
+    /// [`DOT_GAIN_SAMPLES_MAX`] of them.
+    Samples(Vec<f64>),
+    /// Read only: a function this module does not evaluate.
+    Function(Option<ObjectId>),
+}
+
 /// One output intent.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OutputIntent {
     /// The kind of intent, for example `GTS_PDFX` or `GTS_PDFA1`.
     pub subtype: String,
@@ -88,6 +117,11 @@ pub struct OutputIntent {
     pub has_mixing_hints: bool,
     /// The intent carries spectral data (`/SpectralData`, PDF 2.0).
     pub has_spectral_data: bool,
+    /// The mixing hints, when the intent has some.
+    pub mixing_hints: Option<MixingHints>,
+    /// The colorants whose spectral data the intent holds, in order. Read
+    /// one with [`spectral_data`].
+    pub spectral_colorants: Vec<String>,
 }
 
 /// The dictionary that holds the `/OutputIntents` of `target`.
@@ -145,6 +179,83 @@ fn read_reference(document: &Document<'_>, reference: &Dictionary<'_>) -> Profil
     }
 }
 
+fn decoded(stream: &Stream<'_>, most: usize) -> Option<Vec<u8>> {
+    let options = DecodeOptions { max_output: most };
+    stream.decode(&options).ok()?.into_data()
+}
+
+fn utf8(name: &[u8]) -> String {
+    String::from_utf8_lossy(name).into_owned()
+}
+
+/// The dot gain in `function`: its samples when it is a sampled function
+/// in the form this module writes, else only where it is.
+fn read_dot_gain(document: &Document<'_>, function: &Object<'_>) -> DotGain {
+    let samples = || {
+        let stream = document.dereference(function).as_stream().ok()?;
+        let entry = |key: &[u8]| Some(document.dereference(stream.dict.get_optional(key)?));
+        let unit = |key: &[u8]| {
+            let range = entry(key).and_then(|range| range.as_array().ok());
+            range.is_some_and(|range| {
+                range.len() == 2
+                    && range[0].as_f64().ok() == Some(0.0)
+                    && range[1].as_f64().ok() == Some(1.0)
+            })
+        };
+        let count = entry(b"Size")?.as_array().ok()?.first()?.as_i64().ok()?;
+        let count = usize::try_from(count).ok()?;
+        let plain = entry(b"FunctionType")?.as_i64().ok()? == 0
+            && entry(b"BitsPerSample")?.as_i64().ok()? == 16
+            && !stream.dict.has(b"Encode")
+            && !stream.dict.has(b"Decode")
+            && unit(b"Domain")
+            && unit(b"Range");
+        if !plain || !(2..=DOT_GAIN_SAMPLES_MAX).contains(&count) {
+            return None;
+        }
+        let data = decoded(stream, count * 2 + 64)?;
+        let (pairs, _) = data.get(..count * 2)?.as_chunks::<2>();
+        let sample = |pair: &[u8; 2]| f64::from(u16::from_be_bytes(*pair)) / 65_535.0;
+        Some(pairs.iter().map(sample).collect())
+    };
+    samples().map_or_else(
+        || DotGain::Function(function.as_reference().ok()),
+        DotGain::Samples,
+    )
+}
+
+fn read_hints(document: &Document<'_>, hints: &Dictionary<'_>) -> MixingHints {
+    let get = |key: &[u8]| {
+        hints
+            .get_optional(key)
+            .map(|value| document.dereference(value))
+    };
+    let by_ink = |key: &[u8]| {
+        let entries = get(key).and_then(|value| value.as_dict().ok());
+        entries.into_iter().flat_map(Dictionary::iter)
+    };
+    MixingHints {
+        solidities: by_ink(b"Solidities")
+            .filter_map(|(ink, value)| {
+                Some((utf8(ink), document.dereference(value).as_f64().ok()?))
+            })
+            .take(COLORANTS_MAX)
+            .collect(),
+        printing_order: get(b"PrintingOrder")
+            .and_then(|order| order.as_array().ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|ink| document.dereference(ink).as_name().ok())
+            .take(COLORANTS_MAX)
+            .map(utf8)
+            .collect(),
+        dot_gain: by_ink(b"DotGain")
+            .map(|(ink, function)| (utf8(ink), read_dot_gain(document, function)))
+            .take(COLORANTS_MAX)
+            .collect(),
+    }
+}
+
 fn read_intent(document: &Document<'_>, entry: &Object<'_>) -> Option<OutputIntent> {
     let intent = document.dereference(entry).as_dict().ok()?;
     let subtype = intent.get_optional(b"S")?;
@@ -181,6 +292,18 @@ fn read_intent(document: &Document<'_>, entry: &Object<'_>) -> Option<OutputInte
         profile,
         has_mixing_hints: intent.has(b"MixingHints"),
         has_spectral_data: intent.has(b"SpectralData"),
+        mixing_hints: intent
+            .get_optional(b"MixingHints")
+            .and_then(|hints| document.dereference(hints).as_dict().ok())
+            .map(|hints| read_hints(document, hints)),
+        spectral_colorants: intent
+            .get_optional(b"SpectralData")
+            .and_then(|data| document.dereference(data).as_dict().ok())
+            .map(|data| {
+                let names = data.iter().take(COLORANTS_MAX);
+                names.map(|(name, _)| utf8(name)).collect()
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -202,6 +325,118 @@ pub fn read_output_intents(
         .collect())
 }
 
+/// The spectral data of `colorant` in the output intent at `intent` in the
+/// list [`read_output_intents`] gives: a CxF/X-4 file.
+///
+/// # Errors
+/// [`OpsError::Invalid`] when there is no such intent or colorant, or the
+/// data cannot be decoded within [`SPECTRAL_BYTES_MAX`].
+pub fn spectral_data(
+    document: &Document<'_>,
+    target: IntentTarget,
+    intent: usize,
+    colorant: &str,
+) -> OpsResult<Vec<u8>> {
+    let holder = holder(document, target)?;
+    let entries = entries(document, holder).iter().take(OUTPUT_INTENTS_MAX);
+    entries
+        .filter(|entry| read_intent(document, entry).is_some())
+        .nth(intent)
+        .and_then(|entry| document.dereference(entry).as_dict().ok())
+        .and_then(|intent| intent.get_optional(b"SpectralData"))
+        .and_then(|data| document.dereference(data).as_dict().ok())
+        .and_then(|data| data.get_optional(colorant.as_bytes()))
+        .and_then(|data| document.dereference(data).as_stream().ok())
+        .and_then(|data| decoded(data, SPECTRAL_BYTES_MAX))
+        .ok_or_else(|| invalid("the output intent has no readable data for this colorant"))
+}
+
+/// Whether `inks` can be written as the names of a dictionary.
+fn check_inks<'n>(inks: impl ExactSizeIterator<Item = &'n str>) -> OpsResult<()> {
+    if inks.len() > COLORANTS_MAX {
+        return Err(OpsError::Limit("colorants of an output intent"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for ink in inks {
+        if ink.is_empty() || ink.len() > 127 || !seen.insert(ink) {
+            return Err(invalid(
+                "a colorant has a name of up to 127 bytes and stands once in a list",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_hints(hints: &MixingHints) -> OpsResult<()> {
+    check_inks(hints.solidities.iter().map(|(ink, _)| ink.as_str()))?;
+    check_inks(hints.printing_order.iter().map(String::as_str))?;
+    check_inks(hints.dot_gain.iter().map(|(ink, _)| ink.as_str()))?;
+    let unit = |value: &f64| (0.0..=1.0).contains(value);
+    if !hints.solidities.iter().all(|(_, solidity)| unit(solidity)) {
+        return Err(invalid("a solidity lies between 0 and 1"));
+    }
+    if hints.printing_order.is_empty() && !hints.solidities.is_empty() {
+        return Err(invalid("solidities need the printing order of the inks"));
+    }
+    for (_, gain) in &hints.dot_gain {
+        match gain {
+            DotGain::Samples(samples)
+                if (2..=DOT_GAIN_SAMPLES_MAX).contains(&samples.len())
+                    && samples.iter().all(unit) => {}
+            _ => {
+                return Err(invalid(
+                    "a dot gain is written from 2 to 4096 samples between 0 and 1",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Dictionary from checked hints; the curves become objects of their own.
+fn hints_dictionary(document: &mut Document<'_>, hints: &MixingHints) -> Dictionary<'static> {
+    let mut dict = Dictionary::with_capacity(3);
+    if !hints.solidities.is_empty() {
+        let mut solidities = Dictionary::with_capacity(hints.solidities.len());
+        for (ink, solidity) in &hints.solidities {
+            solidities.set(ink.as_bytes(), number(*solidity));
+        }
+        dict.set("Solidities", solidities);
+    }
+    if !hints.printing_order.is_empty() {
+        let order = hints.printing_order.iter();
+        let order = order.map(|ink| Object::name(ink.as_bytes())).collect();
+        dict.set("PrintingOrder", Object::Array(order));
+    }
+    if !hints.dot_gain.is_empty() {
+        let mut gains = Dictionary::with_capacity(hints.dot_gain.len());
+        for (ink, gain) in &hints.dot_gain {
+            let DotGain::Samples(samples) = gain else {
+                continue;
+            };
+            let mut function = Dictionary::with_capacity(6);
+            let unit = Object::Array(vec![Object::Integer(0), Object::Integer(1)]);
+            function.set("FunctionType", 0);
+            function.set("Domain", unit.clone());
+            function.set("Range", unit);
+            function.set("Size", Object::Array(vec![samples.len().into()]));
+            function.set("BitsPerSample", 16);
+            let mut data = Vec::with_capacity(samples.len() * 2);
+            for sample in samples {
+                // Checked to lie between 0 and 1.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let sample = (sample * 65_535.0).round() as u16;
+                data.extend(sample.to_be_bytes());
+            }
+            let mut function = Stream::new(function, data);
+            function.compress(6);
+            gains.set(ink.as_bytes(), document.add_object(function));
+        }
+        dict.set("DotGain", gains);
+    }
+    dict
+}
+
 /// An output intent to add.
 #[derive(Clone, Debug, Default)]
 pub struct NewOutputIntent<'p> {
@@ -220,6 +455,11 @@ pub struct NewOutputIntent<'p> {
     /// A profile to name in place of an embedded one (PDF 2.0). Not
     /// together with [`Self::profile`].
     pub reference: Option<ProfileReference>,
+    /// How the inks behave (PDF 2.0).
+    pub mixing_hints: Option<MixingHints>,
+    /// Measured spectral data of spot colours, each a colorant and its
+    /// CxF/X-4 file (ISO 17972-4), which is stored as given (PDF 2.0).
+    pub spectral_data: Vec<(&'p str, &'p [u8])>,
 }
 
 /// The number of colour components of an ICC profile, from the colour
@@ -304,19 +544,38 @@ fn reference_dictionary(
 ///
 /// # Errors
 /// [`OpsError::Unsupported`] when the document is not PDF 2.0 and the
-/// target is a page or the profile is given by reference;
+/// target is a page, the profile is given by reference, or the intent has
+/// mixing hints or spectral data;
 /// [`OpsError::Invalid`] for an empty kind or identifier, a kind the
 /// place already has, a profile together with a reference, bytes that
-/// are not an ICC profile, a reference that names nothing, or a document
-/// without such a page; [`OpsError::Limit`] above
-/// [`OUTPUT_INTENTS_MAX`] intents or [`PROFILE_URLS_MAX`] addresses.
+/// are not an ICC profile, a reference that names nothing, hints outside
+/// their ranges, spectral data that is not XML, or a document without such
+/// a page; [`OpsError::Limit`] above [`OUTPUT_INTENTS_MAX`] intents,
+/// [`PROFILE_URLS_MAX`] addresses, [`COLORANTS_MAX`] colorants or
+/// [`SPECTRAL_BYTES_MAX`] of spectral data.
 pub fn add_output_intent(
     document: &mut Document<'_>,
     target: IntentTarget,
     intent: &NewOutputIntent<'_>,
 ) -> OpsResult<()> {
-    if matches!(target, IntentTarget::Page(_)) || intent.reference.is_some() {
+    if matches!(target, IntentTarget::Page(_))
+        || intent.reference.is_some()
+        || intent.mixing_hints.is_some()
+        || !intent.spectral_data.is_empty()
+    {
         require_pdf20(document)?;
+    }
+    if let Some(hints) = &intent.mixing_hints {
+        check_hints(hints)?;
+    }
+    check_inks(intent.spectral_data.iter().map(|(ink, _)| *ink))?;
+    for (_, data) in &intent.spectral_data {
+        if data.len() > SPECTRAL_BYTES_MAX {
+            return Err(OpsError::Limit("spectral data"));
+        }
+        if !data.trim_ascii_start().contains(&b'<') {
+            return Err(invalid("spectral data is a CxF file, which is XML"));
+        }
     }
     let plain = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_graphic());
     if !plain(intent.subtype) || intent.subtype.len() > 127 {
@@ -371,6 +630,19 @@ pub fn add_output_intent(
     if let Some(reference) = &intent.reference {
         let reference = reference_dictionary(document, reference)?;
         dict.set("DestOutputProfileRef", Object::Dictionary(reference));
+    }
+    if let Some(hints) = &intent.mixing_hints {
+        let hints = hints_dictionary(document, hints);
+        dict.set("MixingHints", hints);
+    }
+    if !intent.spectral_data.is_empty() {
+        let mut spectral = Dictionary::with_capacity(intent.spectral_data.len());
+        for (ink, data) in &intent.spectral_data {
+            let mut stream = Stream::new(Dictionary::new(), data.to_vec());
+            stream.compress(6);
+            spectral.set(ink.as_bytes(), document.add_object(stream));
+        }
+        dict.set("SpectralData", spectral);
     }
     list.push(Object::Reference(document.add_object(dict)));
     document

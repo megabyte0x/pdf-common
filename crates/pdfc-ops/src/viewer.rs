@@ -109,8 +109,9 @@ pub fn read_viewer_preferences(document: &Document<'_>) -> ViewerPreferences {
     let Some(dict) = preferences(document) else {
         return ViewerPreferences::default();
     };
-    let flag = |key: &[u8]| dict.get(key).and_then(Object::as_bool).ok();
-    let name = |key: &[u8]| dict.get(key).and_then(Object::as_name).ok();
+    let value = |key: &[u8]| dict.get_deref(key, document);
+    let flag = |key: &[u8]| value(key).and_then(Object::as_bool).ok();
+    let name = |key: &[u8]| value(key).and_then(Object::as_name).ok();
     let print_page_range = dict
         .get(b"PrintPageRange")
         .map(|value| document.dereference(value))

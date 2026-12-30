@@ -11,15 +11,16 @@ use common::{PageSpec, Rng, dict, flat_document, int_array, mutate, name};
 use pdfc_core::{Document, Object, ObjectId};
 use pdfc_ops::OpsError;
 use pdfc_ops::annotations::{
-    AnnotationLook, BlendMode, StampIntent, annotations_of, read_look, set_stamp_intent, write_look,
+    AnnotationLook, AnnotationPath, BlendMode, PathStep, StampIntent, annotations_of, read_look,
+    read_path, set_path, set_stamp_intent, write_look,
 };
 use pdfc_ops::associated::{AssociateOptions, Target, associate_file};
 use pdfc_ops::gstate::{
     BlackPointCompensation, GraphicsStateExtras, add_graphics_state, graphics_states_of,
 };
 use pdfc_ops::intents::{
-    IntentProfile, IntentTarget, NewOutputIntent, ProfileReference, add_output_intent,
-    read_output_intents, remove_output_intents,
+    DotGain, IntentProfile, IntentTarget, MixingHints, NewOutputIntent, ProfileReference,
+    add_output_intent, read_output_intents, remove_output_intents, spectral_data,
 };
 
 fn pages(version: &str, count: usize) -> Document<'static> {
@@ -339,6 +340,7 @@ fn output_intents_round_trip_on_document_and_page() {
         info: Some("Bogen, gestrichen, weiß"),
         profile: Some(&profile),
         reference: None,
+        ..NewOutputIntent::default()
     };
     add_output_intent(&mut doc, IntentTarget::Document, &press).unwrap();
     let reference = ProfileReference {
@@ -616,4 +618,170 @@ fn readers_survive_damaged_files() {
         let _ = add_output_intent(&mut doc, IntentTarget::Document, &intent);
     }
     assert!(loaded > 100, "only {loaded} damaged files loaded");
+}
+
+#[test]
+fn outlines_with_curves_take_the_place_of_vertices() {
+    let mut doc = pages("2.0", 1);
+    let polygon = annotate(&mut doc, 0, "Polygon");
+    let ink = annotate(&mut doc, 0, "Ink");
+    let square = annotate(&mut doc, 0, "Square");
+    let strokes = Object::Array(vec![int_array(&[10, 10, 50, 50])]);
+    let set = |doc: &mut Document<'static>, id, key: &str, value| {
+        doc.get_dictionary_mut(id).unwrap().set(key, value);
+    };
+    set(
+        &mut doc,
+        polygon,
+        "Vertices",
+        int_array(&[10, 10, 50, 10, 50, 50]),
+    );
+    set(&mut doc, ink, "InkList", strokes.clone());
+    assert_eq!(read_path(&doc, polygon).unwrap(), None);
+
+    let path = AnnotationPath {
+        start: [10.0, 10.0],
+        steps: vec![
+            PathStep::Line([50.0, 10.0]),
+            PathStep::Curve([50.0, 32.5, 32.5, 50.0, 10.0, 50.0]),
+        ],
+    };
+    set_path(&mut doc, polygon, Some(&path)).unwrap();
+    set_path(&mut doc, ink, Some(&path)).unwrap();
+    assert_eq!(model_errors(&doc), Vec::<String>::new());
+    export(&doc, "outlines.pdf");
+    let mut back = reload(&doc);
+    assert_eq!(read_path(&back, polygon).unwrap(), Some(path.clone()));
+    assert_eq!(read_path(&back, ink).unwrap(), Some(path.clone()));
+    assert!(!back.get_dictionary(polygon).unwrap().has(b"Vertices"));
+    assert!(back.get_dictionary(ink).unwrap().has(b"InkList"));
+
+    // Without the outline the polygon keeps its corners.
+    set_path(&mut back, polygon, None).unwrap();
+    set_path(&mut back, ink, None).unwrap();
+    assert_eq!(read_path(&back, polygon).unwrap(), None);
+    let vertices = back
+        .get_dictionary(polygon)
+        .unwrap()
+        .get(b"Vertices")
+        .unwrap();
+    assert_eq!(*vertices, int_array(&[10, 10, 50, 10, 10, 50]));
+    assert_eq!(model_errors(&back), Vec::<String>::new());
+
+    // What does not follow the rules is not an outline.
+    for bad in [
+        Object::Array(vec![]),
+        Object::Array(vec![int_array(&[1])]),
+        Object::Array(vec![int_array(&[1, 2]), int_array(&[1, 2, 3, 4])]),
+        Object::Array(vec![int_array(&[1, 2]), Object::Null]),
+        Object::Integer(3),
+    ] {
+        set(&mut doc, polygon, "Path", bad);
+        assert_eq!(read_path(&doc, polygon).unwrap(), None);
+    }
+    let bad = AnnotationPath {
+        start: [0.0, 0.0],
+        steps: vec![],
+    };
+    let endless = AnnotationPath {
+        start: [f64::NAN, 0.0],
+        ..path.clone()
+    };
+    for (id, path) in [(polygon, &bad), (polygon, &endless), (square, &path)] {
+        let refused = set_path(&mut doc, id, Some(path));
+        assert!(matches!(refused, Err(OpsError::Invalid(_))), "{refused:?}");
+    }
+    let mut old = pages("1.7", 1);
+    let polygon = annotate(&mut old, 0, "Polygon");
+    let refused = set_path(&mut old, polygon, Some(&path));
+    assert!(matches!(refused, Err(OpsError::Unsupported(_))));
+}
+
+#[test]
+fn output_intents_describe_spot_colours() {
+    let mut doc = pages("2.0", 1);
+    let hints = MixingHints {
+        solidities: vec![("Orange".into(), 0.75), ("Default".into(), 0.5)],
+        printing_order: vec!["Cyan".into(), "Orange".into()],
+        dot_gain: vec![("Orange".into(), DotGain::Samples(vec![0.0, 0.6, 1.0]))],
+    };
+    let spectra =
+        b"<?xml version=\"1.0\"?><cc:CxF xmlns:cc=\"http://colorexchangeformat.com/CxF3-core\"/>";
+    let intent = NewOutputIntent {
+        subtype: "GTS_PDFX",
+        identifier: "FOGRA39",
+        registry: Some("http://www.color.org"),
+        mixing_hints: Some(hints.clone()),
+        spectral_data: vec![("Orange", spectra), ("Gr\u{fc}n", spectra)],
+        ..NewOutputIntent::default()
+    };
+    for target in [IntentTarget::Document, IntentTarget::Page(0)] {
+        add_output_intent(&mut doc, target, &intent).unwrap();
+    }
+    assert_eq!(model_errors(&doc), Vec::<String>::new());
+    export(&doc, "spot-colours.pdf");
+    let back = reload(&doc);
+    for target in [IntentTarget::Document, IntentTarget::Page(0)] {
+        let read = &read_output_intents(&back, target).unwrap()[0];
+        assert_eq!(read.spectral_colorants, ["Orange", "Gr\u{fc}n"]);
+        let found = read.mixing_hints.as_ref().unwrap();
+        assert_eq!(found.solidities, hints.solidities);
+        assert_eq!(found.printing_order, hints.printing_order);
+        let [(ink, DotGain::Samples(gain))] = found.dot_gain.as_slice() else {
+            panic!("{:?}", found.dot_gain);
+        };
+        assert_eq!((ink.as_str(), gain[0], gain[2]), ("Orange", 0.0, 1.0));
+        assert!((gain[1] - 0.6).abs() < 1e-4);
+        assert_eq!(
+            spectral_data(&back, target, 0, "Gr\u{fc}n").unwrap(),
+            spectra
+        );
+        assert!(spectral_data(&back, target, 0, "Red").is_err());
+        assert!(spectral_data(&back, target, 1, "Orange").is_err());
+    }
+
+    let mut refused = |hints: Option<MixingHints>, spectral_data: Vec<(&str, &[u8])>| {
+        let intent = NewOutputIntent {
+            subtype: "GTS_Other",
+            identifier: "Custom",
+            mixing_hints: hints,
+            spectral_data,
+            ..NewOutputIntent::default()
+        };
+        let result = add_output_intent(&mut doc, IntentTarget::Document, &intent);
+        assert!(matches!(result, Err(OpsError::Invalid(_))), "{result:?}");
+    };
+    let solid = |value: f64| vec![("Orange".to_owned(), value)];
+    let order = vec!["Orange".to_owned()];
+    let gain = |gain| vec![("Orange".to_owned(), gain)];
+    for hints in [
+        MixingHints {
+            solidities: solid(1.5),
+            printing_order: order.clone(),
+            dot_gain: vec![],
+        },
+        MixingHints {
+            solidities: solid(0.5),
+            ..MixingHints::default()
+        },
+        MixingHints {
+            printing_order: [order.clone(), order].concat(),
+            ..MixingHints::default()
+        },
+        MixingHints {
+            dot_gain: gain(DotGain::Samples(vec![0.5])),
+            ..MixingHints::default()
+        },
+        MixingHints {
+            dot_gain: gain(DotGain::Function(None)),
+            ..MixingHints::default()
+        },
+    ] {
+        refused(Some(hints), vec![]);
+    }
+    refused(None, vec![("", spectra)]);
+    refused(None, vec![("Orange", b"spectra")]);
+    let mut old = pages("1.7", 1);
+    let result = add_output_intent(&mut old, IntentTarget::Document, &intent);
+    assert!(matches!(result, Err(OpsError::Unsupported(_))));
 }

@@ -18,6 +18,9 @@
 use pdfc_crypto::aes::Aes;
 use pdfc_crypto::hash::{HashAlgorithm, hkdf, hmac};
 
+use super::der::{
+    INTEGER, NULL, OCTET_STRING, OID, Reader, SEQUENCE, SET, algorithm, element, join,
+};
 use crate::dictionary::Dictionary;
 use crate::object::Object;
 
@@ -95,7 +98,7 @@ const OID_SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01
 /// The digests a code may use (ISO/TS 32004 allows the SHA-2 and SHA-3
 /// families), by the last byte of their object identifier under
 /// 2.16.840.1.101.3.4.2.
-fn digest_of(oid: &[u8]) -> Option<HashAlgorithm> {
+pub(super) fn digest_of(oid: &[u8]) -> Option<HashAlgorithm> {
     let (last, prefix) = oid.split_last()?;
     if prefix != &OID_SHA256[..8] {
         return None;
@@ -110,90 +113,6 @@ fn digest_of(oid: &[u8]) -> Option<HashAlgorithm> {
         12 => HashAlgorithm::Shake256,
         _ => return None,
     })
-}
-
-const INTEGER: u8 = 0x02;
-const OCTET_STRING: u8 = 0x04;
-const NULL: u8 = 0x05;
-const OID: u8 = 0x06;
-const SEQUENCE: u8 = 0x30;
-const SET: u8 = 0x31;
-
-/// One element: tag, length, contents.
-fn element(tag: u8, contents: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(contents.len() + 4);
-    out.push(tag);
-    let length = contents.len();
-    if length < 0x80 {
-        out.push(length as u8);
-    } else if length <= 0xFF {
-        out.extend_from_slice(&[0x81, length as u8]);
-    } else {
-        // Tokens are a few hundred bytes; two length bytes always do.
-        debug_assert!(length <= 0xFFFF);
-        out.extend_from_slice(&[0x82, (length >> 8) as u8, length as u8]);
-    }
-    out.extend_from_slice(contents);
-    out
-}
-
-fn join(parts: &[&[u8]]) -> Vec<u8> {
-    parts.concat()
-}
-
-/// A reader over the elements of one constructed value. Definite lengths
-/// only, as DER has.
-struct Reader<'a>(&'a [u8]);
-
-impl<'a> Reader<'a> {
-    /// The next element as (tag, contents, whole encoding).
-    fn next(&mut self) -> Option<(u8, &'a [u8], &'a [u8])> {
-        let data = self.0;
-        let (&tag, &first) = (data.first()?, data.get(1)?);
-        // Tag numbers above 30 use more bytes and do not occur here.
-        if tag & 0x1F == 0x1F {
-            return None;
-        }
-        let (length, header) = if first < 0x80 {
-            (usize::from(first), 2)
-        } else {
-            let count = usize::from(first & 0x7F);
-            if count == 0 || count > 3 {
-                return None;
-            }
-            let bytes = data.get(2..2 + count)?;
-            let length = bytes
-                .iter()
-                .fold(0usize, |sum, &byte| (sum << 8) | usize::from(byte));
-            (length, 2 + count)
-        };
-        let end = header.checked_add(length)?;
-        let whole = data.get(..end)?;
-        self.0 = &data[end..];
-        Some((tag, &whole[header..], whole))
-    }
-
-    /// The next element, which must have this tag.
-    fn expect(&mut self, tag: u8) -> Option<&'a [u8]> {
-        match self.next()? {
-            (found, contents, _) if found == tag => Some(contents),
-            _ => None,
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    fn peek_tag(&self) -> Option<u8> {
-        self.0.first().copied()
-    }
-}
-
-/// The object identifier at the start of an `AlgorithmIdentifier`'s
-/// contents; parameters, if any, are not looked at.
-fn algorithm(contents: &[u8]) -> Option<&[u8]> {
-    Reader(contents).expect(OID)
 }
 
 // ---- Building -----------------------------------------------------------

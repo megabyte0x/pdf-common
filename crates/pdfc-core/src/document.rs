@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::dictionary::Dictionary;
-use crate::encryption::DecryptionInfo;
 use crate::encryption::integrity::{self, Integrity, IntegrityState};
+use crate::encryption::recipients::{self, KeyDecrypter};
+use crate::encryption::{DecryptionInfo, SecurityHandler};
 use crate::error::{Error, Result};
 use crate::object::{Object, ObjectId};
 use crate::reader::{LoadOptions, Loader};
@@ -151,6 +152,38 @@ impl<'a> Document<'a> {
     /// See [`Document::load`].
     pub fn load_with(bytes: &'a [u8], options: &LoadOptions) -> Result<Self> {
         Loader::load(bytes, options)
+    }
+
+    /// Reads the catalog of a file without the rest of it: a document that
+    /// holds the trailer, the catalog, and the objects that `paths` lead
+    /// to, all as [`Document::load`] would read them. A path is a list of
+    /// keys, the first of the catalog, the next of the dictionary found
+    /// there, and so on; it ends early where a key is missing.
+    ///
+    /// `None` when this takes the full loader: the file is encrypted, or
+    /// damaged where it was read. Damage elsewhere goes unnoticed.
+    ///
+    /// # Examples
+    /// ```
+    /// use pdfc_core::{Dictionary, Document, Object};
+    /// let mut doc = Document::with_version("1.7");
+    /// let language = doc.add_object(Object::string_literal("en"));
+    /// let other = doc.add_object(Object::Integer(1));
+    /// let catalog = doc.add_object(Dictionary::from_iter([
+    ///     ("Type", Object::name("Catalog")),
+    ///     ("Lang", Object::Reference(language)),
+    ///     ("Other", Object::Reference(other)),
+    /// ]));
+    /// doc.trailer.set("Root", catalog);
+    /// let bytes = doc.save();
+    /// let peeked = Document::load_catalog(&bytes, &[&[b"Lang"]]).unwrap();
+    /// assert!(peeked.catalog().is_ok());
+    /// assert!(peeked.get_object(language).is_ok());
+    /// assert!(peeked.get_object(other).is_err());
+    /// ```
+    #[must_use]
+    pub fn load_catalog(bytes: &'a [u8], paths: &[&[&[u8]]]) -> Option<Self> {
+        Loader::peek(bytes, &LoadOptions::default(), paths)
     }
 
     /// Copies every stream body still borrowed from the input buffer, so
@@ -347,7 +380,41 @@ impl<'a> Document<'a> {
         if self.encryption.is_none() {
             return Ok(());
         }
-        Loader::resume(self, password, options)
+        let unlock = |state: &EncryptionState<'_>| {
+            SecurityHandler::new(&state.dict, &state.first_id, password)
+        };
+        Loader::resume(self, unlock, options)
+    }
+
+    /// Decrypts a still-encrypted document as one of the recipients it was
+    /// encrypted for (`Adobe.PubSec`), and loads the objects held in its
+    /// object streams. Does nothing if it is not encrypted.
+    ///
+    /// `certificate` is the recipient's certificate in DER. `decrypt_key`
+    /// gets a short key that is encrypted with it and returns that key
+    /// decrypted, by whatever holds the private key: software, a hardware
+    /// token or a remote service. It is called at most once.
+    ///
+    /// Read are RSA recipients (PKCS #1 v1.5 and OAEP) in containers whose
+    /// own cipher is AES, triple DES, DES, RC2 or RC4. Recipients with
+    /// other kinds of key are passed over.
+    ///
+    /// # Errors
+    /// [`Error::Decryption`] when the certificate is not among the
+    /// recipients, when `decrypt_key` returns `None` or another key, or
+    /// when the recipient list is malformed; [`Error::Unsupported`] for a
+    /// file that is encrypted another way.
+    pub fn decrypt_with_certificate(
+        &mut self,
+        certificate: &[u8],
+        decrypt_key: &mut KeyDecrypter<'_>,
+    ) -> Result<()> {
+        if self.encryption.is_none() {
+            return Ok(());
+        }
+        let unlock =
+            |state: &EncryptionState<'_>| recipients::open(&state.dict, certificate, decrypt_key);
+        Loader::resume(self, unlock, &LoadOptions::default())
     }
 
     pub(crate) fn recompute_max_id(&mut self) {

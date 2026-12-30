@@ -2,6 +2,42 @@
 
 All crates share one version. Until 1.0 the API can change between versions; changes that can break a build are listed under each version.
 
+## Unreleased
+
+### Added
+
+- **Merging with little memory.** `merge_files` reads the inputs one at a time and writes the result as it is made; `merge_fetched` does the same for inputs from anywhere, and `merge_pdfs_to` for inputs in memory. One merge of 589 files (290 MB) peaks at 72 MB instead of 1.2 GB, with the same result as `merge_pdfs`.
+- In `pdfc-core`: `ObjectWriter` writes a PDF one object at a time, `Document::load_catalog` reads the catalog of a file without the rest, and `Object::parse` reads one object.
+- **Merging and splitting keep what a document says about itself.** Title, author and other document information, XMP metadata, viewer preferences, page mode and layout, and language. A merge takes information and metadata from the first input with a title, and preferences where all inputs agree. Claims that hold for one file only, such as a PDF/A identifier, are left out.
+- **Merging keeps portfolios.** Several collections become one, with the columns and folders of all.
+- **Merging keeps the open action** of the first input, and every article thread.
+- **Visible signatures.** `signing::sign_visible` in `pdfc-sign` shows a signature on a page, as text or as a page of another PDF.
+- **Encrypted files can be signed.** The functions of `pdfc_sign::signing` take a `PdfFile` with a password as well as plain bytes. `Document::save_incremental_with_password` in `pdfc-core` appends a revision to an encrypted file.
+- **Encryption for certificates.** `doc::save_encrypted_for` and `doc::open_with_certificate` in `pdfc-ops` write and open files that open with the private key of a certificate instead of a password. The key stays with the caller.
+- `pdfc-crypto` encrypts short keys with RSA (PKCS #1 v1.5 and OAEP) and decrypts triple DES and RC2, for old files only.
+- **Signature fields.** `pdfc_sign::field` reads and writes locks and seed values, adds empty signature fields, and `Signature::broken_locks` names locked fields that were changed after signing.
+- **Tags.** `pdfc_ops::elements` lists the tags of a document and writes what PDF 2.0 added: pronunciation, namespaces, references between elements, new attributes, and links that lead to an element. Merging and splitting keep pronunciation lexicons.
+- **Drawing by the entries of PDF 2.0.** `pdfc-render` and `pdfc-view` paint an annotation with its blend mode. `pdfc-render` applies black point compensation where a page asks for it, and converts device colors with the output intents when `RenderOptions::output_intents` says so.
+- `pdfc_color::IccTransform::parse_compensated` converts with black point compensation (ISO 18619).
+- **3D views.** `pdfc_ops::views3d` reads and writes cameras, lighting, render modes, cross sections, parts and measurements, and the action that sends a command to rich media.
+- `annotations::read_path` and `set_path` for outlines with curves, and mixing hints and spectral data in `intents`.
+- `pdfc_sign::attest` reads usage rights and reads and writes legal attestations.
+- `metadata::read_object_xmp` and `set_object_xmp` read and write the metadata of a single page, font, image or other object.
+
+### Changed
+
+- `merge_pdfs` holds the parsed objects of one input at a time instead of all inputs. The objects of a merged file come in another order than before.
+- A parsed `Document` takes about 30% less memory, and loading takes about 14% fewer instructions.
+- Files made by merging or splitting now hold the author and other information of their source, which they did not before. Use `metadata::clear_info` and `metadata::remove_xmp` where that is not wanted.
+- `pdfc_sign::signing::sign` now refuses to fill a signature field whose seed values it would not keep to, and applies the field's lock.
+
+### Fixed
+
+- A stream that names its own crypt filter is encrypted the way a reader decrypts it. Before, its content came back unreadable from `save_encrypted`.
+- ICC profiles whose tables do not start at a multiple of four bytes are read. Twelve profiles in our real files are like that.
+- `viewer::read_viewer_preferences` reads preferences that are stored as references.
+- An entry whose name is empty keeps its value when a document is saved. Some checkboxes use such a name for one of their states.
+
 ## 0.1.1
 
 ### Security

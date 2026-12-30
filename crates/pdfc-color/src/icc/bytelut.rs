@@ -10,8 +10,6 @@ use crate::{
 const MAX_BAKED_NODES: usize = 131_072; // 2 MiB of nodes
 const BASE_MASK: u64 = (1 << 20) - 1;
 const ZERO_MAT: [[f32; 4]; 4] = [[0.0; 4]; 4];
-const PRMG_BLACK: f64 = 0.003_473_1;
-const PRMG_INV_SPAN: f64 = 1.0 / (1.0 - PRMG_BLACK);
 
 pub(super) struct ByteLut {
     /// One table per input channel, indexed by the input byte.
@@ -226,12 +224,12 @@ impl ByteLut {
             }
         }
 
-        // (f)-(g) PRMG black scaling and pcs_to_linear
-        let (lin_mat, lin_off) = if lut.v4_prmg {
-            let scaled = std::array::from_fn(|r| {
-                std::array::from_fn(|c| lut.pcs_to_linear[r][c] * PRMG_INV_SPAN)
-            });
-            let black_xyz = D50_ICC.map(|d| PRMG_BLACK * d);
+        // (f)-(g) black point scaling and pcs_to_linear
+        let (lin_mat, lin_off) = if lut.black > 0.0 {
+            let stretch = 1.0 / (1.0 - lut.black);
+            let scaled =
+                std::array::from_fn(|r| std::array::from_fn(|c| lut.pcs_to_linear[r][c] * stretch));
+            let black_xyz = D50_ICC.map(|d| lut.black * d);
             let black_lin = mat3_vec(scaled, black_xyz);
             (scaled, black_lin.map(|v| -v))
         } else {

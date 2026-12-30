@@ -422,11 +422,11 @@ impl<'s, 'a> Walk<'s, 'a> {
     fn missing(&self, index: usize, key: &'static KeyRule, out: &mut Outcome<'s, 'a>) {
         let node = self.nodes[index];
         // Where null is one of the key's types, a null is a value.
-        let written = match node.container {
+        let written = || match node.container {
             Container::Dict(dict) => dict.has(key.name.as_bytes()),
             Container::Array(items) => key.name.parse::<usize>().is_ok_and(|at| at < items.len()),
         };
-        if written && ObjectRule::allows_null(key) {
+        if ObjectRule::allows_null(key) && written() {
             return;
         }
         let required = match &key.required {

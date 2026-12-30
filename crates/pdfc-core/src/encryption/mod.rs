@@ -1,10 +1,13 @@
 //! Decryption of documents protected by the standard security handler
 //! (ISO 32000-1 §7.6, ISO 32000-2 §7.6).
 //!
-//! Public-key handlers and unknown revisions are reported as
+//! Files encrypted for certificates are the business of [`recipients`].
+//! Other handlers and unknown revisions are reported as
 //! [`Error::Unsupported`]. Encryption on save lives in [`write`].
 
+mod der;
 pub(crate) mod integrity;
+pub(crate) mod recipients;
 mod standard;
 pub(crate) mod write;
 
@@ -18,7 +21,9 @@ use crate::object::{Object, ObjectId};
 use standard::StandardParams;
 use write::{EncryptionAlgorithm, Permissions};
 
-/// Which password opened an encrypted document.
+/// Which password opened an encrypted document. The holder of a
+/// certificate counts as the owner when allowed to change the encryption,
+/// and as a user otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasswordKind {
     /// The document's user password.
@@ -33,7 +38,8 @@ pub struct DecryptionInfo {
     /// The password that authenticated.
     pub password: PasswordKind,
     /// Standard security handler revision (`/R`, 2..=7; 7 is AES-GCM,
-    /// ISO/TS 32003).
+    /// ISO/TS 32003). For a file encrypted for certificates, the revision
+    /// with the same cipher.
     pub revision: u8,
     /// The `/P` value as permissions (what the user password allows).
     pub permissions: Permissions,
@@ -85,6 +91,7 @@ impl SecurityHandler {
     /// Validates `password` (user first, then owner) against the
     /// encryption dictionary and derives the file key.
     pub(crate) fn new(encrypt: &Dictionary<'_>, first_id: &[u8], password: &[u8]) -> Result<Self> {
+        recipients::refuse_password(encrypt)?;
         if encrypt.get(b"Filter").and_then(Object::as_name).ok() != Some(b"Standard".as_slice()) {
             return Err(Error::Unsupported("non-standard security handler"));
         }
@@ -434,7 +441,12 @@ impl SecurityHandler {
                 {
                     return;
                 }
-                let sealed = self.encrypt_bytes(id, self.streams, &stream.content, rng);
+                let method = self.stream_method(&stream.dict).unwrap_or_else(|_| {
+                    // It names a crypt filter of the file it came from.
+                    drop_crypt_filter(&mut stream.dict);
+                    self.streams
+                });
+                let sealed = self.encrypt_bytes(id, method, &stream.content, rng);
                 stream.set_content(sealed);
             }
             _ => {}
@@ -468,6 +480,20 @@ impl SecurityHandler {
             .and_then(|o| o.as_name().ok())
             .unwrap_or(b"Identity");
         find_method(&self.named, name)
+    }
+}
+
+/// Removes a leading `/Crypt` filter and its parameters.
+fn drop_crypt_filter(dict: &mut Dictionary<'_>) {
+    for key in [&b"Filter"[..], b"DecodeParms"] {
+        match dict.get_mut(key) {
+            Ok(Object::Array(items)) if items.len() > 1 => {
+                items.remove(0);
+            }
+            _ => {
+                dict.remove(key);
+            }
+        }
     }
 }
 

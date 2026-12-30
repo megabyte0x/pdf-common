@@ -2,6 +2,7 @@
 //! saving, page lookup, inherited page attributes, page boxes, content
 //! wrapping, resource names and unused-object removal.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use pdfc_core::{Dictionary, Document, MAX_PAGE_TREE_DEPTH, Object, ObjectId, Stream};
@@ -266,17 +267,28 @@ pub fn save_encrypted(
             *password = text.into_owned().into_bytes();
         }
     }
-    // AES-GCM (ISO/TS 32003) and the integrity code (ISO/TS 32004) are
-    // extensions to PDF 2.0: the file is 2.0 and names them in its catalog.
+    let gcm = settings.algorithm == pdfc_core::EncryptionAlgorithm::Aes256Gcm;
+    let declared = declaring(document, gcm, settings.integrity_check)?;
+    Ok(declared.save_modern_encrypted(&prepared)?)
+}
+
+/// `document` with the extensions declared that its encryption needs:
+/// AES-GCM (ISO/TS 32003) and the integrity code (ISO/TS 32004) are
+/// extensions to PDF 2.0, so the file is 2.0 and names them in its catalog.
+fn declaring<'d, 'a>(
+    document: &'d Document<'a>,
+    gcm: bool,
+    integrity_check: bool,
+) -> OpsResult<Cow<'d, Document<'a>>> {
     let mut extensions = Vec::new();
-    if settings.algorithm == pdfc_core::EncryptionAlgorithm::Aes256Gcm {
+    if gcm {
         extensions.push(crate::pdf20::DeveloperExtension::aes_gcm());
     }
-    if settings.integrity_check {
+    if integrity_check {
         extensions.push(crate::pdf20::DeveloperExtension::integrity_protection());
     }
     if extensions.is_empty() {
-        return Ok(document.save_modern_encrypted(&prepared)?);
+        return Ok(Cow::Borrowed(document));
     }
     if !document.is_pdf20() {
         return Err(invalid(
@@ -284,17 +296,58 @@ pub fn save_encrypted(
         ));
     }
     let declared = crate::pdf20::read_extensions(document);
-    if extensions
-        .iter()
-        .all(|extension| declared.contains(extension))
-    {
-        return Ok(document.save_modern_encrypted(&prepared)?);
+    extensions.retain(|extension| !declared.contains(extension));
+    if extensions.is_empty() {
+        return Ok(Cow::Borrowed(document));
     }
     let mut copy = document.clone();
     for extension in &extensions {
         crate::pdf20::add_extension(&mut copy, extension)?;
     }
-    Ok(copy.save_modern_encrypted(&prepared)?)
+    Ok(Cow::Owned(copy))
+}
+
+/// Saves `document` encrypted for the holders of certificates (object
+/// streams and a cross-reference stream). No password opens it; see
+/// [`open_with_certificate`].
+///
+/// # Errors
+/// Rejects a still-encrypted document, a list without recipients, a
+/// certificate without an RSA key that may encrypt keys, and RC4.
+pub fn save_encrypted_for(
+    document: &Document<'_>,
+    settings: &pdfc_core::CertificateEncryption,
+) -> OpsResult<Vec<u8>> {
+    let gcm = settings.algorithm == pdfc_core::EncryptionAlgorithm::Aes256Gcm;
+    let declared = declaring(document, gcm, settings.integrity_check)?;
+    Ok(declared.save_modern_encrypted_for(settings)?)
+}
+
+/// Loads `bytes`, a file encrypted for certificates, as the holder of
+/// `certificate` (in DER). `decrypt_key` gets a short encrypted key and
+/// returns it decrypted by the certificate's private key, wherever that
+/// is; see [`Document::decrypt_with_certificate`]. A file that is not
+/// encrypted opens as it is, and a signed one is refused, as in [`open`].
+///
+/// # Errors
+/// As for [`open`]; [`OpsError::Unsupported`] when the certificate is not
+/// among the recipients or its key does not open the file.
+pub fn open_with_certificate<'a>(
+    bytes: &'a [u8],
+    certificate: &[u8],
+    decrypt_key: &mut pdfc_core::KeyDecrypter<'_>,
+) -> OpsResult<Document<'a>> {
+    let mut document = Document::load(bytes)?;
+    document
+        .decrypt_with_certificate(certificate, decrypt_key)
+        .map_err(|error| match error {
+            pdfc_core::Error::Decryption(reason) => OpsError::Unsupported(reason),
+            other => other.into(),
+        })?;
+    require_integrity(&document, bytes)?;
+    drop_integrity_code(&mut document);
+    apply_signature_policy(&mut document, SignaturePolicy::Reject)?;
+    Ok(document)
 }
 
 /// The pages in order, or an error when the document has none.

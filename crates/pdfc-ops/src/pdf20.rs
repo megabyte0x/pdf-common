@@ -488,6 +488,14 @@ const XMP_MIRRORS: [(&str, &str, &str); 6] = [
     ("Creator", "http://ns.adobe.com/xap/1.0/", "CreatorTool"),
 ];
 
+/// Moves what a PDF 2.0 document states in retired `/Info` entries into
+/// its metadata packet. An entry that an existing packet does not repeat
+/// stays where it is.
+pub(crate) fn settle_info(document: &mut Document<'_>) {
+    // Fails only without a catalog, which leaves nothing to move to.
+    let _ = move_info_to_xmp(document, &mut UpgradeReport::default());
+}
+
 fn move_info_to_xmp(document: &mut Document<'_>, report: &mut UpgradeReport) -> OpsResult<()> {
     let info = read_info(document);
     let deprecated: Vec<&String> = info

@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use crate::dictionary::Dictionary;
 use crate::error::{Error, Result};
 use crate::filters::hex_value;
+use crate::key::Key;
 use crate::lexer::{find, has_keyword, is_regular, is_whitespace, read_unsigned, skip_whitespace};
 use crate::object::{Object, ObjectId, StringFormat};
 use crate::stream::Stream;
@@ -19,6 +20,15 @@ pub const DEFAULT_MAX_NESTING: usize = 256;
 
 /// Resolves the `/Length` value of a stream (direct or indirect) to a byte count.
 pub(crate) type LengthResolver<'r> = dyn FnMut(&Object<'_>) -> Option<usize> + 'r;
+
+/// Where the values of open arrays and dictionaries wait until the end of
+/// the container is found. A finished container then gets an allocation of
+/// exactly its length, and one scratch serves any number of objects.
+#[derive(Default)]
+pub(crate) struct Scratch<'o> {
+    items: Vec<Object<'o>>,
+    pairs: Vec<(Key, Object<'o>)>,
+}
 
 /// A cursor over a byte buffer that yields PDF objects.
 pub(crate) struct Parser<'a> {
@@ -115,7 +125,16 @@ impl<'a> Parser<'a> {
         &mut self,
         resolve_length: &mut LengthResolver<'_>,
     ) -> Result<Object<'a>> {
-        let object = self.object()?;
+        self.indirect_body_with(resolve_length, &mut Scratch::default())
+    }
+
+    /// As [`Parser::indirect_body`], with a scratch the caller keeps.
+    pub(crate) fn indirect_body_with(
+        &mut self,
+        resolve_length: &mut LengthResolver<'_>,
+        scratch: &mut Scratch<'a>,
+    ) -> Result<Object<'a>> {
+        let object = self.object_with(scratch)?;
         let object = match object {
             Object::Dictionary(dict) if self.eat_keyword(b"stream") => {
                 let content = self.stream_data(&dict, resolve_length)?;
@@ -184,10 +203,22 @@ impl<'a> Parser<'a> {
     /// object never contains a stream, so it borrows nothing from the input
     /// and can be given any lifetime.
     pub(crate) fn object<'o>(&mut self) -> Result<Object<'o>> {
-        self.object_at_depth(0)
+        self.object_with(&mut Scratch::default())
     }
 
-    fn object_at_depth<'o>(&mut self, depth: usize) -> Result<Object<'o>> {
+    /// As [`Parser::object`], with a scratch the caller keeps.
+    pub(crate) fn object_with<'o>(&mut self, scratch: &mut Scratch<'o>) -> Result<Object<'o>> {
+        // A failed parse leaves the values of its open containers behind.
+        scratch.items.clear();
+        scratch.pairs.clear();
+        self.object_at_depth(0, scratch)
+    }
+
+    fn object_at_depth<'o>(
+        &mut self,
+        depth: usize,
+        scratch: &mut Scratch<'o>,
+    ) -> Result<Object<'o>> {
         self.objects_left = self
             .objects_left
             .checked_sub(1)
@@ -208,7 +239,7 @@ impl<'a> Parser<'a> {
             b'<' => {
                 if self.data.get(self.pos + 1) == Some(&b'<') {
                     self.pos += 2;
-                    self.dictionary(depth).map(Object::Dictionary)
+                    self.dictionary(depth, scratch).map(Object::Dictionary)
                 } else {
                     self.pos += 1;
                     self.hex_string()
@@ -216,7 +247,7 @@ impl<'a> Parser<'a> {
             }
             b'[' => {
                 self.pos += 1;
-                self.array(depth)
+                self.array(depth, scratch)
             }
             b'0'..=b'9' | b'+' | b'-' | b'.' => self.number_or_reference(),
             _ => {
@@ -242,46 +273,53 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn array<'o>(&mut self, depth: usize) -> Result<Object<'o>> {
+    fn array<'o>(&mut self, depth: usize, scratch: &mut Scratch<'o>) -> Result<Object<'o>> {
         let depth = self.enter(depth)?;
-        let mut items = Vec::new();
+        let start = scratch.items.len();
         for _ in 0..=self.remaining() {
             self.skip_whitespace();
             match self.peek() {
                 Some(b']') => {
                     self.pos += 1;
-                    return Ok(Object::Array(items));
+                    return Ok(Object::Array(scratch.items.drain(start..).collect()));
                 }
                 None => return Err(self.error("unterminated array")),
-                Some(_) => items.push(self.object_at_depth(depth)?),
+                Some(_) => {
+                    let item = self.object_at_depth(depth, scratch)?;
+                    scratch.items.push(item);
+                }
             }
         }
         unreachable!("every element consumes at least one byte");
     }
 
-    fn dictionary<'o>(&mut self, depth: usize) -> Result<Dictionary<'o>> {
+    fn dictionary<'o>(
+        &mut self,
+        depth: usize,
+        scratch: &mut Scratch<'o>,
+    ) -> Result<Dictionary<'o>> {
         let depth = self.enter(depth)?;
-        let mut pairs = Vec::new();
+        let start = scratch.pairs.len();
         for _ in 0..=self.remaining() {
             self.skip_whitespace();
             match self.peek() {
                 Some(b'>') => {
                     if self.data.get(self.pos + 1) == Some(&b'>') {
                         self.pos += 2;
-                        return Ok(Dictionary::from_pairs(pairs));
+                        return Ok(Dictionary::from_pairs(&mut scratch.pairs, start));
                     }
                     return Err(self.error("expected '>>'"));
                 }
                 Some(b'/') => {
                     self.pos += 1;
-                    let key = self.name_body();
+                    let key = self.key();
                     self.skip_whitespace();
                     // `/Key >>` (a key without value) is tolerated and dropped.
                     if self.data.get(self.pos..self.pos + 2) == Some(b">>") {
                         continue;
                     }
-                    let value = self.object_at_depth(depth)?;
-                    pairs.push((key, value));
+                    let value = self.object_at_depth(depth, scratch)?;
+                    scratch.pairs.push((key, value));
                 }
                 None => return Err(self.error("unterminated dictionary")),
                 Some(_) => return Err(self.error("dictionary key must be a name")),
@@ -290,8 +328,10 @@ impl<'a> Parser<'a> {
         unreachable!("every entry consumes at least one byte");
     }
 
-    fn name_body(&mut self) -> Vec<u8> {
-        // Fast path: a name without `#` escapes is copied in one allocation.
+    /// The bytes of the name at the cursor (after its `/`), which are the
+    /// name itself when it has no `#` escapes; the cursor then moves past
+    /// it. `Err` holds the length of a name with escapes.
+    fn plain_name(&mut self) -> std::result::Result<&'a [u8], usize> {
         let start = self.pos;
         let rest = &self.data[start.min(self.data.len())..];
         // One pass finds the end of the name and whether it has escapes.
@@ -305,11 +345,29 @@ impl<'a> Parser<'a> {
             length += 1;
         }
         debug_assert!(length <= rest.len());
-        let raw = &rest[..length];
-        if !escaped {
-            self.pos = start + length;
-            return raw.to_vec();
+        if escaped {
+            return Err(length);
         }
+        self.pos = start + length;
+        Ok(&rest[..length])
+    }
+
+    fn key(&mut self) -> Key {
+        match self.plain_name() {
+            Ok(name) => Key::new(name),
+            Err(length) => self.escaped_name(length).into(),
+        }
+    }
+
+    fn name_body(&mut self) -> Vec<u8> {
+        match self.plain_name() {
+            Ok(name) => name.to_vec(),
+            Err(length) => self.escaped_name(length),
+        }
+    }
+
+    /// Reads a name with `#` escapes that takes `length` bytes.
+    fn escaped_name(&mut self, length: usize) -> Vec<u8> {
         debug_assert!(length > 0);
         let mut name = Vec::with_capacity(length);
         while let Some(byte) = self.peek() {

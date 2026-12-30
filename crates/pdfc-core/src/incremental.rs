@@ -10,8 +10,11 @@ use std::collections::BTreeMap;
 
 use crate::dictionary::Dictionary;
 use crate::document::Document;
+use crate::encryption::integrity;
+use crate::encryption::write::Encryptor;
 use crate::error::{Error, Result};
 use crate::object::Object;
+use crate::reader::{LoadOptions, Loader};
 use crate::writer::{
     byte_width, push_be, write_indirect, write_name, write_object, write_stream_object, write_u64,
     write_usize, write_xref_line,
@@ -108,7 +111,7 @@ impl Document<'_> {
     ///
     /// # Errors
     /// [`Error::Unsupported`] when the document or the original is
-    /// encrypted, when the original has bytes before its header, or when
+    /// encrypted (see [`Document::save_incremental_with_password`]), when the original has bytes before its header, or when
     /// its cross-reference data is damaged, since a revision appended to
     /// it would build on the damage. Any error of loading `original`.
     ///
@@ -129,7 +132,50 @@ impl Document<'_> {
     /// assert_eq!(reloaded.xref_section_count, 2);
     /// ```
     pub fn save_incremental(&self, original: &[u8]) -> Result<Vec<u8>> {
-        if self.is_encrypted() || self.was_encrypted {
+        self.append_revision(original, None)
+    }
+
+    /// As [`Document::save_incremental`], for an original that may be
+    /// encrypted: `password` opens it, as its user or its owner, and the
+    /// appended objects are encrypted with the key and in the way the file
+    /// already uses. Passwords and permissions stay as they are. For a file
+    /// that is not encrypted the password is not used.
+    ///
+    /// A file with an integrity code (ISO/TS 32004) gets a new one that
+    /// covers the appended revision too.
+    ///
+    /// # Errors
+    /// As for [`Document::save_incremental`], except that an encrypted
+    /// original is refused only with [`Error::Decryption`] when `password`
+    /// does not open it and with [`Error::Unsupported`] when its kind of
+    /// encryption is not supported; [`Error::Limit`] when a file with an
+    /// integrity code grows past 10 GB.
+    ///
+    /// # Examples
+    /// ```
+    /// use pdfc_core::{Dictionary, Document, EncryptionSettings, LoadOptions, Object};
+    /// let mut first = Document::with_version("2.0");
+    /// let catalog = first.add_object(Dictionary::from_iter([("Type", Object::name("Catalog"))]));
+    /// first.trailer.set("Root", catalog);
+    /// let original = first.save_encrypted(&EncryptionSettings::aes256(b"open", b"own")).unwrap();
+    ///
+    /// let options = LoadOptions { password: b"open".to_vec(), ..LoadOptions::default() };
+    /// let mut document = Document::load_with(&original, &options).unwrap();
+    /// document.add_object(Object::string_literal("a secret"));
+    /// let revised = document.save_incremental_with_password(&original, b"open").unwrap();
+    /// assert!(revised.starts_with(&original));
+    /// assert!(!revised.windows(8).any(|bytes| bytes == b"a secret"));
+    /// ```
+    pub fn save_incremental_with_password(
+        &self,
+        original: &[u8],
+        password: &[u8],
+    ) -> Result<Vec<u8>> {
+        self.append_revision(original, Some(password))
+    }
+
+    fn append_revision(&self, original: &[u8], password: Option<&[u8]>) -> Result<Vec<u8>> {
+        if self.is_encrypted() || (self.was_encrypted && password.is_none()) {
             return Err(Error::Unsupported(
                 "appending a revision to an encrypted document",
             ));
@@ -139,11 +185,31 @@ impl Document<'_> {
                 "appending a revision to a file with bytes before its header",
             ));
         }
-        let base = Document::load(original)?;
+        let options = LoadOptions::default();
+        let mut base = Loader::load_with(original, &options, true)?;
+        let mut crypt = None;
         if base.is_encrypted() {
-            return Err(Error::Unsupported(
-                "appending a revision to an encrypted document",
-            ));
+            let (Some(password), Some(state)) = (password, &base.encryption) else {
+                return Err(Error::Unsupported(
+                    "appending a revision to an encrypted document",
+                ));
+            };
+            let encryptor = Encryptor::of_file(&state.dict, &state.first_id, password)?;
+            // The dictionary stays where it is in the original.
+            let place = match state.object_id {
+                Some(id) => Object::Reference(id),
+                None => Object::Dictionary(state.dict.clone().into_owned()),
+            };
+            if state
+                .object_id
+                .is_some_and(|id| self.objects.contains_key(&id))
+            {
+                return Err(Error::Unsupported(
+                    "appending an object in the place of the encryption dictionary",
+                ));
+            }
+            crypt = Some((encryptor, place));
+            base.decrypt(password)?;
         }
         let (None, Some(previous)) = (base.xref_recovery, last_startxref(original)) else {
             return Err(Error::Unsupported(
@@ -182,7 +248,13 @@ impl Document<'_> {
                     generation: id.1,
                 },
             );
-            write_indirect(&mut out, id, object, &mut open);
+            if let Some((encryptor, _)) = &mut crypt {
+                let mut sealed = object.clone();
+                encryptor.encrypt_object(id, &mut sealed);
+                write_indirect(&mut out, id, &sealed, &mut Vec::new());
+            } else {
+                write_indirect(&mut out, id, object, &mut open);
+            }
         }
 
         link_free_list(&mut entries);
@@ -196,6 +268,14 @@ impl Document<'_> {
             trailer.set(key, value.clone());
         }
         trailer.set("Prev", Object::from(previous));
+        let mut integrity = None;
+        if let Some((encryptor, place)) = crypt {
+            trailer.set("Encrypt", place);
+            integrity = encryptor.integrity;
+        }
+        if integrity.is_some() {
+            trailer.set("AuthCode", integrity::placeholder());
+        }
         if as_stream {
             let Some(number) = highest.checked_add(1) else {
                 return Err(Error::Unsupported(
@@ -205,6 +285,14 @@ impl Document<'_> {
             append_xref_stream(&mut out, entries, number, &trailer);
         } else {
             append_xref_table(&mut out, &entries, u64::from(highest) + 1, &trailer);
+        }
+        if let Some((key, mac_key)) = integrity {
+            let mut needle = Vec::new();
+            write_object(&mut needle, &Object::Dictionary(integrity::placeholder()));
+            // Fails only when the offsets are wider than their room.
+            if !integrity::fill(&mut out, &needle, &key, &mac_key) {
+                return Err(Error::Limit("file size for an integrity code"));
+            }
         }
         Ok(out)
     }
