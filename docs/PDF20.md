@@ -41,7 +41,7 @@ transparency and font rules, AES-256 password preparation) are tracked in the
 second table.
 
 <!-- COVERAGE:BEGIN -->
-572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 49%, keep 86%, write 72%**.
+572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 65%, keep 86%, write 80%**.
 
 | Area | What it covers | New objects | Keys added | Keys retired | Read | Keep | Write | Stage |
 | --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
@@ -55,10 +55,10 @@ second table.
 | encryption-retired | The Length key of crypt filters and encryption dictionaries, retired with RC4 and AES-128 | 0 | 0 | 5 | yes | n/a | part | 2 |
 | encryption-wrapper | Unencrypted wrapper documents around an encrypted payload | 1 | 1 | 0 | yes | yes | yes | 2 |
 | signatures | Seed values for signature policies; retired digest keys, usage rights and legal attestation counts | 0 | 4 | 33 | no | part | no | 6 |
-| output-intents | Output intents per page and by reference, spectral data, mixing hints | 3 | 4 | 0 | no | part | part | 3, 5 |
-| graphics-state | Black point compensation and halftone origin | 0 | 2 | 0 | part | yes | no | 5 |
+| output-intents | Output intents per page and by reference, spectral data, mixing hints | 3 | 4 | 0 | part | part | part | 3, 5 |
+| graphics-state | Black point compensation and halftone origin | 0 | 2 | 0 | part | yes | yes | 5 |
 | graphics-retired | Transfer functions and arrays of blend modes, retired | 0 | 0 | 3 | part | yes | yes | 5 |
-| annotations | Blend mode, opacity, language and associated files on every annotation; real paths; stamp intent | 2 | 83 | 0 | no | yes | no | 5, 7 |
+| annotations | Blend mode, opacity, language and associated files on every annotation; real paths; stamp intent | 2 | 83 | 0 | part | yes | part | 5, 7 |
 | tagged-pdf | Namespaces, pronunciation hints, references between tags, new attributes; Suspects and revision numbers retired | 4 | 13 | 7 | yes | part | part | 4 |
 | structure-destinations | Links and destinations that point at a tag | 4 | 3 | 0 | yes | yes | part | 4 |
 | associated-files | Associated files and their file specifications | 2 | 0 | 4 | yes | part | yes | 3, 7 |
@@ -303,6 +303,64 @@ What is checked and what is not:
   that sends a command to rich media is kept and not modelled.
 - Nothing projects coordinates: a map's points are stored and returned as
   given.
+
+## Annotations, graphics states and output intents
+
+PDF 2.0 lets more objects say how they are painted. pdf-common reads and
+writes these entries as data; its renderers do not act on them yet.
+
+| Feature | Module | Read | Write | Needs PDF 2.0 |
+| --- | --- | --- | --- | --- |
+| Blend mode, stroke and fill opacity, language of an annotation | `annotations` | `annotations_of`, `read_look` | `write_look` | yes, except stroke opacity |
+| What a stamp is (a stamp, an image, a snapshot) | `annotations` | `annotations_of` | `set_stamp_intent` | yes |
+| Files associated with an annotation | `associated` | `associated_files_of` | `associate_file` with `Target::Object` | no |
+| Black point compensation and halftone origin of a graphics state | `gstate` | `graphics_states_of` | `add_graphics_state` | yes |
+| Output intents of the document | `intents` | `read_output_intents` | `add_output_intent`, `remove_output_intents` | no |
+| Output intents of a page; a profile given by reference | `intents` | the same | the same | yes |
+
+```rust
+use pdfc_ops::annotations::{write_look, AnnotationLook, BlendMode};
+use pdfc_ops::intents::{add_output_intent, IntentTarget, NewOutputIntent};
+
+# fn demo(
+#     doc: &mut pdfc_core::Document<'_>,
+#     highlight: pdfc_core::ObjectId,
+#     profile: &[u8],
+# ) -> Result<(), pdfc_ops::OpsError> {
+// A highlight that darkens what lies under it, half transparent.
+let look = AnnotationLook {
+    blend_mode: Some(BlendMode::Multiply),
+    fill_opacity: Some(0.5),
+    ..AnnotationLook::default()
+};
+write_look(doc, highlight, &look)?;
+
+// The cover is printed on another press than the rest.
+let cover = NewOutputIntent {
+    subtype: "GTS_PDFX",
+    identifier: "FOGRA51",
+    profile: Some(profile),
+    ..NewOutputIntent::default()
+};
+add_output_intent(doc, IntentTarget::Page(0), &cover)?;
+# Ok(())
+# }
+```
+
+What is checked and what is not:
+
+- Seven tests write, save and read back each entry and run the saved file
+  through `pdfc-check` with no error; qpdf 12 finds no syntax problem in the
+  exported files, and a pikepdf script finds every key where we put it.
+- These entries change what a conforming reader paints. `pdfc-render` and
+  `pdfc-view` do not use them: an annotation is drawn with normal blending at
+  the opacity of its appearance, CMYK is converted without the output intent,
+  and black point compensation is not applied. That is the "read" column of
+  the coverage table for these rows.
+- A profile to embed is checked only as far as its header (it is an ICC
+  profile for gray, RGB, Lab or CMYK). Mixing hints and spectral data are
+  reported as present and not interpreted or written. The exact outline of a
+  polygon or line (`/Path`) is not modelled.
 
 ## Brotli streams
 
