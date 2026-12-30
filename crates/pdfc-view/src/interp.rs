@@ -470,7 +470,7 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     fn run_large(&mut self, streams: Vec<Arc<Stream>>, res: &Res) {
-        let apart = self.shared.threads >= APART_THREADS_MIN;
+        let apart = std::env::var("PDFC_APART").map_or(self.shared.threads >= APART_THREADS_MIN, |v| v == "1");
         let feed = Feed::new(streams, apart);
         let setting = Setting {
             doc: self.doc.clone(),
@@ -498,7 +498,8 @@ impl<'a, 'b> Interp<'a, 'b> {
             let start = |name: &str| std::thread::Builder::new().name(name.into());
             let mut decoders = 0;
             let (feed, doc) = (&feed, &setting.doc);
-            let split = if apart { threads } else { 1 };
+            let on = |k: &str, d: bool| std::env::var(k).map_or(d, |v| v == "1");
+            let split = if on("PDFC_SPLIT", apart) { threads } else { 1 };
             for _ in 0..feed.decoders() {
                 let decode = move || feed.decode(doc, CONTENT_BYTES_MAX, split);
                 decoders += usize::from(start("decode").spawn_scoped(s, decode).is_ok());
