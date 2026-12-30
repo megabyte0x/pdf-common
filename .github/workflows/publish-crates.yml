@@ -1,0 +1,78 @@
+name: Publish crates
+
+# Publishes pdfc and the pdfc-* crates to crates.io when a GitHub release is
+# published. docs/RELEASING.md has the steps and the one-time setup.
+#
+# Safe to run again: a crate version that is already on crates.io is skipped,
+# so "Re-run jobs" on a run that stopped half way carries on where it stopped.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Rehearse only: package and build every crate, upload nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One publish at a time, and never cancel one that is uploading.
+concurrency:
+  group: publish-crates
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  publish:
+    name: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && 'Rehearse a publish (uploads nothing)' || 'Publish to crates.io' }}
+    runs-on: ubuntu-latest
+    # crates.io asks for a ten-minute pause for each crate it has never seen
+    # once a burst of five is used up, so a release with many new crates can
+    # take hours. The script waits and carries on.
+    timeout-minutes: 300
+    env:
+      UPLOAD: ${{ github.event_name == 'release' || !inputs.dry_run }}
+    steps:
+      # The only third-party code in this job is cargo itself: the checkout
+      # action is GitHub's own and the toolchain comes from the runner's
+      # rustup, because the last step holds the crates.io token.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          cargo --version
+      - name: Releases are cut from main
+        if: env.UPLOAD == 'true'
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::This commit is not on main. Nothing was published."
+            exit 1
+          fi
+      - name: The tag names the version in Cargo.toml
+        if: env.UPLOAD == 'true'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: python3 scripts/publish-crates.py --check --tag "$RELEASE_TAG"
+      - name: What this release uploads
+        run: python3 scripts/publish-crates.py --plan
+      # Every crate has to package and build before the first one is uploaded,
+      # because an upload can never be taken back.
+      - name: Package and build every crate
+        run: python3 scripts/publish-crates.py --dry-run
+      - name: Publish to crates.io
+        if: env.UPLOAD == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: python3 scripts/publish-crates.py --publish --tag "$RELEASE_TAG"

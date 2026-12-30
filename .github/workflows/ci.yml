@@ -58,6 +58,8 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: No external dependencies in library crates
         run: python3 scripts/check-no-external-deps.py
+      - name: Every crate is fit to publish
+        run: python3 scripts/publish-crates.py --check
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
