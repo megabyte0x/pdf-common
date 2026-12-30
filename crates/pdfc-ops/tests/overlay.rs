@@ -7,6 +7,7 @@ mod common;
 use common::{PageSpec, dict, flat_document, int_array, name};
 use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
 use pdfc_ops::doc::{content_ids, open, save};
+use pdfc_ops::overlay::{OverlayOptions, WhenShort, overlay_pages, overlay_pairs};
 use pdfc_ops::pages::edit_bytes;
 use pdfc_ops::stamp::{PageStamp, Placement, add_page_numbers, stamp_page};
 use pdfc_ops::xobject::page_to_form;
@@ -352,4 +353,229 @@ fn a_list_of_layers_that_contains_itself_ends() {
     let mut target = document("q Q");
     stamp_page(&mut target, &source, 0, None, &PageStamp::default()).unwrap();
     assert_eq!(layer_states(&target), states(&[("ink", true)]));
+}
+
+/// `count` pages that say which they are: `(mark N) Tj`.
+fn marked(mark: &str, count: usize) -> Document<'static> {
+    let page = |index: usize| {
+        let text = format!("BT ({mark} {index}) Tj ET");
+        PageSpec::new(text, [0, 0, 200, 100], None)
+    };
+    flat_document("1.7", &(0..count).map(page).collect::<Vec<_>>())
+}
+
+/// The names of the forms a page draws, in order, and what each one says.
+fn drawn_on(document: &Document<'_>, page: usize) -> Vec<String> {
+    let page = document.page_ids()[page];
+    let content = common::page_content(document, page);
+    let operations = pdfc_core::content::parse_content(content.as_bytes()).unwrap();
+    let forms = common::inherited(document, page, b"Resources").unwrap();
+    let forms = forms.as_dict().unwrap().get_deref(b"XObject", document);
+    let text = |bytes: &[u8]| {
+        let text = String::from_utf8_lossy(bytes);
+        let (_, rest) = text.split_once('(').unwrap();
+        rest.split_once(')').unwrap().0.to_owned()
+    };
+    let mut out = Vec::new();
+    for op in operations {
+        match op.operator.as_slice() {
+            b"Do" => {
+                let name = op.operands[0].as_name().unwrap();
+                let form = forms.as_ref().unwrap().as_dict().unwrap();
+                let form = form.get_deref(name, document).unwrap();
+                let form = form.as_stream().unwrap().decoded_content().unwrap();
+                out.push(text(&form.into_data().unwrap()));
+            }
+            b"Tj" => {
+                let said = op.operands[0].as_str().unwrap();
+                out.push(String::from_utf8(said.to_vec()).unwrap());
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn pages_are_paired_one_by_one() {
+    let over = marked("over", 2);
+    for (when_short, third, fourth) in [
+        (WhenShort::Stop, None, None),
+        (WhenShort::RepeatLast, Some("over 1"), Some("over 1")),
+        (WhenShort::Cycle, Some("over 0"), Some("over 1")),
+    ] {
+        for underneath in [false, true] {
+            let mut options = OverlayOptions::default();
+            options.when_short = when_short;
+            options.stamp.placement.underneath = underneath;
+            let input = save(&marked("page", 4));
+            let output = edit_bytes(&input, |doc| overlay_pages(doc, &over, &options)).unwrap();
+            let document = open(&output).unwrap();
+            let expected = [Some("over 0"), Some("over 1"), third, fourth];
+            for (page, overlay) in expected.into_iter().enumerate() {
+                let own = format!("page {page}");
+                let mut all: Vec<String> = overlay.map(str::to_owned).into_iter().collect();
+                all.insert(if underneath { all.len() } else { 0 }, own);
+                assert_eq!(drawn_on(&document, page), all, "{when_short:?}");
+            }
+        }
+    }
+    // More pages than the document has.
+    let mut document = marked("page", 1);
+    overlay_pages(&mut document, &over, &OverlayOptions::default()).unwrap();
+    assert_eq!(document.page_ids().len(), 1);
+    assert_eq!(drawn_on(&document, 0), ["page 0", "over 0"]);
+}
+
+#[test]
+fn pairs_go_where_they_say_and_stack() {
+    let over = marked("over", 3);
+    let pairs = [(2, 0), (0, 1), (0, 2), (0, 1)];
+    let mut document = marked("page", 3);
+    overlay_pairs(&mut document, &over, &pairs, &OverlayOptions::default()).unwrap();
+    assert_eq!(
+        drawn_on(&document, 0),
+        ["page 0", "over 1", "over 2", "over 1"]
+    );
+    assert_eq!(drawn_on(&document, 1), ["page 1"]);
+    assert_eq!(drawn_on(&document, 2), ["page 2", "over 0"]);
+    let mut options = OverlayOptions::default();
+    options.stamp.placement.underneath = true;
+    let mut document = marked("page", 3);
+    overlay_pairs(&mut document, &over, &pairs, &options).unwrap();
+    assert_eq!(
+        drawn_on(&document, 0),
+        ["over 1", "over 2", "over 1", "page 0"]
+    );
+}
+
+#[test]
+fn what_cannot_be_overlaid_leaves_the_pages_alone() {
+    let over = marked("over", 2);
+    let mut bad_scale = OverlayOptions::default();
+    bad_scale.stamp.scale = 0.0;
+    let fine = OverlayOptions::default();
+    let mut broken = marked("over", 2);
+    let page = broken.page_ids()[1];
+    let dictionary = broken.get_dictionary_mut(page).unwrap();
+    dictionary.set("Contents", 3);
+    let mut locked = marked("over", 2);
+    locked.trailer.set("Encrypt", Dictionary::new());
+    let input = save(&marked("page", 3));
+    for (over, pairs, options) in [
+        (&over, vec![(0, 0), (3, 0)], &fine),
+        (&over, vec![(0, 0), (1, 2)], &fine),
+        (&over, vec![(0, 0)], &bad_scale),
+        (&broken, vec![(0, 0), (1, 1)], &fine),
+        (&locked, vec![(0, 0)], &fine),
+    ] {
+        let mut document = open(&input).unwrap();
+        assert!(overlay_pairs(&mut document, over, &pairs, options).is_err());
+        for page in 0..3 {
+            assert_eq!(drawn_on(&document, page), [format!("page {page}")]);
+        }
+        assert!(!document.catalog().unwrap().has(b"OCProperties"));
+    }
+    let mut document = open(&input).unwrap();
+    assert!(stamp_page(&mut document, &locked, 0, None, &PageStamp::default()).is_err());
+    overlay_pairs(&mut document, &over, &[], &fine).unwrap();
+    assert_eq!(save(&document), save(&open(&input).unwrap()));
+}
+
+/// `count` pages whose resources and font are one object each.
+fn sharing(mark: &str, count: usize) -> Document<'static> {
+    let mut document = marked(mark, count);
+    let font = dict([("Type", name("Font")), ("Subtype", name("Type1"))]);
+    let font = document.add_object(font);
+    let forms = document.add_object(Dictionary::new());
+    let resources = document.add_object(dict([
+        ("Font", dict([("F1", font.into())]).into()),
+        ("XObject", forms.into()),
+    ]));
+    for page in document.page_ids() {
+        let page = document.get_dictionary_mut(page).unwrap();
+        page.set("Resources", resources);
+    }
+    document
+}
+
+#[test]
+fn shared_things_are_copied_once_and_pages_keep_to_themselves() {
+    // More pages than one dictionary may hold entries.
+    const PAGES: usize = 4100;
+    let over = sharing("over", PAGES);
+    let mut document = sharing("page", PAGES);
+    let before = document.objects.len();
+    overlay_pages(&mut document, &over, &OverlayOptions::default()).unwrap();
+    // A form for each page, one stream that draws it under the same name
+    // everywhere and one before it, and the overlay's font, resources and
+    // list of forms. No copies of page content are left behind.
+    assert_eq!(document.objects.len(), before + PAGES + 2 + 3);
+    let resources = document
+        .get_dictionary(document.page_ids()[PAGES - 1])
+        .unwrap()
+        .get(b"Resources")
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let forms = resources.get(b"XObject").unwrap().as_dict().unwrap();
+    assert_eq!(forms.len(), 1);
+    assert!(resources.has(b"Font"));
+    let last = drawn_on(&document, PAGES - 1);
+    assert_eq!(
+        last,
+        [format!("page {}", PAGES - 1), format!("over {}", PAGES - 1)]
+    );
+}
+
+#[test]
+fn content_that_is_used_twice_stays() {
+    // The page's content is also a form that the page draws.
+    let mut over = marked("over", 1);
+    let page = over.page_ids()[0];
+    let content = content_ids(&over, page)[0];
+    let forms = dict([("Self", Object::Reference(content))]);
+    let resources = dict([("XObject", forms.into())]);
+    over.get_dictionary_mut(page)
+        .unwrap()
+        .set("Resources", resources);
+    let mut document = marked("page", 1);
+    overlay_pages(&mut document, &over, &OverlayOptions::default()).unwrap();
+    let form = drawn_form(&document).get(b"Resources").unwrap();
+    let form = form.as_dict().unwrap().get(b"XObject").unwrap();
+    let form = form.as_dict().unwrap().get(b"Self").unwrap();
+    assert!(document.dereference(form).as_stream().is_ok());
+}
+
+#[test]
+fn links_and_fields_of_the_overlay_stay_behind() {
+    let mut over = marked("over", 1);
+    let page = over.page_ids()[0];
+    let link = over.add_object(dict([
+        ("Type", name("Annot")),
+        ("Subtype", name("Link")),
+        ("Rect", int_array(&[0, 0, 9, 9])),
+    ]));
+    let dictionary = over.get_dictionary_mut(page).unwrap();
+    dictionary.set("Annots", vec![Object::from(link)]);
+    let mut document = marked("page", 1);
+    let before = document.objects.len();
+    overlay_pages(&mut document, &over, &OverlayOptions::default()).unwrap();
+    // The form, and the two streams around the page's content.
+    assert_eq!(document.objects.len(), before + 3);
+    let page = document.page_ids()[0];
+    assert!(!document.get_dictionary(page).unwrap().has(b"Annots"));
+}
+
+#[test]
+fn layers_of_overlaid_pages_are_listed_once() {
+    let source = layered(&["ink", "draft"], &["draft"], false);
+    let mut document = marked("page", 3);
+    let mut options = OverlayOptions::default();
+    options.when_short = WhenShort::RepeatLast;
+    overlay_pages(&mut document, &source, &options).unwrap();
+    assert_eq!(
+        layer_states(&document),
+        states(&[("ink", true), ("draft", false)])
+    );
 }
