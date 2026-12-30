@@ -48,6 +48,10 @@ pub struct RenderOptions {
     pub refine: Option<Duration>,
     /// Leave out annotations.
     pub without_annotations: bool,
+    /// Pixels per point. The page then lies in the upper left corner of the
+    /// image at exactly this scale, and what it does not reach stays white.
+    /// Without it, the page is stretched over the image.
+    pub scale: Option<f64>,
 }
 
 /// A drawn page.
@@ -658,7 +662,14 @@ impl Document {
         let [width, height] = size.pixels.map(|v| v * size.fine);
         let b = page.bounds;
         let (w, h) = (b[2] - b[0], b[3] - b[1]);
-        let [fw, fh] = scaled(page, [width, height], f64::from(size.fine));
+        let [fw, fh] = match options.scale {
+            Some(k) if k.is_finite() && k > 0.0 => {
+                let (w, h) = page.size();
+                let k = k * f64::from(size.fine);
+                [w * k, h * k]
+            }
+            _ => scaled(page, [width, height], f64::from(size.fine)),
+        };
         // User space has y up, pixels have it down.
         let base = Matrix::translate(-b[0], -b[1]);
         let turn = match page.rotate {
