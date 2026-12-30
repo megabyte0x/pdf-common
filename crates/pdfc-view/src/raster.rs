@@ -58,6 +58,10 @@ pub(crate) struct Raster {
     inner: Vec<[u32; 2]>,
     slice: Vec<Cross>,
     grid: Vec<i32>,
+    // The columns of the grid with an edge, one bit each, and by how much
+    // each pixel is covered more than the one before.
+    used: Vec<u64>,
+    steps: Vec<i32>,
     /// The shape hardly ever overlaps itself: try the quick way first.
     pub(crate) plain: bool,
     /// Ask only whether the middle of a pixel is inside.
@@ -757,14 +761,19 @@ impl Raster {
         }
     }
 
+    // Counts a row with a great many edges on a fine grid: which of its
+    // columns are inside, on lines through the row.
     fn grid_row(&mut self, even_odd: bool, top: f32) {
         let w = self.cov.len();
         let cols = w * GRID;
         self.grid.clear();
         self.grid.resize(cols + 1, 0);
+        self.used.clear();
+        self.used.resize(cols / 64 + 1, 0);
+        self.steps.clear();
+        self.steps.resize(w + 2, 0);
         let cuts = self.cuts(GRID_CUTS);
         let h = 1.0 / cuts as f32;
-        let unit = h / GRID as f32;
         for k in 0..cuts {
             let y = top + (k as f32 + 0.5) * h;
             for e in self.live.iter().chain(&self.pending) {
@@ -772,21 +781,32 @@ impl Raster {
                     let x = e.at(y) * GRID as f32 + 0.5;
                     let x = (x.max(0.0) as usize).min(cols);
                     self.grid[x] += e.dir;
+                    self.used[x / 64] |= 1 << (x % 64);
                 }
             }
             let mut wind = 0i32;
-            let mut prev = 0u32;
-            for (x, cell) in self.grid[..cols].chunks_exact_mut(GRID).enumerate() {
-                let mut n = 0u32;
-                for c in cell {
-                    wind += *c;
-                    *c = 0;
-                    n += u32::from(if even_odd { wind & 1 != 0 } else { wind != 0 });
+            for (i, used) in self.used.iter_mut().enumerate() {
+                let mut left = std::mem::take(used);
+                while left != 0 {
+                    let x = i * 64 + left.trailing_zeros() as usize;
+                    left &= left - 1;
+                    let before = inside(wind, even_odd);
+                    wind += std::mem::take(&mut self.grid[x]);
+                    let after = inside(wind, even_odd);
+                    if before != after {
+                        // All columns from here on change sides.
+                        let part = (x % GRID) as i32;
+                        let whole = GRID as i32;
+                        let sign = if after { 1 } else { -1 };
+                        self.steps[x / GRID] += sign * (whole - part);
+                        self.steps[x / GRID + 1] += sign * part;
+                    }
                 }
-                self.acc[x] += (n as f32 - prev as f32) * unit;
-                prev = n;
             }
-            self.grid[cols] = 0;
+        }
+        let unit = h / GRID as f32;
+        for (a, n) in self.acc.iter_mut().zip(&self.steps) {
+            *a += *n as f32 * unit;
         }
     }
 }

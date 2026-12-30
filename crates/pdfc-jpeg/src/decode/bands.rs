@@ -7,6 +7,7 @@
 //! the entropy-coded data and hands each finished MCU row to the band (or
 //! two bands) that need it, while helper threads render bands as their
 //! rows arrive; once decoding ends, the calling thread renders bands too.
+//! With enough data to decode, all threads do that first (see [`split`]).
 //! Stored coefficients (progressive images) are rendered the same way,
 //! straight from the store.
 
@@ -14,11 +15,12 @@ use std::ops::Range;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::frame::Frame;
+use super::frame::{Frame, Scan};
 use super::idct::Support;
 use super::progressive::Coefficients;
 use super::render::{Layout, Renderer};
-use super::sequential::BlockSink;
+use super::sequential::{BlockSink, clear};
+use super::split::{Joined, Joiner, Run, Split};
 use crate::DecodeError;
 
 /// Images below this many output pixels are rendered on one thread: the
@@ -38,6 +40,8 @@ pub(crate) struct RowBlocks {
     /// Per block: component index (top 4 bits), block row within the MCU
     /// row (next 4 bits) and block column (low 24 bits).
     places: Vec<u32>,
+    /// Instead of all that, the row as several threads decoded it.
+    runs: Vec<Run>,
 }
 
 impl RowBlocks {
@@ -47,6 +51,7 @@ impl RowBlocks {
             blocks: Vec::with_capacity(blocks),
             supports: Vec::with_capacity(blocks),
             places: Vec::with_capacity(blocks),
+            runs: Vec::new(),
         }
     }
 }
@@ -106,8 +111,31 @@ struct BandJob<'o> {
     input: Option<Receiver<Arc<RowBlocks>>>,
 }
 
+/// A scan that several threads decode, and who gets the rows.
+struct Decoding<'a> {
+    split: &'a Split<'a>,
+    /// The scan component of each block of a unit, and its place there.
+    blocks: Vec<UnitBlock>,
+    state: Mutex<(Joiner, Option<Collector<'a>>)>,
+    /// Decodes the whole scan on one thread.
+    alone: &'a (dyn Fn(&mut Collector<'_>) -> Result<u32, DecodeError> + Sync),
+    /// How that ended.
+    warnings: Mutex<Result<u32, DecodeError>>,
+}
+
+/// Where a block of a unit is.
+struct UnitBlock {
+    slot: usize,
+    index: usize,
+    /// Blocks of its component across a unit, and its place among them.
+    across: usize,
+    bx: usize,
+    by: usize,
+}
+
 /// What the rendering threads share.
 struct Shared<'a, 'o> {
+    decoding: Option<Decoding<'a>>,
     layout: &'a Layout,
     frame: &'a Frame,
     /// Stored coefficients, when not streaming.
@@ -172,6 +200,25 @@ pub(crate) struct Collector<'a> {
     current: RowBlocks,
     recycled: Receiver<RowBlocks>,
     senders: Vec<Sender<Arc<RowBlocks>>>,
+    /// Rows before this one are with the bands already.
+    sent: usize,
+}
+
+impl Collector<'_> {
+    /// Hands a row to the bands that read it.
+    fn send(&mut self, row: usize, blocks: RowBlocks) {
+        assert_eq!(row, self.sent);
+        self.sent += 1;
+        let finished = Arc::new(blocks);
+        let band = row / self.bands.rows_per_band;
+        for neighbour in band.saturating_sub(1)..(band + 2).min(self.bands.count()) {
+            let rows = self.bands.rows(neighbour);
+            if self.layout.feed_rows(rows.start, rows.end).contains(&row) {
+                // A band whose thread gave up no longer listens.
+                let _ = self.senders[neighbour].send(Arc::clone(&finished));
+            }
+        }
+    }
 }
 
 impl BlockSink for Collector<'_> {
@@ -210,21 +257,22 @@ impl BlockSink for Collector<'_> {
         } else {
             RowBlocks::with_capacity(row + 1, self.capacity)
         };
-        let finished = Arc::new(std::mem::replace(&mut self.current, next));
-        let band = row / self.bands.rows_per_band;
-        for neighbour in band.saturating_sub(1)..(band + 2).min(self.bands.count()) {
-            let rows = self.bands.rows(neighbour);
-            if self.layout.feed_rows(rows.start, rows.end).contains(&row) {
-                // A band whose thread gave up no longer listens.
-                let _ = self.senders[neighbour].send(Arc::clone(&finished));
-            }
+        let finished = std::mem::replace(&mut self.current, next);
+        if row >= self.sent {
+            self.send(row, finished);
         }
     }
 }
 
 /// Feeds one MCU row from a [`RowBlocks`] to a renderer.
 #[inline(always)]
-fn feed_row(renderer: &mut Renderer<'_>, frame: &Frame, row: &RowBlocks) {
+fn feed_row(renderer: &mut Renderer<'_>, shared: &Shared<'_, '_>, row: &RowBlocks) {
+    let frame = shared.frame;
+    if let (Some(decoding), false) = (&shared.decoding, row.runs.is_empty()) {
+        feed_runs(renderer, shared, &decoding.blocks, row);
+        renderer.mcu_row_done(row.mcu_row);
+        return;
+    }
     let blocks = row.blocks.iter().zip(&row.supports).zip(&row.places);
     for ((block, &support), &place) in blocks {
         let index = (place >> 28) as usize;
@@ -234,6 +282,37 @@ fn feed_row(renderer: &mut Renderer<'_>, frame: &Frame, row: &RowBlocks) {
         renderer.block(index, bx, by, block, support);
     }
     renderer.mcu_row_done(row.mcu_row);
+}
+
+/// Feeds the units several threads decoded to a renderer.
+#[inline(always)]
+fn feed_runs(
+    renderer: &mut Renderer<'_>,
+    shared: &Shared<'_, '_>,
+    blocks: &[UnitBlock],
+    row: &RowBlocks,
+) {
+    let mut coefficients = [0i16; 64];
+    let mut ux = 0;
+    for run in &row.runs {
+        for unit in run.units.clone() {
+            for (i, b) in blocks.iter().enumerate() {
+                if !shared.layout.needed(b.index) {
+                    continue;
+                }
+                let (terms, support) = run.part.block(unit * blocks.len() + i);
+                for &term in terms {
+                    coefficients[(term & 63) as usize] = (term >> 16) as i16;
+                }
+                coefficients[0] = coefficients[0].wrapping_add(run.dc[b.slot]);
+                let v = shared.frame.components[b.index].v;
+                let (bx, by) = (ux * b.across + b.bx, row.mcu_row * v + b.by);
+                renderer.block(b.index, bx, by, &coefficients, support);
+                clear(&mut coefficients, support);
+            }
+            ux += 1;
+        }
+    }
 }
 
 /// Feeds one MCU row from stored coefficients to a renderer.
@@ -275,8 +354,9 @@ fn render_band(shared: &Shared<'_, '_>, job: BandJob<'_>) -> Result<(), DecodeEr
                     return Err(DecodeError::Truncated);
                 };
                 assert_eq!(row.mcu_row, expected);
-                feed_row(&mut renderer, shared.frame, &row);
-                if let Some(row) = Arc::into_inner(row)
+                feed_row(&mut renderer, shared, &row);
+                if row.runs.is_empty()
+                    && let Some(row) = Arc::into_inner(row)
                     && let Some(recycle) = &shared.recycle
                 {
                     let _ = recycle.send(row);
@@ -294,9 +374,42 @@ fn render_band(shared: &Shared<'_, '_>, job: BandJob<'_>) -> Result<(), DecodeEr
     Ok(())
 }
 
-/// Renders bands until none are left.
+impl Decoding<'_> {
+    /// Decodes parts of the scan until none are left.
+    #[inline(always)]
+    fn work(&self) {
+        while let Some(i) = self.split.take() {
+            let part = self.split.decode(i);
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let (joiner, collector) = &mut *state;
+            let joined = joiner.add(self.split, i, part, &mut |row, runs| {
+                if let Some(collector) = collector {
+                    let mut blocks = RowBlocks::with_capacity(row, 0);
+                    blocks.runs = runs;
+                    collector.send(row, blocks);
+                }
+            });
+            if joined == Joined::More {
+                continue;
+            }
+            // The bands see the end of their input when the collector goes.
+            let collector = collector.take();
+            drop(state);
+            if let (Joined::Failed, Some(mut collector)) = (joined, collector) {
+                let result = (self.alone)(&mut collector);
+                *self.warnings.lock().unwrap_or_else(PoisonError::into_inner) = result;
+            }
+        }
+    }
+}
+
+/// Decodes the scan, if that is left to all threads, and renders bands until
+/// none are left.
 #[inline(always)]
 fn work_generic(shared: &Shared<'_, '_>) {
+    if let Some(decoding) = &shared.decoding {
+        decoding.work();
+    }
     while let Some(job) = shared.next_job() {
         if let Err(error) = render_band(shared, job) {
             shared.fail(error);
@@ -379,6 +492,7 @@ where
     let (senders, receivers): (Vec<_>, Vec<_>) = (0..bands.count()).map(|_| channel()).unzip();
     let (recycle, recycled) = channel();
     let shared = Shared {
+        decoding: None,
         layout,
         frame,
         recycle: Some(recycle),
@@ -397,6 +511,7 @@ where
             recycled,
             current: RowBlocks::with_capacity(0, capacity),
             senders,
+            sent: 0,
         };
         let result = decode(&mut collector);
         // Closing the channels lets every band see the end of its input.
@@ -408,6 +523,78 @@ where
     })?;
     first_error(shared)?;
     Ok(warnings)
+}
+
+/// Like [`decode_streaming`] with all threads decoding `split` first.
+/// `decode` decodes the whole scan on one thread, if it comes to that.
+pub(crate) fn decode_split(
+    frame: &Frame,
+    layout: &Layout,
+    pixels: &mut [u8],
+    threads: usize,
+    simd: bool,
+    (scan, split): (&Scan, &Split<'_>),
+    decode: &(dyn Fn(&mut Collector<'_>) -> Result<u32, DecodeError> + Sync),
+) -> Result<u32, DecodeError> {
+    let bands = Bands::new(frame.mcus_y, threads);
+    let (senders, receivers): (Vec<_>, Vec<_>) = (0..bands.count()).map(|_| channel()).unzip();
+    let (recycle, recycled) = channel();
+    let collector = Collector {
+        layout,
+        frame,
+        bands,
+        capacity: row_capacity(frame, layout),
+        recycled,
+        current: RowBlocks::with_capacity(0, 0),
+        senders,
+        sent: 0,
+    };
+    let mut blocks = Vec::new();
+    for (slot, c) in scan.components.iter().enumerate() {
+        let index = c.index;
+        let (across, down) = if scan.interleaved() {
+            (frame.components[index].h, frame.components[index].v)
+        } else {
+            (1, 1)
+        };
+        blocks.extend((0..across * down).map(|i| UnitBlock {
+            slot,
+            index,
+            across,
+            bx: i % across,
+            by: i / across,
+        }));
+    }
+    let shared = Shared {
+        decoding: Some(Decoding {
+            split,
+            blocks,
+            state: Mutex::new((Joiner::new(split), Some(collector))),
+            alone: decode,
+            warnings: Mutex::new(Ok(0)),
+        }),
+        layout,
+        frame,
+        recycle: Some(recycle),
+        store: None,
+        queue: Mutex::new(jobs(layout, bands, pixels, receivers)),
+        error: Mutex::new(None),
+    };
+    std::thread::scope(|scope| {
+        spawn_helpers(scope, &shared, threads - 1, simd);
+        work(&shared, simd);
+    });
+    if let Some(decoding) = &shared.decoding {
+        let mut result = decoding
+            .warnings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let warnings = std::mem::replace(&mut *result, Ok(0))?;
+        drop(result);
+        first_error(shared)?;
+        return Ok(warnings);
+    }
+    first_error(shared).map(|()| 0)
 }
 
 /// Renders stored coefficients on `threads` threads, the calling one
@@ -422,6 +609,7 @@ pub(crate) fn render_stored(
 ) -> Result<(), DecodeError> {
     let bands = Bands::new(frame.mcus_y, threads);
     let shared = Shared {
+        decoding: None,
         layout,
         frame,
         recycle: None,

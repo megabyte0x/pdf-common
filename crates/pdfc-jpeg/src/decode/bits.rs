@@ -179,6 +179,33 @@ impl<'a> BitReader<'a> {
         self.position += 2;
     }
 
+    /// The place in the data of the next bit: its byte, and its number from
+    /// the top of that byte.
+    pub(crate) fn place(&self) -> (usize, u32) {
+        let real = self.count.saturating_sub(self.padding_bytes * 8);
+        let mut at = self.position;
+        for _ in 0..real.div_ceil(8) {
+            at -= 1;
+            // A stuffed zero goes with the byte before it.
+            if self.data[at] == 0 && at > 0 && self.data[at - 1] == 0xFF {
+                at -= 1;
+            }
+        }
+        (at, real.wrapping_neg() % 8)
+    }
+
+    /// Where the marker is that comes next, if no more than the padding of a
+    /// byte is left before it.
+    pub(crate) fn at_marker(&mut self) -> Option<usize> {
+        let (at, bit) = self.place();
+        let mut at = at + usize::from(bit > 0);
+        if bit > 0 && self.data[at - 1] == 0xFF {
+            at += 1;
+        }
+        let marker = *self.data.get(at + 1)?;
+        (self.data[at] == 0xFF && !matches!(marker, 0 | 0xFF)).then_some(at)
+    }
+
     /// The byte position from which marker parsing can continue.
     pub(crate) fn position(&self) -> usize {
         self.position
