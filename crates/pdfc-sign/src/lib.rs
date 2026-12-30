@@ -33,6 +33,9 @@
 //! | [`changes`] | What was changed in a file after a signature | ISO 32000-2 §12.8.2.2 |
 //! | [`encode`] | Writes DER, the signature container and timestamp requests | X.690, RFC 5652, RFC 3161 |
 //! | [`signing`] | Signs a PDF, timestamps it, adds validation data | ISO 32000-2 §12.8, `PAdES` |
+//! | [`field`] | Signature fields: what they lock and ask of the signer | ISO 32000-2 §12.7.5.5 |
+//! | [`attest`] | Usage rights and legal attestations | ISO 32000-2 §12.8.6 |
+//! | [`visible`] | What a signature shows on a page | ISO 32000-2 §12.7.5.5 |
 //!
 //! # What is not checked
 //!
@@ -40,8 +43,7 @@
 //! processed: a path through a certificate that marks one of them critical
 //! is refused ([`chain::ChainError::UnhandledCriticalExtension`]).
 //! Nothing is fetched from a network: revocation information comes from
-//! the file or from the caller. Field locks and seed values of signature
-//! fields are not read.
+//! the file or from the caller.
 //!
 //! # Limits
 //!
@@ -51,17 +53,23 @@
 //! input.
 
 pub mod algorithm;
+pub mod attest;
 pub mod chain;
 pub mod changes;
 pub mod cms;
 pub mod der;
 pub mod encode;
+pub mod field;
+mod file;
 pub mod oid;
 pub mod pdf;
 pub mod revocation;
 pub mod signing;
 pub mod tsp;
+pub mod visible;
 pub mod x509;
+
+pub use file::PdfFile;
 
 /// Why something could not be read, or what a check found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +93,11 @@ pub enum SignError {
     /// The signer's certificate is not the one the signature commits to
     /// (the ESS signing certificate attribute).
     SigningCertificateMismatch,
+    /// The signature field asks for something that the signature would not
+    /// keep to; the text says what (see [`field::SeedValues`]).
+    SeedValue(&'static str),
+    /// The file is encrypted and the password given does not open it.
+    Password,
 }
 
 impl std::fmt::Display for SignError {
@@ -100,6 +113,8 @@ impl std::fmt::Display for SignError {
             Self::SigningCertificateMismatch => {
                 f.write_str("the signer's certificate is not the one the signature names")
             }
+            Self::Password => f.write_str("the password does not open the file"),
+            Self::SeedValue(what) => write!(f, "the signature field restricts {what}"),
         }
     }
 }

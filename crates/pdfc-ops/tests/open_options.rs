@@ -7,8 +7,8 @@ mod common;
 
 use common::{PageSpec, content_text, dict, finish, flat_document, flat_pdf, int_array, name};
 use pdfc_core::{
-    Document, EncryptionAlgorithm, EncryptionSettings, Object, PasswordKind, Permissions,
-    StringFormat, XrefRecovery,
+    CertificateEncryption, Document, EncryptionAlgorithm, EncryptionSettings, Object, PasswordKind,
+    Permissions, StringFormat, XrefRecovery,
 };
 use pdfc_ops::OpsError;
 use pdfc_ops::doc::{
@@ -683,5 +683,72 @@ fn older_algorithms_use_the_password_bytes_as_given() {
             doc::open_with_password(&bytes, b"a1").is_err(),
             "{algorithm:?}"
         );
+    }
+}
+
+/// The test files of pdfc-core for certificates (see its `generate.py`).
+fn for_certificates(name: &str) -> Vec<u8> {
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pdfc-core/tests/data/recipients/"
+    );
+    std::fs::read(format!("{folder}{name}")).unwrap()
+}
+
+#[test]
+fn a_file_for_certificates_opens_with_one() {
+    let file = for_certificates("old-rc2.pdf");
+    let alice = for_certificates("alice.der");
+    assert!(doc::open(&file).is_err());
+    assert!(doc::open_with_password(&file, b"").is_err());
+    let nobody = for_certificates("signer.der");
+    let refused = doc::open_with_certificate(&file, &nobody, &mut |_| None);
+    let reason = "the certificate is not among the recipients";
+    assert!(matches!(refused, Err(OpsError::Unsupported(why)) if why == reason));
+    // The container of this file has a key that anyone can guess.
+    let mut keys = 0;
+    let document = doc::open_with_certificate(&file, &alice, &mut |key| {
+        assert_eq!(key.encrypted.len(), 256);
+        keys += 1;
+        Some((1..=16).collect())
+    });
+    let document = document.unwrap();
+    assert_eq!((keys, document.page_ids().len()), (1, 1));
+
+    // Nothing to decrypt.
+    let plain = two_page_doc().save();
+    let document = doc::open_with_certificate(&plain, &alice, &mut |_| None).unwrap();
+    assert_eq!(document.page_ids().len(), 2);
+}
+
+#[test]
+fn a_file_for_certificates_is_saved_with_its_extensions() {
+    let alice = for_certificates("alice.der");
+    let mut settings = CertificateEncryption::aes256(&[&alice]);
+    settings.seed = Some(b"open options".to_vec());
+    let mut document = two_page_doc();
+    let first = doc::save_encrypted_for(&document, &settings).unwrap();
+    assert!(Document::load(&first).unwrap().is_encrypted());
+
+    settings.algorithm = EncryptionAlgorithm::Aes256Gcm;
+    settings.integrity_check = true;
+    let refused = doc::save_encrypted_for(&document, &settings);
+    assert!(matches!(refused, Err(OpsError::Invalid(_))), "PDF 1.7");
+    document.set_version("2.0").unwrap();
+    let second = doc::save_encrypted_for(&document, &settings).unwrap();
+    // What can be seen without the key keeps to the model.
+    for file in [first, second] {
+        let locked = Document::load(&file).unwrap();
+        let report = pdfc_check::check(&locked, &pdfc_check::Options::default());
+        assert!(report.still_encrypted);
+        let errors: Vec<String> = report
+            .findings
+            .iter()
+            .filter(|finding| finding.kind.severity() == pdfc_check::Severity::Error)
+            // The catalog is in an object stream, which stays shut.
+            .filter(|finding| finding.key != "Root")
+            .map(|finding| format!("{finding:?}").chars().take(300).collect())
+            .collect();
+        assert!(errors.is_empty(), "{errors:#?}");
     }
 }

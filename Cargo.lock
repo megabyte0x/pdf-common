@@ -1973,6 +1973,7 @@ dependencies = [
  "pdfc-core",
  "pdfc-crypto",
  "pdfc-encoding",
+ "pdfc-ops",
 ]
 
 [[package]]

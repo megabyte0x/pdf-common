@@ -18,9 +18,11 @@ use std::ops::Range;
 use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use pdfc_crypto::hash::{HashAlgorithm, Hasher};
 
-use crate::SignError;
 use crate::encode::{SignerIdentity, content_digest, signed_attributes, signed_data};
+use crate::field::{FieldLock, Locked, signature_fields};
 use crate::pdf::{security_store, signatures};
+use crate::visible::{Spot, Visible, appearance, tag_widget, tooltip};
+use crate::{PdfFile, SignError};
 
 /// Bytes reserved for a signature container when the caller does not
 /// say: enough for a signer with a chain of three RSA-4096 certificates
@@ -35,9 +37,10 @@ const RANGE_PLACEHOLDER: i64 = 9_999_999_999;
 /// What to put in the signature dictionary and its field.
 #[derive(Debug, Clone)]
 pub struct SigningOptions<'a> {
-    /// The name of the signature field. An empty signature field of that
-    /// name is filled in; otherwise an invisible one is added to the first
-    /// page.
+    /// The full name of the signature field. An empty signature field of
+    /// that name is filled in, and what it asks of its signer is kept to
+    /// (see [`crate::field`]); otherwise an invisible one is added to the
+    /// first page.
     pub field_name: &'a str,
     /// The signer's name as the signature dictionary states it (`/Name`).
     pub signer_name: Option<&'a str>,
@@ -128,14 +131,6 @@ fn structure<T>(result: pdfc_core::Result<T>) -> Result<T, SignError> {
     result.map_err(|_| SignError::Malformed("document structure"))
 }
 
-/// Why no revision could be appended, in this crate's terms.
-fn append_error(error: &pdfc_core::Error) -> SignError {
-    match error {
-        pdfc_core::Error::Unsupported(what) => SignError::Unsupported(what),
-        _ => SignError::Malformed("PDF that does not load"),
-    }
-}
-
 /// A dictionary reached from object `id` through direct dictionaries.
 fn dict_mut<'d, 'a>(
     document: &'d mut Document<'a>,
@@ -207,8 +202,9 @@ fn text(value: &str) -> Object<'static> {
     )
 }
 
-/// A PDF date in UTC for seconds since 1970.
-fn pdf_date(seconds: i64) -> String {
+/// Year, month, day, hour, minute and second in UTC for seconds since
+/// 1970.
+pub(crate) fn civil_time(seconds: i64) -> [i64; 6] {
     let days = seconds.div_euclid(86_400);
     let second_of_day = seconds.rem_euclid(86_400);
     // Days to a civil date (the algorithm of Howard Hinnant).
@@ -226,12 +222,20 @@ fn pdf_date(seconds: i64) -> String {
         month_index - 9
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!(
-        "D:{year:04}{month:02}{day:02}{:02}{:02}{:02}Z",
+    [
+        year,
+        month,
+        day,
         second_of_day / 3600,
         second_of_day % 3600 / 60,
-        second_of_day % 60
-    )
+        second_of_day % 60,
+    ]
+}
+
+/// A PDF date in UTC for seconds since 1970.
+fn pdf_date(seconds: i64) -> String {
+    let [year, month, day, hour, minute, second] = civil_time(seconds);
+    format!("D:{year:04}{month:02}{day:02}{hour:02}{minute:02}{second:02}Z")
 }
 
 /// The catalog's object number.
@@ -256,6 +260,19 @@ fn declare_extension(document: &mut Document<'_>, catalog: ObjectId) -> Result<(
         extensions.set("ESIC", level);
     }
     Ok(())
+}
+
+/// Lists the field and widget `field` in the form and on `page`.
+pub(crate) fn place_widget(
+    document: &mut Document<'_>,
+    page: ObjectId,
+    field: ObjectId,
+) -> Result<(), SignError> {
+    let mut form: Place<'_> = (catalog_id(document)?, Vec::new());
+    enter(document, &mut form, b"AcroForm")?;
+    push_item(document, &form, b"Fields", Object::Reference(field))?;
+    let page: Place<'_> = (page, Vec::new());
+    push_item(document, &page, b"Annots", Object::Reference(field))
 }
 
 /// The top-level field named `name`, when the form has one.
@@ -290,32 +307,112 @@ fn find_field(document: &Document<'_>, name: &str) -> Option<ObjectId> {
 /// [`SignError::Malformed`] when the file does not load or its form
 /// cannot take the field, when the field already holds a signature, or
 /// when a certification is asked of a document that is already signed;
+/// [`SignError::SeedValue`] when the field asks for something else;
 /// [`SignError::Unsupported`] when no revision can be appended to the
-/// file (see [`Document::save_incremental`]); [`SignError::TooLarge`]
+/// file (see [`Document::save_incremental`]) or when it has an
+/// integrity code; [`SignError::Password`] when it is encrypted and its
+/// password is not the one given (see [`PdfFile`]); [`SignError::TooLarge`]
 /// past [`RESERVED_MAX`].
-pub fn prepare(
-    original: &[u8],
+pub fn prepare<'f>(
+    original: impl Into<PdfFile<'f>>,
     options: &SigningOptions<'_>,
     document_timestamp: bool,
 ) -> Result<Prepared, SignError> {
+    prepare_with(
+        original.into(),
+        options,
+        document_timestamp,
+        &Signing::default(),
+    )
+}
+
+/// What else is known about a signature while its revision is prepared.
+#[derive(Clone, Copy, Default)]
+struct Signing<'s> {
+    visible: Option<&'s Visible<'s>>,
+    /// The signer and whether the signature gets a timestamp, when this
+    /// crate makes the whole signature.
+    signer: Option<(&'s SignerIdentity<'s>, bool)>,
+}
+
+/// As [`prepare`] for a signature that is shown on a page.
+///
+/// A new field is put at [`Visible::place`]. In a tagged document it gets
+/// a tag after everything else in the reading order, unless the document is
+/// signed already: other programs would take the changed tags for tampering
+/// with the earlier signature. An accessible document that several people
+/// sign needs its empty signature fields, with their tags, before the first
+/// signature. A field that is already there keeps its rectangle; when it
+/// has none, a place is needed.
+///
+/// # Errors
+/// As for [`prepare`]; also [`SignError::Malformed`] for a place outside
+/// the document or without an area and for a look that is no usable PDF
+/// page, [`SignError::Unsupported`] for text the font does not have, and
+/// [`SignError::TooLarge`] for text that does not fit its rectangle.
+pub fn prepare_visible<'f>(
+    original: impl Into<PdfFile<'f>>,
+    options: &SigningOptions<'_>,
+    visible: &Visible<'_>,
+) -> Result<Prepared, SignError> {
+    let signing = Signing {
+        visible: Some(visible),
+        ..Signing::default()
+    };
+    prepare_with(original.into(), options, false, &signing)
+}
+
+fn prepare_with(
+    original: PdfFile<'_>,
+    options: &SigningOptions<'_>,
+    document_timestamp: bool,
+    signing: &Signing<'_>,
+) -> Result<Prepared, SignError> {
+    let visible = signing.visible;
     if options.reserved == 0 || options.reserved > RESERVED_MAX {
         return Err(SignError::TooLarge("space reserved for the signature"));
     }
-    let mut document =
-        Document::load(original).map_err(|_| SignError::Malformed("PDF that does not load"))?;
+    let mut document = original.load()?;
+    original.refuse_code(&document)?;
     let catalog = catalog_id(&document)?;
     let certification = options.certification.filter(|_| !document_timestamp);
+    let signed_before = !signatures(&document).is_empty();
     if let Some(permission) = certification {
         if !(1..=3).contains(&permission) {
             return Err(SignError::Malformed(
                 "certification permission outside 1 to 3",
             ));
         }
-        if !signatures(&document).is_empty() {
+        if signed_before {
             return Err(SignError::Malformed(
                 "certification of a document already signed",
             ));
         }
+    }
+
+    // The field, when it is there already, may restrict its signer and
+    // lock other fields.
+    let mut target = signature_fields(&document)
+        .into_iter()
+        .find(|field| field.name == options.field_name);
+    let mut lock = None;
+    if let Some(field) = &mut target
+        && !document_timestamp
+    {
+        if let Some(seed) = &field.seed {
+            let (identity, stamped) = signing.signer.unzip();
+            seed.check(options, identity, stamped)?;
+            if seed.lock_document.as_ref().and_then(|lock| lock.value) == Some(true) {
+                let lock = field.lock.get_or_insert(FieldLock {
+                    fields: Locked::All,
+                    permission: None,
+                });
+                lock.permission = Some(1);
+                let dictionary = lock.dictionary();
+                dict_mut(&mut document, field.object, &[])?.set("Lock", dictionary);
+            }
+        }
+        lock = field.lock.take();
     }
 
     let mut value = Dictionary::with_capacity(12);
@@ -358,61 +455,86 @@ pub fn prepare(
             }
         }
     }
+    let mut references = Vec::new();
+    let mut transform = |method: &str, parameters: Dictionary<'static>| {
+        let mut reference = Dictionary::with_capacity(4);
+        reference.set("Type", Object::name("SigRef"));
+        reference.set("TransformMethod", Object::name(method));
+        reference.set("TransformParams", parameters);
+        if method == "FieldMDP" {
+            // Asked for with this method: what is compared.
+            reference.set("Data", catalog);
+        }
+        references.push(Object::Dictionary(reference));
+    };
     if let Some(permission) = certification {
         let mut parameters = Dictionary::with_capacity(3);
         parameters.set("Type", Object::name("TransformParams"));
         parameters.set("P", i64::from(permission));
         parameters.set("V", Object::name("1.2"));
-        let mut reference = Dictionary::with_capacity(3);
-        reference.set("Type", Object::name("SigRef"));
-        reference.set("TransformMethod", Object::name("DocMDP"));
-        reference.set("TransformParams", parameters);
-        value.set(
-            "Reference",
-            Object::Array(vec![Object::Dictionary(reference)]),
-        );
+        transform("DocMDP", parameters);
+    }
+    if let Some(lock) = &lock {
+        transform("FieldMDP", lock.transform());
+    }
+    if !references.is_empty() {
+        value.set("Reference", Object::Array(references));
     }
     let value = document.add_object(value);
 
-    if let Some(field) = find_field(&document, options.field_name) {
-        let dict = dict_mut(&mut document, field, &[])?;
-        let is_signature_field = dict
-            .get_optional(b"FT")
-            .and_then(|kind| kind.as_name().ok())
-            == Some(b"Sig");
-        if !is_signature_field || dict.has(b"V") {
-            return Err(SignError::Malformed(
+    if target.is_some() || find_field(&document, options.field_name).is_some() {
+        let field = target
+            .filter(|field| !field.signed)
+            .ok_or(SignError::Malformed(
                 "field that is signed or not a signature field",
-            ));
+            ))?
+            .object;
+        dict_mut(&mut document, field, &[])?.set("V", value);
+        if let Some(visible) = visible {
+            show_in_field(&mut document, field, visible)?;
         }
-        dict.set("V", value);
     } else {
-        let page = document
-            .page_ids()
-            .first()
-            .copied()
-            .ok_or(SignError::Malformed("document without pages"))?;
+        let spot = match visible {
+            Some(visible) => {
+                let place = visible.place;
+                let place = place.ok_or(SignError::Malformed("place for a new signature field"))?;
+                Some(Spot::at(&document, place)?)
+            }
+            None => None,
+        };
+        let page = match &spot {
+            Some((page, _)) => *page,
+            None => document
+                .page_ids()
+                .first()
+                .copied()
+                .ok_or(SignError::Malformed("document without pages"))?,
+        };
         let mut field = Dictionary::with_capacity(8);
         field.set("Type", Object::name("Annot"));
         field.set("Subtype", Object::name("Widget"));
         field.set("FT", Object::name("Sig"));
         field.set("T", text(options.field_name));
         field.set("V", value);
-        field.set("Rect", Object::Array(vec![Object::Integer(0); 4]));
-        // Print and locked: an invisible widget that still prints as
-        // nothing and cannot be moved.
+        if let (Some(visible), Some((_, spot))) = (visible, &spot) {
+            field.set("Rect", spot.rect_object());
+            let looks = appearance(&mut document, spot, visible.look)?;
+            field.set("AP", looks);
+            field.set("TU", tooltip(visible, options));
+        } else {
+            field.set("Rect", Object::Array(vec![Object::Integer(0); 4]));
+        }
+        // Print and locked: it cannot be moved, and an invisible widget
+        // prints as nothing.
         field.set("F", 132);
         field.set("P", page);
         let field = document.add_object(field);
-        let mut form: Place<'_> = (catalog, Vec::new());
-        enter(&mut document, &mut form, b"AcroForm")?;
-        push_item(&mut document, &form, b"Fields", Object::Reference(field))?;
-        push_item(
-            &mut document,
-            &(page, Vec::new()),
-            b"Annots",
-            Object::Reference(field),
-        )?;
+        place_widget(&mut document, page, field)?;
+        // Programs that check an earlier signature take a change of the
+        // tags for tampering, so a signed document keeps its tags.
+        if spot.is_some() && !signed_before {
+            tag_widget(&mut document, page, field);
+        }
     }
     let mut form: Place<'_> = (catalog, Vec::new());
     enter(&mut document, &mut form, b"AcroForm")?;
@@ -425,11 +547,56 @@ pub fn prepare(
     }
     declare_extension(&mut document, catalog)?;
 
-    let mut file = document
-        .save_incremental(original)
-        .map_err(|error| append_error(&error))?;
-    let gap = place_byte_range(&mut file, original.len(), options.reserved)?;
+    let mut file = original.append(&document)?;
+    let gap = place_byte_range(&mut file, original.bytes.len(), options.reserved)?;
     Ok(Prepared { file, gap })
+}
+
+/// Draws a signature in the field `field`, which is there already.
+fn show_in_field(
+    document: &mut Document<'_>,
+    field: ObjectId,
+    visible: &Visible<'_>,
+) -> Result<(), SignError> {
+    // A field and its one widget share a dictionary, or the widget is the
+    // field's kid.
+    let dict = structure(document.get_dictionary(field))?;
+    let widget = match dict.get_deref(b"Kids", document).and_then(Object::as_array) {
+        Ok(kids) => kids
+            .first()
+            .and_then(|kid| kid.as_reference().ok())
+            .ok_or(SignError::Malformed("document structure"))?,
+        Err(_) => field,
+    };
+    let own = Spot::of_widget(document, widget);
+    let (spot, moved) = match (own, visible.place) {
+        (Ok(spot), _) => (spot, false),
+        (Err(_), Some(place)) => {
+            let (page, spot) = Spot::at(document, place)?;
+            let on = structure(document.get_dictionary(widget))?.get(b"P");
+            if on.and_then(Object::as_reference).ok() != Some(page) {
+                return Err(SignError::Malformed("signature field on another page"));
+            }
+            (spot, true)
+        }
+        (Err(error), None) => return Err(error),
+    };
+    let looks = appearance(document, &spot, visible.look)?;
+    let widget = dict_mut(document, widget, &[])?;
+    widget.set("AP", looks);
+    if moved {
+        widget.set("Rect", spot.rect_object());
+    }
+    // Shown and printed: neither invisible, hidden nor kept off screen.
+    let flags = widget.get(b"F").and_then(Object::as_i64).unwrap_or(0);
+    let shown = flags & !0b10_0011 | 0b100;
+    if shown != flags {
+        widget.set("F", shown);
+    }
+    if let Some(text) = visible.tooltip {
+        widget.set("TU", self::text(text));
+    }
+    Ok(())
 }
 
 /// The offset of `needle` in `haystack` when it occurs exactly once.
@@ -494,16 +661,61 @@ pub type Timestamper<'c> = dyn FnMut(HashAlgorithm, &[u8]) -> Result<Vec<u8>, Si
 /// # Errors
 /// What [`prepare`], the closures and [`Prepared::finish`] return, and
 /// [`SignError::Unsupported`] for a scheme this crate does not write.
-pub fn sign(
-    original: &[u8],
+pub fn sign<'f>(
+    original: impl Into<PdfFile<'f>>,
     options: &SigningOptions<'_>,
+    identity: &SignerIdentity<'_>,
+    signer: &mut Signer<'_>,
+    timestamper: Option<&mut Timestamper<'_>>,
+) -> Result<Vec<u8>, SignError> {
+    sign_with(
+        original.into(),
+        options,
+        None,
+        identity,
+        signer,
+        timestamper,
+    )
+}
+
+/// As [`sign`], for a signature that is shown on a page.
+///
+/// # Errors
+/// As for [`sign`] and [`prepare_visible`].
+pub fn sign_visible<'f>(
+    original: impl Into<PdfFile<'f>>,
+    options: &SigningOptions<'_>,
+    visible: &Visible<'_>,
+    identity: &SignerIdentity<'_>,
+    signer: &mut Signer<'_>,
+    timestamper: Option<&mut Timestamper<'_>>,
+) -> Result<Vec<u8>, SignError> {
+    let visible = Some(visible);
+    sign_with(
+        original.into(),
+        options,
+        visible,
+        identity,
+        signer,
+        timestamper,
+    )
+}
+
+fn sign_with(
+    original: PdfFile<'_>,
+    options: &SigningOptions<'_>,
+    visible: Option<&Visible<'_>>,
     identity: &SignerIdentity<'_>,
     signer: &mut Signer<'_>,
     timestamper: Option<&mut Timestamper<'_>>,
 ) -> Result<Vec<u8>, SignError> {
     // Refuse an unusable scheme before anything is appended or signed.
     crate::encode::signature_identifier(&identity.scheme)?;
-    let prepared = prepare(original, options, false)?;
+    let signing = Signing {
+        visible,
+        signer: Some((identity, timestamper.is_some())),
+    };
+    let prepared = prepare_with(original, options, false, &signing)?;
     let digest = prepared.digest(content_digest(&identity.scheme));
     let attributes = signed_attributes(identity, &digest)?;
     let signature = signer(&attributes)?;
@@ -528,8 +740,8 @@ pub fn sign(
 ///
 /// # Errors
 /// What [`prepare`], `authority` and [`Prepared::finish`] return.
-pub fn timestamp_document(
-    original: &[u8],
+pub fn timestamp_document<'f>(
+    original: impl Into<PdfFile<'f>>,
     options: &SigningOptions<'_>,
     hash: HashAlgorithm,
     authority: &mut Timestamper<'_>,
@@ -560,13 +772,14 @@ pub struct ValidationData<'a> {
 ///
 /// # Errors
 /// [`SignError::Malformed`] when the file does not load;
-/// [`SignError::Unsupported`] when no revision can be appended to it.
-pub fn add_validation_data(
-    original: &[u8],
+/// [`SignError::Unsupported`] when no revision can be appended to it;
+/// [`SignError::Password`] when the password does not open it.
+pub fn add_validation_data<'f>(
+    original: impl Into<PdfFile<'f>>,
     data: &ValidationData<'_>,
 ) -> Result<Vec<u8>, SignError> {
-    let mut document =
-        Document::load(original).map_err(|_| SignError::Malformed("PDF that does not load"))?;
+    let original = original.into();
+    let mut document = original.load()?;
     let catalog = catalog_id(&document)?;
     let stored = security_store(&document);
     let mut added = false;
@@ -589,15 +802,13 @@ pub fn add_validation_data(
         }
     }
     if !added {
-        return Ok(original.to_vec());
+        return Ok(original.bytes.to_vec());
     }
     let mut store: Place<'_> = (catalog, Vec::new());
     enter(&mut document, &mut store, b"DSS")?;
     dict_mut(&mut document, store.0, &store.1)?.set("Type", Object::name("DSS"));
     declare_extension(&mut document, catalog)?;
-    document
-        .save_incremental(original)
-        .map_err(|error| append_error(&error))
+    original.append(&document)
 }
 
 #[cfg(test)]
