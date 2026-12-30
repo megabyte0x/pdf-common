@@ -435,6 +435,9 @@ impl Tape {
     fn repeat(&mut self, form: &Form, data: &[u8], mut at: usize, stop: usize) -> usize {
         let len = form.least.len();
         let mut values = [0.0; NUMBERS_MAX];
+        // All records share the names of the first: other threads count them
+        // too, and would wait for each other.
+        let objs = self.objs.len() as u32;
         while at < stop
             && let Some(record) = data.get(at..at + len + MARGIN_BYTES)
             && form.fits(&record[..len])
@@ -442,14 +445,17 @@ impl Tape {
             for (v, n) in values.iter_mut().zip(&form.numbers) {
                 *v = n.read(record);
             }
-            self.add(form, record, &values);
+            if self.objs.len() == objs as usize {
+                self.objs.extend_from_slice(&form.objs);
+            }
+            self.add(form, record, &values, objs);
             at += len;
         }
         at
     }
 
     #[inline(always)]
-    fn add(&mut self, form: &Form, record: &[u8], values: &[f64; NUMBERS_MAX]) {
+    fn add(&mut self, form: &Form, record: &[u8], values: &[f64; NUMBERS_MAX], first_obj: u32) {
         for step in &form.steps {
             match *step {
                 Step::Shape { verbs, points } => {
@@ -501,14 +507,13 @@ impl Tape {
                     nums,
                     objs,
                 } => {
-                    let from = [self.nums.len() as u32, self.objs.len() as u32];
+                    let from = self.nums.len() as u32;
                     self.nums.extend_from_slice(part(values, nums));
-                    self.objs.extend_from_slice(part(&form.objs, objs));
                     self.ops.push(Op::Word {
                         word,
                         len,
-                        nums: [from[0], self.nums.len() as u32],
-                        objs: [from[1], self.objs.len() as u32],
+                        nums: [from, self.nums.len() as u32],
+                        objs: objs.map(|i| first_obj + u32::from(i)),
                     });
                 }
             }
@@ -520,7 +525,7 @@ impl Tape {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use crate::tape::Tape;
+    use crate::tape::{Op, Tape};
     use std::fmt::Write;
 
     struct Dice(u64);
@@ -593,13 +598,26 @@ mod tests {
         let mut tape = Tape::default();
         tape.alike.trust = trust;
         let end = tape.read(data, 0, usize::MAX, false);
-        let mut s = format!("{end:?} {:?}", tape.rest);
+        // Records share their names, so it is not told where those lie.
+        let left = &tape.objs[tape.rest[1]..];
+        let mut s = format!("{end:?} {:?} {left:?}", tape.rest[0]);
         let forms = usize::from(tape.alike.ready);
         for op in &tape.ops {
-            write!(s, "\n{op:?}").unwrap();
+            if let Op::Word {
+                word,
+                len,
+                nums,
+                objs,
+            } = op
+            {
+                let objs = &tape.objs[objs[0] as usize..objs[1] as usize];
+                write!(s, "\n{word:?} {len} {nums:?} {objs:?}").unwrap();
+            } else {
+                write!(s, "\n{op:?}").unwrap();
+            }
         }
         let bits: Vec<u64> = tape.nums.iter().map(|v| v.to_bits()).collect();
-        write!(s, "\n{bits:?} {:?} {:?}", tape.objs, tape.bytes).unwrap();
+        write!(s, "\n{bits:?} {:?}", tape.bytes).unwrap();
         write!(s, "\n{:?} {:?} {:?}", tape.parts, tape.runs, tape.tracer).unwrap();
         (s, forms)
     }
