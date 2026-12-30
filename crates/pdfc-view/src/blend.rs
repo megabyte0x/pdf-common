@@ -218,6 +218,29 @@ pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32, coat: u
     }
 }
 
+/// One color over a row of bytes, by coverage. What rounding takes from a
+/// byte is kept in `lost`, in parts of 256, for the next coat.
+pub(crate) fn exact_rgb(dst: &mut [u8], lost: &mut [i8], cov: &[f32], c: Rgb, alpha: f32) {
+    let c = c.map(|v| v.clamp(0.0, 1.0) * 255.0);
+    for ((d, l), a) in dst
+        .chunks_exact_mut(3)
+        .zip(lost.chunks_exact_mut(3))
+        .zip(cov)
+    {
+        let k = (a * alpha).min(1.0);
+        if k <= 0.0 {
+            continue;
+        }
+        for i in 0..3 {
+            let v = f32::from(d[i]) + f32::from(l[i]) * (1.0 / 256.0);
+            let v = v + (c[i] - v) * k;
+            let whole = (v + 0.5) as i32 as u8;
+            d[i] = whole;
+            l[i] = ((v - f32::from(whole)) * 256.0) as i32 as i8;
+        }
+    }
+}
+
 /// A color to paint bytes with.
 pub(crate) struct Ink {
     bytes: [u8; RUN * 3],
