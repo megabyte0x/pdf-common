@@ -35,7 +35,7 @@ def GREY(j, n): return WHERE.get(j, {}).get(n)
 WHERE = {}
 def run(*a):
     r = subprocess.run([sys.executable, *a], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    say(' '.join(a)); print('\n'.join(r.stdout.splitlines()[-40:]), flush=True)
+    say(' '.join(a)); print('\n'.join([l for l in r.stdout.splitlines() if ' bien ' not in l or '%' in l][-60:]), flush=True)
 only = os.environ.get('ONLY', 'features text pdfjs surprise').split()
 if 'features' in only:
     run('conforme.py', 'todos', '--semilla', str(SEED)); run('medir/conformidad.py', 'medir', '--lectores', *READERS)

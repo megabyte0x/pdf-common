@@ -6,7 +6,7 @@ REV=3e543aaf
 [ "$(cat $ARENA/.rev 2>/dev/null)" = $REV ] || { mkdir -p $ARENA; git init -q $ARENA; git -C $ARENA fetch -q --depth 1 https://github.com/devruso-php-caca/pdf-arena.git 3e543aaf1645747d1cec504ecb688acbaf247a24; git -C $ARENA -c advice.detachedHead=false checkout -q -f FETCH_HEAD; echo $REV > $ARENA/.rev; }
 cp crates/pdfc-arena/entry/pdf-common.json $ARENA/medir/contrincantes/
 [ -x $PY ] || python3 -m venv target/pdf-arena/venv
-$PY -m pip install -q numpy pypdfium2 fonttools 2>&1 | tail -1
+$PY -m pip install -q numpy pypdfium2 fonttools pillow 2>&1 | tail -1
 BIN=$ARENA/lectores/bin; AD=$ARENA/medir/adaptadores; mkdir -p $BIN $L; cd $L
 [ -f mupdf/build/release/libmupdf.a ] || { git clone -q --depth 1 --branch 1.28.7 --recurse-submodules --shallow-submodules https://github.com/ArtifexSoftware/mupdf.git; make -C mupdf -j3 build=release libs >/tmp/mu.log 2>&1 || tail -5 /tmp/mu.log; }
 cc -O2 -I $AD -I mupdf/include $AD/mupdf.c mupdf/build/release/libmupdf.a mupdf/build/release/libmupdf-third.a -lm -o $BIN/mupdf
@@ -18,7 +18,7 @@ cp $D/libpdfium.dylib $BIN/; install_name_tool -id @rpath/libpdfium.dylib $BIN/l
 cc -O2 -I $AD -I pdfium/public $AD/pdfium.c $BIN/libpdfium.dylib -Wl,-rpath,$BIN -o $BIN/pdfium
 swiftc -O $AD/pdfkit.swift -o $BIN/pdfkit 2>&1 | grep error
 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install -q poppler pkgconf >/tmp/brew.log 2>&1 || tail -5 /tmp/brew.log
-c++ -O2 -std=c++20 -I $AD $AD/poppler.cpp $(pkg-config --cflags --libs poppler-cpp) -o $BIN/poppler
+c++ -O2 -std=c++20 -I $AD $AD/poppler.cpp $(pkg-config --cflags --libs poppler-cpp fontconfig) -o $BIN/poppler
 cd $R
 export CARGO_TARGET_DIR=$R/target/pdf-arena/build RUSTFLAGS="-C target-cpu=native"
 cargo build --release --locked -p pdfc-arena 2>&1 | tail -1
