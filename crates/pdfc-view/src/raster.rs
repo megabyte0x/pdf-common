@@ -790,11 +790,14 @@ impl Raster {
         self.steps.clear();
         self.steps.resize(w + 2, 0);
         let edges = self.live.len() + self.pending.len();
-        let cuts = self.cuts(if edges < GRID_EDGES_MANY {
-            GRID_CUTS
+        let mut all = self.live.iter().chain(&self.pending);
+        let cuts = if all.all(|e| e.slope == 0.0 && e.top <= top && e.bottom >= top + 1.0) {
+            1 // every line through the row is the same
+        } else if edges < GRID_EDGES_MANY {
+            self.cuts(GRID_CUTS)
         } else {
-            GRID_CUTS / 8
-        });
+            self.cuts(GRID_CUTS / 8)
+        };
         let h = 1.0 / cuts as f32;
         for k in 0..cuts {
             let y = top + (k as f32 + 0.5) * h;
