@@ -11,6 +11,7 @@ use crate::sync::lock;
 use crate::tape::{End, Tape};
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -23,17 +24,34 @@ const PIECES_MAX: usize = 96;
 /// Streams decoded at the same time.
 const STREAMS_AHEAD: usize = 4;
 
+/// Bytes of contents that lie in a larger buffer.
+#[derive(Debug, Default)]
+pub(crate) struct Chunk {
+    buffer: Vec<u8>,
+    within: Range<usize>,
+}
+
+impl Chunk {
+    fn new(buffer: Vec<u8>) -> Self {
+        let within = 0..buffer.len();
+        Self { buffer, within }
+    }
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.buffer[self.within.clone()]
+    }
+}
+
 /// Contents in pieces: the bytes, what was read from them, and why reading
 /// stopped.
 #[derive(Debug)]
 pub(crate) struct Piece {
-    pub(crate) data: Vec<u8>,
+    pub(crate) data: Chunk,
     pub(crate) tape: Tape,
     pub(crate) end: End,
 }
 
 enum Slot {
-    Raw(Vec<u8>),
+    Raw(Chunk),
     // A thread is reading it.
     Taken,
     Read(Box<Piece>),
@@ -117,23 +135,40 @@ impl Feed {
             let Some(s) = self.streams.get(i) else {
                 return;
             };
-            let mut rest: Vec<u8> = Vec::new();
-            filter::decode_parts(doc, s, max, &mut |bytes: &[u8]| {
-                for part in bytes.chunks(PIECE_BYTES / 4) {
+            let mut pieces = Pieces {
+                feed: self,
+                stream: i,
+                rest: Vec::new(),
+                count: 0,
+            };
+            let done = filter::decode_buffers(doc, s, max, &mut pieces);
+            let Pieces {
+                mut rest, count, ..
+            } = pieces;
+            // What came before the damage is the same however it is decoded.
+            let mut skip = if done { usize::MAX } else { count };
+            let mut slowly = |bytes: &[u8]| {
+                let known = skip.min(bytes.len());
+                skip -= known;
+                for part in bytes[known..].chunks(PIECE_BYTES / 4) {
                     rest.extend_from_slice(part);
                     if rest.len() >= PIECE_BYTES
                         && let Some(at) = cut(&rest)
                     {
                         let mut new = self.buffer();
+                        new.clear();
                         new.extend_from_slice(&rest[at..]);
                         rest.truncate(at);
-                        self.push(i, std::mem::replace(&mut rest, new));
+                        self.push(i, Chunk::new(std::mem::replace(&mut rest, new)));
                     }
                 }
-            });
+            };
+            if !done {
+                filter::decode_parts(doc, s, max, &mut slowly);
+            }
             // The streams of a page are joined by white space.
             rest.push(b'\n');
-            self.push(i, rest);
+            self.push(i, Chunk::new(rest));
             let mut state = lock(&self.state);
             if let Some(q) = i
                 .checked_sub(state.done)
@@ -150,7 +185,7 @@ impl Feed {
         lock(&self.state).bytes.pop().unwrap_or_default()
     }
 
-    fn push(&self, stream: usize, data: Vec<u8>) {
+    fn push(&self, stream: usize, data: Chunk) {
         let mut state = lock(&self.state);
         while !state.closed
             && stream
@@ -176,7 +211,7 @@ impl Feed {
 
     // Takes the first piece nobody has read: its stream, its number and what
     // it holds.
-    fn take(state: &mut State) -> Option<(usize, usize, Vec<u8>, Tape)> {
+    fn take(state: &mut State) -> Option<(usize, usize, Chunk, Tape)> {
         for (i, q) in state.streams.iter_mut().enumerate() {
             let number = q.taken.max(q.gone);
             if let Some(slot) = q.slots.get_mut(number - q.gone)
@@ -199,7 +234,7 @@ impl Feed {
         };
         drop(state);
         tape.clear();
-        let end = tape.read(&data, 0, usize::MAX, false);
+        let end = tape.read(data.bytes(), 0, usize::MAX, false);
         let piece = Box::new(Piece { data, tape, end });
         let mut state = lock(&self.state);
         if let Some(q) = stream
@@ -254,7 +289,7 @@ impl Feed {
             let Some(p) = self.next() else {
                 return i > 0;
             };
-            data.to_mut().extend_from_slice(&p.data);
+            data.to_mut().extend_from_slice(p.data.bytes());
             self.give_back(p);
         }
         true
@@ -262,11 +297,36 @@ impl Feed {
 
     /// Takes a piece's buffers to use them again.
     pub(crate) fn give_back(&self, piece: Box<Piece>) {
-        let Piece { mut data, tape, .. } = *piece;
-        data.clear();
+        let Piece { data, tape, .. } = *piece;
         let mut state = lock(&self.state);
-        state.bytes.push(data);
+        state.bytes.push(data.buffer);
         state.tapes.push(tape);
+    }
+}
+
+/// Cuts what is decoded of a stream into pieces, in the buffers it comes in.
+struct Pieces<'a> {
+    feed: &'a Feed,
+    stream: usize,
+    // What follows the last piece: the next buffer begins with it.
+    rest: Vec<u8>,
+    // Bytes that came.
+    count: usize,
+}
+
+impl pdfc_flate::Buffers for Pieces<'_> {
+    fn fresh(&mut self) -> Vec<u8> {
+        self.feed.buffer()
+    }
+
+    fn full(&mut self, buffer: Vec<u8>, new: Range<usize>) {
+        self.count += new.len();
+        let from = new.start - self.rest.len();
+        let to = cut(&buffer[from..new.end]).map_or(new.end, |at| from + at);
+        self.rest.clear();
+        self.rest.extend_from_slice(&buffer[to..new.end]);
+        let within = from..to;
+        self.feed.push(self.stream, Chunk { buffer, within });
     }
 }
 

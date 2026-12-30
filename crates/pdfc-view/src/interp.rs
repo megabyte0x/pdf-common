@@ -438,14 +438,13 @@ impl<'a, 'b> Interp<'a, 'b> {
         let floor = self.saved.len();
         let mut own = Tape::default();
         while !self.stopped
-            && let Some(mut piece) = feed.next()
+            && let Some(piece) = feed.next()
         {
             self.play(&piece.tape, res, floor);
             if let End::Open(at) | End::Image(at) = piece.end {
-                let data = std::mem::take(&mut piece.data);
                 let image = matches!(piece.end, End::Image(_));
                 self.go_on(
-                    Cow::Owned(data),
+                    Cow::Borrowed(piece.data.bytes()),
                     at,
                     image,
                     Some(feed),

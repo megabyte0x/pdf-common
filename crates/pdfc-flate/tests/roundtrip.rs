@@ -492,6 +492,29 @@ fn progress_reports_settled_output() {
     }
 }
 
+/// Joins the buffers it is given, and gives them back full of rubbish.
+#[derive(Default)]
+struct Given {
+    all: Vec<u8>,
+    spare: Vec<Vec<u8>>,
+}
+
+impl pdfc_flate::Buffers for Given {
+    fn fresh(&mut self) -> Vec<u8> {
+        self.spare.pop().unwrap_or_default()
+    }
+
+    fn full(&mut self, mut buffer: Vec<u8>, new: std::ops::Range<usize>) {
+        let before = &buffer[..new.start];
+        assert!(self.all.ends_with(before));
+        assert!(before.len() >= self.all.len().min(32 << 10));
+        assert!(!new.is_empty());
+        self.all.extend_from_slice(&buffer[new]);
+        buffer.fill(0xa5);
+        self.spare.push(buffer);
+    }
+}
+
 #[test]
 fn parts_make_the_whole() {
     let mut rng = Rng(0x9a27);
@@ -515,6 +538,10 @@ fn parts_make_the_whole() {
                         assert!(!p.is_empty() && p.len() <= 256 << 10);
                         all.extend_from_slice(p);
                     });
+                    let mut given = Given::default();
+                    let buffers = pdfc_flate::zlib_decompress_buffers(packed, &options, &mut given);
+                    assert_eq!(parts, buffers);
+                    assert!(all == given.all);
                     let whole = zlib_decompress_with(packed, &options);
                     assert_eq!(parts.is_ok(), whole.is_ok());
                     match whole {

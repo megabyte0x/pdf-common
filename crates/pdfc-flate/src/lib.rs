@@ -74,6 +74,7 @@ mod zlib;
 pub use adler32::{Adler32, adler32};
 pub use crc32::{Crc32, crc32};
 pub use error::InflateError;
+use std::ops::Range;
 
 /// Default [`InflateOptions::max_output`]: 1 GiB.
 const OUTPUT_BYTES_MAX_DEFAULT: usize = 1 << 30;
@@ -284,5 +285,30 @@ pub fn zlib_decompress_parts(
     options: &InflateOptions,
     part: &mut dyn FnMut(&[u8]),
 ) -> Result<(), InflateError> {
-    zlib::decompress_parts(data, options, part)
+    zlib::decompress_parts(data, options, inflate::Parts::Lent(part))
+}
+
+/// Takes what [`zlib_decompress_buffers`] decodes.
+pub trait Buffers {
+    /// A buffer to decode into. What it holds does not matter: one that was
+    /// used before saves the time to make a new one.
+    fn fresh(&mut self) -> Vec<u8>;
+    /// Takes a buffer, of which `new` is what follows on the one before.
+    /// Before it, the buffer holds the last 32 KiB of what came earlier,
+    /// unless nothing did; what is behind it means nothing.
+    fn full(&mut self, buffer: Vec<u8>, new: Range<usize>);
+}
+
+/// Decompresses a zlib stream like [`zlib_decompress_parts`], giving away
+/// the buffers it decodes into: others can go on with them without a copy.
+///
+/// # Errors
+///
+/// As [`zlib_decompress_with`].
+pub fn zlib_decompress_buffers(
+    data: &[u8],
+    options: &InflateOptions,
+    buffers: &mut dyn Buffers,
+) -> Result<(), InflateError> {
+    zlib::decompress_parts(data, options, inflate::Parts::Given(buffers))
 }
