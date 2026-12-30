@@ -25,6 +25,8 @@ const COVERED_MAX: usize = 1 << 12;
 const KEPT_PIXELS_MAX: usize = 1 << 17;
 /// Glyph masks a thread remembers.
 const MASKS_MAX: usize = 1 << 14;
+/// Clear layer buffers a thread keeps.
+const POOL_MAX: usize = 16;
 
 /// One transparency layer of a band.
 ///
@@ -54,6 +56,25 @@ pub(crate) struct Layer<'o> {
     covered: Vec<Box4>,
     // Where the pixels of paper go that has an alpha now.
     under: Option<&'o mut [u8]>,
+    // Outside of this box `buf` is as it was when the layer began: clear, or
+    // for a group that is not isolated what was under it.
+    touched: Box4,
+}
+
+// The box around two, either of which may be hollow.
+fn around(a: Box4, b: Box4) -> Box4 {
+    if hollow(a) {
+        b
+    } else if hollow(b) {
+        a
+    } else {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    }
 }
 
 impl<'o> Layer<'o> {
@@ -80,7 +101,17 @@ impl<'o> Layer<'o> {
             coats: 0,
             covered: Vec::new(),
             under: None,
+            touched: [0; 4],
         }
+    }
+
+    /// Remembers that pixels of a box inside this layer may change.
+    fn touch(&mut self, b: Box4) {
+        self.touched = around(self.touched, b);
+    }
+
+    fn pixels(&self) -> usize {
+        self.width() * (self.bounds[3] - self.bounds[1]).max(0) as usize
     }
 
     /// Turns paper into a layer with an alpha. What is still white counts
@@ -90,6 +121,7 @@ impl<'o> Layer<'o> {
         let Some(out) = self.direct.take() else {
             return;
         };
+        self.touched = self.bounds;
         self.buf.extend(out.chunks_exact(3).map(|p| {
             if p == [255; 3] {
                 [0.0; 4]
@@ -529,21 +561,32 @@ impl Painter {
         std::mem::take(&mut self.met.count)
     }
 
-    /// A transparent layer.
+    /// A transparent layer. Its buffer may be longer than it needs.
     pub(crate) fn layer<'o>(&mut self, bounds: Box4) -> Layer<'o> {
         let n = if hollow(bounds) {
             0
         } else {
             (bounds[2] - bounds[0]) as usize * (bounds[3] - bounds[1]) as usize
         };
+        // Buffers in the pool are clear from end to end.
         let mut buf = self.pool.pop().unwrap_or_default();
-        buf.clear();
-        buf.resize(n, [0.0; 4]);
+        if buf.len() < n {
+            buf.resize(n, [0.0; 4]);
+        }
         Layer::over(bounds, buf)
     }
 
-    pub(crate) fn recycle(&mut self, l: Layer<'_>) {
-        if self.pool.len() < 16 {
+    pub(crate) fn recycle(&mut self, mut l: Layer<'_>) {
+        // Paper has no buffer of its own.
+        if self.pool.len() < POOL_MAX && !l.buf.is_empty() {
+            let t = meet(l.touched, l.bounds);
+            if !hollow(t) {
+                for y in t[1]..t[3] {
+                    let at = l.at(t[0], y);
+                    l.buf[at..at + (t[2] - t[0]) as usize].fill([0.0; 4]);
+                }
+            }
+            debug_assert!(l.buf.iter().all(|p| *p == [0.0; 4]), "a layer was painted outside of its box");
             self.pool.push(l.buf);
         }
     }
@@ -604,6 +647,7 @@ impl Painter {
         self.shift = shift;
         layers.pop().map_or_else(Vec::new, |mut l| {
             l.settle();
+            l.buf.truncate(l.pixels());
             l.buf
         })
     }
@@ -671,6 +715,7 @@ impl Painter {
         let Some(layer) = layers.last_mut() else {
             return;
         };
+        layer.touch(b);
         if self.solid(batch, item, look, &limits, b, layer) {
             return;
         }
@@ -1389,7 +1434,7 @@ impl Painter {
         let mut data = Vec::new();
         if let Some(mut l) = layers.pop() {
             l.settle();
-            data.extend(l.buf.iter().map(|p| {
+            data.extend(l.buf[..l.pixels()].iter().map(|p| {
                 look(if mask.luminosity {
                     let k = 1.0 - p[3];
                     lum([0, 1, 2].map(|i| p[i] + mask.backdrop[i] * k))
@@ -1427,7 +1472,7 @@ impl Painter {
         l.look = Some(look.clone());
         l.knockout = g.knockout;
         if shape {
-            l.shape.resize(l.buf.len(), 0.0);
+            l.shape.resize(l.pixels(), 0.0);
         }
         if !g.isolated
             && g.sees_backdrop
@@ -1448,8 +1493,8 @@ impl Painter {
                     l.buf[(y - b[1]) as usize * w..][..w].copy_from_slice(&under[from..from + w]);
                 }
             }
-            l.back = Some(l.buf.clone());
-            l.alpha.resize(l.buf.len(), 0.0);
+            l.back = Some(l.buf[..l.pixels()].to_vec());
+            l.alpha.resize(l.pixels(), 0.0);
         }
         layers.push(l);
     }
@@ -1466,25 +1511,32 @@ impl Painter {
         let (Some(look), Some(parent)) = (&l.look, layers.last_mut()) else {
             return;
         };
-        let b = l.bounds;
+        // Where nothing was painted there is nothing to add.
+        let b = meet(l.touched, l.bounds);
         if hollow(b) {
-            self.recycle(l);
+            self.close(l);
             return;
         }
         parent.settle();
+        parent.touch(b);
         let limits = self.limits(&look.clip, look.mask.as_ref(), b);
-        let w = l.width();
-        let mut src: Vec<Px> = std::mem::take(&mut self.row);
+        let w = (b[2] - b[0]) as usize;
+        let free = limits.none(b);
+        let mut taken: Vec<Px> = std::mem::take(&mut self.row);
+        self.cov.clear();
+        self.cov.resize(w, 1.0);
         for y in b[1]..b[3] {
-            let at = (y - b[1]) as usize * w;
-            self.cov.clear();
-            self.cov.resize(w, 1.0);
-            limits.apply(y, b[0], &mut self.cov);
-            src.clear();
-            src.extend_from_slice(&l.buf[at..at + w]);
+            let at = l.at(b[0], y);
+            if !free {
+                self.cov.fill(1.0);
+                limits.apply(y, b[0], &mut self.cov);
+            }
+            let mut src = &l.buf[at..at + w];
             if let Some(back) = &l.back {
+                taken.clear();
+                taken.extend_from_slice(src);
                 // Take out of the result what the backdrop put in.
-                for ((s, k), a) in src.iter_mut().zip(&back[at..]).zip(&l.alpha[at..]) {
+                for ((s, k), a) in taken.iter_mut().zip(&back[at..]).zip(&l.alpha[at..]) {
                     let (n, a0) = (s[3], k[3]);
                     for i in 0..3 {
                         let cn = if n > 0.0 { s[i] / n } else { 0.0 };
@@ -1493,14 +1545,15 @@ impl Painter {
                     }
                     s[3] = *a;
                 }
+                src = &taken;
             }
             let to = parent.at(b[0], y);
             if let Some(out) = parent.direct.as_deref_mut() {
-                blend::over_rgb(&mut out[to * 3..(to + w) * 3], &self.cov, &src, look.alpha);
+                blend::over_rgb(&mut out[to * 3..(to + w) * 3], &self.cov, src, look.alpha);
                 continue;
             }
             if parent.simple() && look.blend == Blend::Normal {
-                blend::over(&mut parent.buf[to..to + w], &self.cov, &src, look.alpha);
+                blend::over(&mut parent.buf[to..to + w], &self.cov, src, look.alpha);
                 continue;
             }
             for x in 0..w {
@@ -1513,7 +1566,15 @@ impl Painter {
                 put(parent, to + x, s, look.blend);
             }
         }
-        self.row = src;
+        self.row = taken;
+        self.close(l);
+    }
+
+    // Keeps the buffer of a group that has ended.
+    fn close(&mut self, mut l: Layer<'_>) {
+        if l.back.is_some() {
+            l.touched = l.bounds;
+        }
         self.recycle(l);
     }
 }
