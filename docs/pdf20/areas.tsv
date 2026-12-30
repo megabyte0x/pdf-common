@@ -8,7 +8,7 @@ file-names-retired	System-specific file names and Launch parameters, retired	n/a
 external-streams	External stream data for cross-reference streams, retired	n/a	n/a	yes	1
 encryption-retired	The Length key of crypt filters and encryption dictionaries, retired with RC4 and AES-128	yes	n/a	part	2
 encryption-wrapper	Unencrypted wrapper documents around an encrypted payload	yes	yes	yes	2
-signatures	Seed values for signature policies; retired digest keys, usage rights and legal attestation counts	no	part	no	6
+signatures	Seed values for signature policies; retired digest keys, usage rights and legal attestation counts	yes	part	yes	6
 output-intents	Output intents per page and by reference, spectral data, mixing hints	part	part	part	3, 5
 graphics-state	Black point compensation and halftone origin	part	yes	yes	5
 graphics-retired	Transfer functions and arrays of blend modes, retired	part	yes	yes	5

@@ -10,6 +10,7 @@ use crate::error::Result;
 use crate::object::{Object, ObjectId, StringFormat};
 
 use super::integrity::{IntegrityState, SALT_LEN, WrappingKey};
+use super::recipients::{self, CertificateEncryption};
 use super::standard::{self, ModernRequest, ModernSalts, ModernValues};
 use super::{CryptMethod, PasswordKind, SecurityHandler};
 
@@ -40,7 +41,7 @@ impl EncryptionAlgorithm {
         matches!(self, Self::Aes256 | Self::Aes256Gcm)
     }
 
-    const fn revision(self) -> i64 {
+    pub(super) const fn revision(self) -> i64 {
         match self {
             Self::Rc4_40 => 2,
             Self::Rc4_128 => 3,
@@ -226,6 +227,44 @@ pub(crate) struct Encryptor {
 }
 
 impl Encryptor {
+    /// Encrypts as the file that `dict` is the encryption dictionary of,
+    /// with the key that `password` gives.
+    ///
+    /// # Errors
+    /// As for [`SecurityHandler::new`].
+    pub(crate) fn of_file(dict: &Dictionary<'_>, first_id: &[u8], password: &[u8]) -> Result<Self> {
+        let handler = SecurityHandler::new(dict, first_id, password)?;
+        let mut rng = HashDrbg::from_entropy();
+        let integrity = handler.integrity.key;
+        Ok(Self {
+            integrity: integrity.map(|wrapping| (wrapping, rng.bytes())),
+            handler,
+            rng,
+            dict: DictState::Ready(dict.clone().into_owned()),
+            file_id: [first_id.to_vec(), first_id.to_vec()],
+        })
+    }
+
+    /// Makes the keys for the holders of certificates.
+    pub(crate) fn for_certificates(
+        settings: &CertificateEncryption,
+        existing_id: Option<&Object<'_>>,
+    ) -> Result<Self> {
+        let mut rng = settings
+            .seed
+            .as_deref()
+            .map_or_else(HashDrbg::from_entropy, HashDrbg::from_seed);
+        let file_id = file_identifiers(existing_id, &mut rng);
+        let (handler, dict, integrity) = recipients::create(settings, &mut rng)?;
+        Ok(Self {
+            handler,
+            rng,
+            dict: DictState::Ready(dict),
+            file_id,
+            integrity,
+        })
+    }
+
     /// Derives the keys and builds the encryption dictionary. `existing_id`
     /// is the document's current `/ID` array, if any.
     pub(crate) fn new(settings: &EncryptionSettings, existing_id: Option<&Object<'_>>) -> Self {

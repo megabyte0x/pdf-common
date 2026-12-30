@@ -1,14 +1,18 @@
-//! Checking RSA signatures (RFC 8017): PKCS #1 v1.5 and PSS.
+//! RSA with a public key (RFC 8017): checking signatures, PKCS #1 v1.5 and
+//! PSS, and encrypting a short key for its holder, PKCS #1 v1.5 and OAEP.
 //!
-//! Verification only. It works on public values (the key, the signature
-//! and the digest of the signed data), so it does not need to run in
-//! constant time, and it does not. There is no signing and no decryption
-//! here: both need a private key, and with it arithmetic that leaks
-//! nothing through timing, which this crate does not have.
+//! The arithmetic does not run in constant time. Checking works on public
+//! values only (the key, the signature and the digest of the signed data).
+//! Encrypting works on a secret, with a public exponent; each call pads it
+//! with fresh random bytes, so no two calls compute the same power. There
+//! is no signing and no decryption here: both need a private key, and with
+//! it arithmetic that leaks nothing through timing, which this crate does
+//! not have.
 
 use crate::CryptoError;
 use crate::bigint::{self, Modulus};
 use crate::hash::{HashAlgorithm, Hasher};
+use crate::random::HashDrbg;
 use crate::sha3::Shake256;
 
 /// Smallest modulus accepted, in bits. 1024-bit keys are too weak to trust
@@ -198,6 +202,72 @@ impl RsaPublicKey {
     }
 }
 
+impl RsaPublicKey {
+    /// Encrypts `message`, such as a content key, with PKCS #1 v1.5 padding
+    /// (`RSAES-PKCS1-v1_5`).
+    ///
+    /// # Errors
+    /// [`CryptoError::InvalidDataLength`] when `message` is longer than the
+    /// modulus less 11 bytes.
+    pub fn encrypt_pkcs1_v15(
+        &self,
+        message: &[u8],
+        rng: &mut HashDrbg,
+    ) -> Result<Vec<u8>, CryptoError> {
+        let len = self.byte_len();
+        if message.len() + 11 > len {
+            return Err(CryptoError::InvalidDataLength);
+        }
+        let mut block = vec![0; len];
+        block[1] = 2;
+        let (padding, rest) = block[2..].split_at_mut(len - message.len() - 3);
+        for byte in padding {
+            // A zero would end the padding early.
+            while *byte == 0 {
+                [*byte] = rng.bytes();
+            }
+        }
+        rest[1..].copy_from_slice(message);
+        self.open(&block).ok_or(CryptoError::InvalidDataLength)
+    }
+
+    /// Encrypts `message` with OAEP padding (`RSAES-OAEP`), `hash` for both
+    /// the label and the mask, and an empty label.
+    ///
+    /// # Errors
+    /// [`CryptoError::InvalidDataLength`] when `message` is longer than the
+    /// modulus less twice the hash and 2 bytes.
+    pub fn encrypt_oaep(
+        &self,
+        hash: HashAlgorithm,
+        message: &[u8],
+        rng: &mut HashDrbg,
+    ) -> Result<Vec<u8>, CryptoError> {
+        let (len, digest_len) = (self.byte_len(), hash.output_len());
+        if message.len() + 2 * digest_len + 2 > len {
+            return Err(CryptoError::InvalidDataLength);
+        }
+        let mut block = vec![0; len];
+        let (seed, data) = block[1..].split_at_mut(digest_len);
+        rng.fill(seed);
+        data[..digest_len].copy_from_slice(&hash.digest(&[]));
+        let start = data.len() - message.len();
+        data[start - 1] = 1;
+        data[start..].copy_from_slice(message);
+        let mut mask = vec![0; data.len()];
+        mgf1(hash, seed, &mut mask);
+        for (byte, mask) in data.iter_mut().zip(&mask) {
+            *byte ^= mask;
+        }
+        let mut mask = vec![0; digest_len];
+        mgf1(hash, data, &mut mask);
+        for (byte, mask) in seed.iter_mut().zip(&mask) {
+            *byte ^= mask;
+        }
+        self.open(&block).ok_or(CryptoError::InvalidDataLength)
+    }
+}
+
 /// MGF1: fills `out` with `Hash(seed || counter)` for counter 0, 1, ...
 fn mgf1(hash: HashAlgorithm, seed: &[u8], out: &mut [u8]) {
     for (counter, chunk) in out.chunks_mut(hash.output_len()).enumerate() {
@@ -291,5 +361,35 @@ mod tests {
         assert!(!key.verify_pkcs1_v15(HashAlgorithm::Sha256, &[0; 32], &[0; 255]));
         assert!(!key.verify_pkcs1_v15(HashAlgorithm::Sha256, &[0; 32], &[0xff; 256]));
         assert!(!key.verify_pkcs1_v15(HashAlgorithm::Sha256, &[0; 31], &[1; 256]));
+    }
+
+    /// The two ciphertexts were decrypted with the private key by the
+    /// `cryptography` package for Python; the seed makes them repeat.
+    #[test]
+    fn encryption() {
+        let modulus = crate::test_util::hex(concat!(
+            "cd172189869fe018ee037176109a7ec21bf1e0e8570a3e0c624c6263112173fe",
+            "77e827e66af7e1338f0760066cce322632d0330ef70f0519bab8ad8d39ccdb32",
+            "017bdcb01abddde85fddac14cada79dbb849daa903c4c6a667f62bc7e943264a",
+            "8039c47b78e028f41bb85b1b07014d648e65de575268859b6a75d2376fa6ef49",
+        ));
+        let key = RsaPublicKey::new(&modulus, &[1, 0, 1]).unwrap();
+        let rng = || HashDrbg::from_seed(b"rsa encryption");
+        let message = b"0123456789abcdef0123456789abcdef";
+        let first = key.encrypt_pkcs1_v15(message, &mut rng()).unwrap();
+        let second = key.encrypt_oaep(HashAlgorithm::Sha256, message, &mut rng());
+        let second = second.unwrap();
+        assert_eq!(crate::to_hex(&first[..12]), "2bed604cea50d1ca7538c173");
+        assert_eq!(crate::to_hex(&second[..12]), "5f4114e4a9331713b09c32cb");
+
+        // The longest messages that fit, and one byte more.
+        let too_long = Err(CryptoError::InvalidDataLength);
+        assert!(key.encrypt_pkcs1_v15(&[7; 117], &mut rng()).is_ok());
+        assert_eq!(key.encrypt_pkcs1_v15(&[7; 118], &mut rng()), too_long);
+        let sha256 = HashAlgorithm::Sha256;
+        assert!(key.encrypt_oaep(sha256, &[7; 62], &mut rng()).is_ok());
+        assert_eq!(key.encrypt_oaep(sha256, &[7; 63], &mut rng()), too_long);
+        let sha512 = HashAlgorithm::Sha512;
+        assert_eq!(key.encrypt_oaep(sha512, &[], &mut rng()), too_long);
     }
 }

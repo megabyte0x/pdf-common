@@ -291,6 +291,16 @@ impl<'a, 'o> Loader<'a, 'o> {
     }
 
     pub(crate) fn load(data: &'a [u8], options: &'o LoadOptions) -> Result<Document<'a>> {
+        Self::load_with(data, options, false)
+    }
+
+    /// As [`Loader::load`]. With `hold`, an encrypted document stays
+    /// encrypted, even when the password of the options opens it.
+    pub(crate) fn load_with(
+        data: &'a [u8],
+        options: &'o LoadOptions,
+        hold: bool,
+    ) -> Result<Document<'a>> {
         let (header_offset, version) = find_header(data)?;
         let mut loader = Loader::new(data, options, header_offset);
         let mut document = Document::with_version(version);
@@ -333,7 +343,7 @@ impl<'a, 'o> Loader<'a, 'o> {
         document.xref_recovery = recovery;
 
         if document.trailer.has(b"Encrypt") {
-            loader.handle_encryption(&mut document, extraction)?;
+            loader.handle_encryption(&mut document, extraction, hold)?;
         } else {
             loader.extract(&mut document, extraction)?;
         }
@@ -696,6 +706,7 @@ impl<'a, 'o> Loader<'a, 'o> {
         &mut self,
         document: &mut Document<'_>,
         extraction: Extraction,
+        hold: bool,
     ) -> Result<()> {
         let (encrypt_id, encrypt_dict) = match document.trailer.get(b"Encrypt") {
             Ok(Object::Reference(id)) => match document.objects.get(id).map(Object::as_dict) {
@@ -724,8 +735,9 @@ impl<'a, 'o> Loader<'a, 'o> {
             first_id,
             pending,
         };
-        if let Ok(handler) =
-            SecurityHandler::new(&state.dict, &state.first_id, &self.options.password)
+        if !hold
+            && let Ok(handler) =
+                SecurityHandler::new(&state.dict, &state.first_id, &self.options.password)
         {
             self.finish_decryption(document, &handler, state)
         } else {
@@ -912,16 +924,17 @@ impl<'a, 'o> Loader<'a, 'o> {
         Ok(Some(ObjectStream { data, starts }))
     }
 
-    /// Continues a load that stopped at encryption, using `password`.
+    /// Continues a load that stopped at encryption, with the security
+    /// handler that `unlock` makes.
     pub(crate) fn resume(
         document: &mut Document<'_>,
-        password: &[u8],
+        unlock: impl FnOnce(&EncryptionState<'_>) -> Result<SecurityHandler>,
         options: &'o LoadOptions,
     ) -> Result<()> {
         let Some(state) = document.encryption.take() else {
             return Ok(());
         };
-        let handler = match SecurityHandler::new(&state.dict, &state.first_id, password) {
+        let handler = match unlock(&state) {
             Ok(handler) => handler,
             Err(error) => {
                 document.encryption = Some(state);

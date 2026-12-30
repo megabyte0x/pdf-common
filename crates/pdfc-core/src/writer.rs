@@ -17,6 +17,7 @@ use std::io::Write;
 use crate::dictionary::Dictionary;
 use crate::document::Document;
 use crate::encryption::integrity;
+use crate::encryption::recipients::CertificateEncryption;
 use crate::encryption::write::{EncryptionSettings, Encryptor};
 use crate::error::{Error, Result};
 use crate::filters::encode_png_up;
@@ -106,7 +107,10 @@ impl<'a> Document<'a> {
     /// ```
     pub fn save_encrypted(&self, settings: &EncryptionSettings) -> Result<Vec<u8>> {
         let mut encryptor = self.encryptor(settings)?;
-        integrity_fits(settings, self.serialize(false, false, Some(&mut encryptor)))
+        integrity_fits(
+            settings.integrity_check,
+            self.serialize(false, false, Some(&mut encryptor)),
+        )
     }
 
     /// The document serialised like [`Document::save_modern`] (object
@@ -118,15 +122,53 @@ impl<'a> Document<'a> {
     /// As for [`Document::save_encrypted`].
     pub fn save_modern_encrypted(&self, settings: &EncryptionSettings) -> Result<Vec<u8>> {
         let mut encryptor = self.encryptor(settings)?;
-        integrity_fits(settings, self.serialize(true, true, Some(&mut encryptor)))
+        integrity_fits(
+            settings.integrity_check,
+            self.serialize(true, true, Some(&mut encryptor)),
+        )
     }
 
-    fn encryptor(&self, settings: &EncryptionSettings) -> Result<Encryptor> {
+    /// The document serialised as [`Document::save`] and encrypted for the
+    /// holders of certificates (`Adobe.PubSec`): it opens with the private
+    /// key of any of them, and with no password. A reader opens it with
+    /// [`Document::decrypt_with_certificate`].
+    ///
+    /// # Errors
+    /// [`Error::Unsupported`] when the document is still encrypted, when
+    /// there is no recipient, when a certificate has no RSA key that may
+    /// encrypt keys, and for RC4; [`Error::Limit`] for a file with an
+    /// integrity code past 10 GB.
+    pub fn save_encrypted_for(&self, settings: &CertificateEncryption) -> Result<Vec<u8>> {
+        self.save_for(settings, false)
+    }
+
+    /// As [`Document::save_encrypted_for`], with object streams and a
+    /// cross-reference stream.
+    ///
+    /// # Errors
+    /// As for [`Document::save_encrypted_for`].
+    pub fn save_modern_encrypted_for(&self, settings: &CertificateEncryption) -> Result<Vec<u8>> {
+        self.save_for(settings, true)
+    }
+
+    fn save_for(&self, settings: &CertificateEncryption, modern: bool) -> Result<Vec<u8>> {
+        self.refuse_encrypted()?;
+        let mut encryptor = Encryptor::for_certificates(settings, self.trailer.get(b"ID").ok())?;
+        let file = self.serialize(modern, modern, Some(&mut encryptor));
+        integrity_fits(settings.integrity_check, file)
+    }
+
+    fn refuse_encrypted(&self) -> Result<()> {
         if self.is_encrypted() || self.encryption.is_some() {
             return Err(Error::Unsupported(
                 "encrypting a document that is still encrypted",
             ));
         }
+        Ok(())
+    }
+
+    fn encryptor(&self, settings: &EncryptionSettings) -> Result<Encryptor> {
+        self.refuse_encrypted()?;
         if settings.integrity_check && !settings.algorithm.is_aes256() {
             return Err(Error::Unsupported(
                 "an integrity code with an algorithm older than AES-256",
@@ -318,8 +360,8 @@ impl<'a> Document<'a> {
 
 /// The integrity code's byte range is written into ten digits per number.
 /// A larger file cannot carry one from this writer.
-fn integrity_fits(settings: &EncryptionSettings, file: Vec<u8>) -> Result<Vec<u8>> {
-    if settings.integrity_check && file.len() as u64 >= 10_000_000_000 {
+fn integrity_fits(with_code: bool, file: Vec<u8>) -> Result<Vec<u8>> {
+    if with_code && file.len() as u64 >= 10_000_000_000 {
         return Err(Error::Limit("file size for an integrity code"));
     }
     Ok(file)

@@ -41,7 +41,7 @@ transparency and font rules, AES-256 password preparation) are tracked in the
 second table.
 
 <!-- COVERAGE:BEGIN -->
-572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 65%, keep 89%, write 80%**.
+572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 79%, keep 89%, write 87%**.
 
 | Area | What it covers | New objects | Keys added | Keys retired | Read | Keep | Write | Stage |
 | --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
@@ -54,7 +54,7 @@ second table.
 | external-streams | External stream data for cross-reference streams, retired | 0 | 0 | 3 | n/a | n/a | yes | 1 |
 | encryption-retired | The Length key of crypt filters and encryption dictionaries, retired with RC4 and AES-128 | 0 | 0 | 5 | yes | n/a | part | 2 |
 | encryption-wrapper | Unencrypted wrapper documents around an encrypted payload | 1 | 1 | 0 | yes | yes | yes | 2 |
-| signatures | Seed values for signature policies; retired digest keys, usage rights and legal attestation counts | 0 | 4 | 33 | no | part | no | 6 |
+| signatures | Seed values for signature policies; retired digest keys, usage rights and legal attestation counts | 0 | 4 | 33 | yes | part | yes | 6 |
 | output-intents | Output intents per page and by reference, spectral data, mixing hints | 3 | 4 | 0 | part | part | part | 3, 5 |
 | graphics-state | Black point compensation and halftone origin | 0 | 2 | 0 | part | yes | yes | 5 |
 | graphics-retired | Transfer functions and arrays of blend modes, retired | 0 | 0 | 3 | part | yes | yes | 5 |
@@ -453,9 +453,12 @@ bytes followed by only the objects that differ, with a cross-reference
 section that points back (a table after a table, a stream after a stream).
 The signatures keep verifying because their bytes are untouched; what they
 say about the change is for whoever verifies them, see
-`Signature::later_changes` below. Encrypted files, files with bytes before
-the header and files whose cross-reference data had to be repaired are
-refused. qpdf, MuPDF and pypdf read the result without complaint.
+`Signature::later_changes` below. An encrypted file needs its password:
+`save_incremental_with_password` encrypts what it appends with the key and
+cipher the file already uses, and renews an integrity code (ISO/TS 32004).
+Files with bytes before the header and files whose cross-reference data
+had to be repaired are refused. qpdf, MuPDF and pypdf read the result
+without complaint.
 
 ### Checking signatures: the mathematics
 
@@ -616,10 +619,12 @@ let signed = sign(&file, &options, &identity, &mut |to_be_signed| my_key.sign(to
 | Keep validation data (B-LT) | `signing::add_validation_data` | Certificates, revocation lists and OCSP responses in `/DSS` |
 | Timestamp the document (B-LTA) | `signing::timestamp_document` | An `ETSI.RFC3161` document timestamp over everything before it |
 | Certify | `SigningOptions::certification` | A first signature that limits later changes (DocMDP) |
+| Show the signature on a page | `signing::sign_visible` | The same signature, with an appearance |
 
 Every step appends one revision and leaves the earlier bytes as they are.
 An empty signature field of the given name is filled in; otherwise an
-invisible field is added to the first page. For a signer that answers
+invisible field is added to the first page. Each function takes the bytes
+of the file, or a `PdfFile` with the password of an encrypted one. For a signer that answers
 later, the steps are public: `signing::prepare`, `Prepared::digest`,
 `encode::signed_attributes`, `encode::signed_data`, `Prepared::finish`.
 `encode::timestamp_request` and `encode::timestamp_token` build the
@@ -631,7 +636,38 @@ Ed448, over SHA-2, SHA-3 or SHAKE256. MD5 and SHA-1 are refused. The
 signed attributes carry the signer's certificate by its SHA-256 hash (ESS
 signing certificate v2), as CAdES requires.
 
-Evidence: eight files signed in the tests by a test-only RSA signer
+**Visible signatures** (`visible`). A signature shows lines of text
+(`visible::description` makes them from the signer's name, the reason, the
+place and the time), or a page of another PDF, such as a seal or a
+handwritten signature. Text is set in Helvetica as large as fits, and
+stays upright on a rotated page. In a tagged document the new field gets a
+tag and a tooltip. The tags of a file that is already signed are left
+alone, because pyHanko takes changed tags for tampering.
+
+**Signature fields** (`field`). `signature_fields` lists the fields with
+what they ask for, and `add_signature_field` makes an empty one.
+
+- **Locks** (`FieldLock`): the fields that may not change once this one is
+  signed. Signing applies the lock, and `Signature::broken_locks` names
+  the locked fields that did change.
+- **Seed values** (`SeedValues`): the certificates, digests, reasons,
+  formats, timestamp and signature policy that a signer must keep to.
+  `sign` refuses with `SignError::SeedValue` when it would not keep to
+  them. Rules it cannot check (certificate policies, a signature policy)
+  are refused too.
+
+**Statements beside a signature** (`attest`). Usage rights, which PDF 2.0
+retired, are read as data and never written. Legal attestations are read
+and written; the counts in them are the caller's.
+
+Evidence for these: pdfsig and pyHanko 0.38 accept visible signatures on
+all four page rotations and a second signature over a tagged file. pyHanko
+names the same broken locks as `broken_locks` in eight files, and accepts
+two signatures and validation data in ten encrypted files (RC4 with 40
+and 128 bits, AES-128, AES-256, AES-GCM) with either password. qpdf finds
+no fault in the files whose ciphers it knows.
+
+Evidence for the signature itself: eight files signed in the tests by a test-only RSA signer
 verify in pyHanko 0.38 as intact, valid and trusted, with the same level
 of later change as `later_changes` reports; a container verifies with
 `openssl cms -verify`; pyHanko with revocation required accepts the
@@ -640,12 +676,13 @@ repair.
 
 Not built:
 
-- **Visible signatures.** No appearance is drawn; the field is
-  invisible, or keeps the appearance of the empty field it fills.
-- **Signing encrypted files.** A revision cannot be appended to an
-  encrypted file yet.
-- **Field locks, seed values and signature policies** are neither read
-  nor written.
+- **Signing a file with an integrity code** (ISO/TS 32004). The code and
+  the signature would each have to cover the other; the form that goes
+  into the signature itself is not written.
+- **Signature policies in the signature.** A field can ask for one, but
+  the container has no policy attribute, so such a field is not signed.
+- **Visible text outside Windows-1252**, as in forms. A page of another
+  PDF can show any text.
 - **Fetching.** The crate opens no network connection: reaching a
   timestamp authority, a revocation list or an OCSP responder is the
   caller's.
@@ -657,12 +694,13 @@ Not checked yet when verifying:
   issuer other than the certificate's) is set aside, which leaves the
   answer unknown.
 - **Locks on fields.** `later_changes` applies the document-wide
-  permission levels. It does not read the field locks (`FieldMDP`) that
-  can narrow them, and it counts changes to the tag tree as the widest
+  permission levels. The narrower locks of fields are checked apart, by
+  `Signature::broken_locks`. Changes to the tag tree count as the widest
   kind.
 - **Name constraints, policy constraints and policy mappings.** A path
   through a certificate that marks one of them critical is refused.
-- **Seed values and usage rights** of signature fields.
+- **Seed values.** Whether an existing signature kept to what its field
+  asks is not judged.
 
 ## Encryption
 
@@ -696,7 +734,50 @@ PDF 2.0 keeps one way to encrypt with a password: AES-256 (revision 6).
   reader what to do. `pdfc_ops::attach::encrypted_payload` finds and returns
   the payload; `wrap_encrypted_payload` turns a cover document into a
   wrapper.
-- **Not here yet:** certificate (public-key) encryption.
+- **`/Length`** of the encryption dictionary and its crypt filters, which
+  PDF 2.0 retires, is still written: readers made before 2.0 look at it,
+  and it says nothing new.
+
+### Encryption for certificates
+
+A file can be encrypted for the holders of certificates in place of a
+password (`Adobe.PubSec`). `doc::save_encrypted_for` writes one and
+`doc::open_with_certificate` opens it; in `pdfc-core` they are
+`Document::save_encrypted_for` and `decrypt_with_certificate`.
+
+```rust
+use pdfc_core::{CertificateEncryption, Permissions, Recipients};
+use pdfc_ops::doc;
+
+let mut settings = CertificateEncryption::aes256(&[&editor_certificate]); // DER
+settings.recipients.push(Recipients {
+    certificates: vec![reader_certificate.clone()],
+    permissions: Some(Permissions { print: true, ..Permissions::NONE }),
+});
+let locked = doc::save_encrypted_for(&document, &settings)?;
+
+let opened = doc::open_with_certificate(&locked, &reader_certificate, &mut |key| {
+    my_key.decrypt(key.encrypted, key.transport) // your private key, wherever it is
+})?;
+```
+
+- **Private keys stay with you.** The crate hands over one short encrypted
+  key and gets it back decrypted, from software, a token or a service.
+- **Written:** AES-128, AES-256 and AES-GCM; groups of recipients with
+  permissions of their own; RSA keys with PKCS #1 v1.5 or OAEP; the
+  integrity code. A certificate whose key may not encrypt keys is refused.
+- **Read:** the same, RC4, and recipient lists whose own cipher is triple
+  DES, DES, RC2 or RC4, which older programs chose.
+- **Not built:** recipients with elliptic curve keys, attachments encrypted
+  for other people than the rest of the file, recipient lists in BER with
+  indefinite lengths, and appending a revision to (or signing) a file
+  encrypted this way.
+- Evidence: eleven files written by pyHanko 0.38 open here with the right
+  permissions (three of them with an old cipher in the recipient list,
+  put together by a script and read back by pyHanko's code), and eight
+  files written here open in pyHanko with both recipients' keys. 600
+  damaged recipient lists cause no panic. No file from another producer
+  was at hand.
 
 ### AES-GCM and the integrity code
 
@@ -737,8 +818,8 @@ extensions to PDF 2.0 close that gap, and both are here.
 - **Limits.** Only the stand-alone code is built and checked; a code
   attached to a signature is reported and not checked. Codes are written
   with SHA-256; SHA-384, SHA-512 and the SHA-3 family are accepted when
-  reading. Appending a revision to an encrypted file is refused, so a
-  code never goes stale that way. The writer puts the byte range into ten
+  reading. Appending a revision renews the code. The writer puts the byte
+  range into ten
   digits per number, which limits a file with a code to 10 GB.
 - **Speed.** On x86-64 with AES-NI and the carry-less multiply
   instruction AES-GCM runs at about 2 GiB/s, about a fifth of OpenSSL's
