@@ -602,8 +602,9 @@ impl Painter {
     /// edges or when the time is up. `sampled` asks only whether the middle
     /// of a pixel is inside a shape.
     pub(crate) fn begin(&mut self, enough: u64, limit: Option<Instant>, sampled: bool) {
-        self.enough = enough;
+        self.enough = enough.max(1);
         self.limit = limit;
+        self.raster.limit = limit;
         self.raster.sampled = sampled;
         self.work = 0;
         self.met.count = 0;
@@ -715,7 +716,13 @@ impl Painter {
             let i = i as usize;
             let item = &batch.items[i];
             if self.met.count > self.enough || self.late(item) {
-                break;
+                if self.raster.sampled || self.enough > 0 {
+                    // Nobody will look at it.
+                    break;
+                }
+                if !matches!(item.shape, Shape::Push(_) | Shape::Pop) {
+                    continue;
+                }
             }
             let specks = small.get(i / SMALL_ITEMS).and_then(|s| {
                 let s = s.get_or_init(|| self.small(batch, i / SMALL_ITEMS));
@@ -751,6 +758,12 @@ impl Painter {
     fn list(&mut self, list: &List, layers: &mut Vec<Layer<'_>>) {
         for b in &list.batches {
             for item in &b.items {
+                // Groups still end where they should.
+                if (self.enough == 0 || self.late(item))
+                    && !matches!(item.shape, Shape::Push(_) | Shape::Pop)
+                {
+                    continue;
+                }
                 self.item(b, item, None, layers);
             }
         }
@@ -1124,7 +1137,8 @@ impl Painter {
                 k.get_or_init(|| {
                     let mut s = Sink::new(margin(bounds));
                     trace(&mut s, g, [0.0; 2]);
-                    let mut kept = Kept::new(s.edges, s.specks, [bounds[1], bounds[3]]);
+                    let mut kept =
+                        Kept::new(s.edges, s.specks, [bounds[1], bounds[3]], verbs.len());
                     kept.pieces = s.pieces;
                     kept
                 });

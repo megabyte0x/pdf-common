@@ -6,7 +6,10 @@
 //! covers. Rows with hundreds of vertices are cut evenly instead, and rows
 //! with thousands of edges are counted on a fine grid.
 use crate::edges::{Edge, Speck};
+use std::time::Instant;
 
+/// With more edges than this the clock is looked at in every row.
+const EDGES_TIMED_MIN: usize = 1 << 16;
 /// Rows with more distinct vertices than this are cut evenly.
 const CUTS_MAX: usize = 24;
 /// Even cuts of a busy row.
@@ -66,6 +69,8 @@ pub(crate) struct Raster {
     pub(crate) plain: bool,
     /// Ask only whether the middle of a pixel is inside.
     pub(crate) sampled: bool,
+    /// When to stop, even within a shape that has very many edges.
+    pub(crate) limit: Option<Instant>,
     // Specks of the rows being filled.
     specks: Vec<f32>,
 }
@@ -318,7 +323,11 @@ impl Raster {
         self.live.clear();
         self.pending.clear();
         let fx = x0 as f32;
+        let limit = self.limit.filter(|_| total > EDGES_TIMED_MIN);
         for r in 0..rows {
+            if limit.is_some_and(|l| Instant::now() > l) {
+                return;
+            }
             let top = (y0 + r as i32) as f32;
             let bottom = top + 1.0;
             self.pending.extend(
