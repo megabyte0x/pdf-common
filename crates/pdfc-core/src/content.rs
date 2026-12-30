@@ -364,6 +364,27 @@ fn find_ei(data: &[u8], start: usize) -> Option<usize> {
     first
 }
 
+/// Whether two parts of a page's content need white space between them to
+/// be read as one: `before` ends in, and `after` starts with, a character
+/// that is part of a number, name or operator.
+///
+/// The parts are divided between tokens and are read with white space added
+/// between them (ISO 32000-2 §7.8.2): `Q` ending one stream and `q` starting
+/// the next are two operators. Other boundaries read the same either way.
+///
+/// # Examples
+/// ```
+/// use pdfc_core::content::needs_space;
+/// assert!(needs_space(b"EMC", b"Q"));
+/// assert!(!needs_space(b"EMC\n", b"Q"));
+/// assert!(!needs_space(b"(a)", b"Tj"));
+/// ```
+#[must_use]
+pub fn needs_space(before: &[u8], after: &[u8]) -> bool {
+    let regular = |byte: Option<&u8>| byte.is_some_and(|&byte| is_regular(byte));
+    regular(before.last()) && regular(after.first())
+}
+
 /// Encodes operations as content-stream bytes, one operation per line.
 #[must_use]
 pub fn encode_content(operations: &[Operation]) -> Vec<u8> {

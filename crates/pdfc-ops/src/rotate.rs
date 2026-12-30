@@ -1,7 +1,8 @@
-//! Right-angle rotation of every page.
+//! Right-angle rotation of pages.
 //!
-//! Each page's
-//! effective `/Rotate` (its own, or the nearest ancestor's) is advanced by
+//! [`rotate_pages`] turns the pages you choose of an opened document.
+//! [`rotate_pdf_right_angle`] takes and returns a whole file and turns all
+//! of its pages: each page's effective `/Rotate` (its own, or the nearest ancestor's) is advanced by
 //! `degrees` and written onto the page, then the whole document is saved
 //! compactly. The same structural rejections as the merger apply, and a
 //! signed document is refused, because the rewrite would break its
@@ -12,7 +13,9 @@ use std::fmt;
 
 use pdfc_core::{Document, Object, ObjectId};
 
+use crate::boxes::target_pages;
 use crate::doc::SignaturePolicy;
+use crate::error::{OpsResult, invalid};
 use crate::support::{PageTreeError, StructuralProblem, collect_ordered_pages, resolve};
 
 /// Why a rotation failed.
@@ -44,6 +47,84 @@ impl From<PageTreeError> for RotateError {
             }
         }
     }
+}
+
+/// How far [`rotate_pages`] turns a page. Angles are multiples of 90
+/// degrees, clockwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Turn {
+    /// Turn the page this much further than it is; negative values turn it
+    /// counter-clockwise.
+    By(i32),
+    /// Show the page at this angle, however it was turned before. `To(0)`
+    /// takes a turn back.
+    To(i32),
+}
+
+/// Turns the pages at `pages` (0-based; `None`: every page) of an opened
+/// document and leaves the others as they are.
+///
+/// Only the angle at which a page is shown changes, so its content, links,
+/// notes and form fields turn with it. An index that comes up twice counts
+/// once. [`crate::range::parse_page_range`] reads a selection such as
+/// `"1-3,7,end"`.
+///
+/// Any document that opens will do: with its password
+/// ([`crate::doc::open_with_password`]), or with damaged cross-reference
+/// data.
+///
+/// # Errors
+/// [`crate::OpsError::Invalid`] for an angle that is not a multiple of 90
+/// and for an index out of range; the document is then unchanged.
+///
+/// # Examples
+/// ```
+/// use pdfc_ops::pages::edit_bytes;
+/// use pdfc_ops::rotate::{Turn, rotate_pages};
+/// # let mut pdf = pdfc_core::Document::with_version("1.7");
+/// # let tree = pdf.new_object_id();
+/// # let page = pdf.add_object(pdfc_core::Dictionary::from_iter([
+/// #     ("Type", pdfc_core::Object::name("Page")), ("Parent", tree.into())]));
+/// # let pages = pdfc_core::Dictionary::from_iter([
+/// #     ("Type", pdfc_core::Object::name("Pages")), ("Count", 1.into()),
+/// #     ("Kids", vec![page.into()].into())]);
+/// # pdf.objects.insert(tree, pages.into());
+/// # let root = pdf.add_object(pdfc_core::Dictionary::from_iter([
+/// #     ("Type", pdfc_core::Object::name("Catalog")), ("Pages", tree.into())]));
+/// # pdf.trailer.set("Root", root);
+/// # let file = pdf.save();
+/// // The first page a quarter turn clockwise.
+/// let turned = edit_bytes(&file, |doc| rotate_pages(doc, Some(&[0]), Turn::By(90)))?;
+/// # Ok::<(), pdfc_ops::OpsError>(())
+/// ```
+pub fn rotate_pages(
+    document: &mut Document<'_>,
+    pages: Option<&[usize]>,
+    turn: Turn,
+) -> OpsResult<()> {
+    let (Turn::By(degrees) | Turn::To(degrees)) = turn;
+    if degrees % 90 != 0 {
+        return Err(invalid("pages turn by multiples of 90 degrees"));
+    }
+    let degrees = i64::from(degrees);
+    let targets = target_pages(document, pages)?;
+    // All angles are read before any is written: a page tree can list one
+    // page twice, and it must not be turned twice.
+    let mut angles = Vec::with_capacity(targets.len());
+    for page in targets {
+        let before = match turn {
+            Turn::By(_) => crate::doc::rotation(document, page),
+            Turn::To(_) => 0,
+        };
+        let angle = (before + degrees).rem_euclid(360);
+        debug_assert_eq!(angle % 90, 0);
+        document.get_dictionary(page)?;
+        angles.push((page, angle));
+    }
+    for (page, angle) in angles {
+        document.get_dictionary_mut(page)?.set("Rotate", angle);
+    }
+    Ok(())
 }
 
 /// Rotates every page of `input` clockwise by `degrees`, which must be a

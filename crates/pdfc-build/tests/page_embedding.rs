@@ -87,10 +87,10 @@ fn new_and_copied_pages_do_not_take_destination_defaults() {
 }
 
 #[test]
-fn form_keeps_operator_string_and_inline_image_bytes_across_streams() {
+fn form_keeps_string_and_inline_image_bytes_across_streams() {
     let parts: &[&[u8]] = &[
-        b"q 1 0 0 1 0 0 c",
-        b"m BT (hello",
+        b"q 1 0 0 1 0 0 cm ",
+        b"BT (hello",
         b" world) Tj ET BI /W 3 /H 1 /BPC 8 /CS /G ID \x00",
         b"\xff\x80 EI Q",
     ];
