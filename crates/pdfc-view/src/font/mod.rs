@@ -106,7 +106,7 @@ pub(crate) struct Font {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Grain {
     pub(crate) width: f64,
-    pub(crate) dot: Option<Dot>,
+    pub(crate) dot: Dot,
 }
 
 /// Something loaded once; `K` is kept so that its address stays its own.
@@ -364,7 +364,7 @@ impl Font {
                 let c = c.first().copied().unwrap_or_default();
                 Grain {
                     width: c.width,
-                    dot: self.dot(c.glyph),
+                    dot: self.dot(c.glyph).unwrap_or_default(),
                 }
             });
             (*b, grain)
