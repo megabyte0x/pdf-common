@@ -30,7 +30,6 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - **Drawing pages is faster.** On one core of a Linux machine, `pdfc-view` draws pages of 612 real files in less than half the time of 0.1.1 in all, and a typical file in about a sixth less. With several threads in a page the total falls by a third. The most is gained on scans, on pictures with soft edges or many pixels, and on pages with many transparency groups.
 - `pdfc_view::RenderOptions` has a new field, `scale`. Code that names every field has to add it, or end with `..RenderOptions::default()`.
 - `pdfc-jpeg` averages the samples of a picture decoded at 1/2, 1/4 or 1/8 size. It used to pick single samples, so thin strokes in scans could vanish. Pictures decoded at these sizes come out a little different than before.
-
 - `merge_pdfs` holds the parsed objects of one input at a time instead of all inputs. The objects of a merged file come in another order than before.
 - A parsed `Document` takes about 30% less memory, and loading takes about 14% fewer instructions.
 - Files made by merging or splitting now hold the author and other information of their source, which they did not before. Use `metadata::clear_info` and `metadata::remove_xmp` where that is not wanted.
