@@ -904,17 +904,19 @@ impl<'a, 'b> Interp<'a, 'b> {
             } else {
                 &mut self.state.fill
             };
+            let same = std::mem::discriminant(&*old.space) == std::mem::discriminant(&space);
             // The same color again: keep the look.
-            if old.rgb == rgb
-                && old.pattern.is_none()
-                && !old.none
-                && std::mem::discriminant(&*old.space) == std::mem::discriminant(&space)
-            {
+            if same && old.rgb == rgb && old.pattern.is_none() && !old.none {
                 return;
             }
+            let space = if same {
+                old.space.clone()
+            } else {
+                Arc::new(space)
+            };
             self.set_ink(
                 Ink {
-                    space: Arc::new(space),
+                    space,
                     rgb,
                     pattern: None,
                     none: false,
