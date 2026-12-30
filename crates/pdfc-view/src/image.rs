@@ -941,6 +941,9 @@ struct Spans {
     weights: Vec<f32>,
     // Every target pixel takes just one from the source.
     single: bool,
+    // When none takes more than two next to each other: the first and the
+    // two weights.
+    pairs: Vec<(u32, [f32; 2])>,
 }
 
 impl Spans {
@@ -978,10 +981,19 @@ impl Spans {
             spans.push((first as u32, (end - first) as u32, start as u32));
         }
         let single = spans.iter().all(|s: &(u32, u32, u32)| s.1 == 1);
+        let mut pairs = Vec::new();
+        if !single && spans.iter().all(|s| s.1 <= 2) {
+            pairs.extend(spans.iter().map(|&(first, len, at)| {
+                let at = at as usize;
+                let second = if len == 2 { weights[at + 1] } else { 0.0 };
+                (first, [weights[at], second])
+            }));
+        }
         Self {
             sources: spans,
             weights,
             single,
+            pairs,
         }
     }
 
@@ -1255,6 +1267,8 @@ pub(crate) struct Cursor {
     line: Vec<u8>,
     none: Vec<u8>,
     sum: Vec<f32>,
+    // The last source rows that were enlarged, and their numbers.
+    wide: [(Option<usize>, Vec<f32>); 2],
     // The last target row, when it came from this one source row.
     out: Vec<u8>,
     from: Option<usize>,
@@ -1279,6 +1293,33 @@ impl Sampled {
             .row(raw.row(i), raw.w, matte, &mut c.line, &mut c.none);
     }
 
+    // Fills the cursor's target row from one or two source rows, each of
+    // them made as wide as the target just once.
+    fn enlarged(&self, first: usize, weights: &[f32], c: &mut Cursor) {
+        for (k, _) in weights.iter().enumerate() {
+            let i = (first + k).min(self.raw.have - 1);
+            let side = i % 2;
+            if c.wide[side].0 != Some(i) {
+                self.source(i, c);
+                c.wide[side].0 = Some(i);
+                match self.raw.convert.channels {
+                    1 => enlarge::<1>(&self.x, &c.line, &mut c.wide[side].1),
+                    _ => enlarge::<3>(&self.x, &c.line, &mut c.wide[side].1),
+                }
+            }
+        }
+        let [a, b] = [first, first + 1].map(|i| &c.wide[i.min(self.raw.have - 1) % 2].1);
+        if let [wa, wb] = *weights {
+            for ((o, a), b) in c.out.iter_mut().zip(a).zip(b) {
+                *o = whole(0.5 + a * wa + b * wb);
+            }
+        } else {
+            for (o, a) in c.out.iter_mut().zip(a) {
+                *o = whole(0.5 + a);
+            }
+        }
+    }
+
     /// The pixels of target row `j`, gray or RGB.
     fn row<'c>(&self, j: usize, cursors: &'c mut Vec<Cursor>) -> (&'c [u8], usize) {
         let raw = &*self.raw;
@@ -1296,6 +1337,7 @@ impl Sampled {
                     line: Vec::new(),
                     none: Vec::new(),
                     sum: Vec::new(),
+                    wide: Default::default(),
                     out: Vec::new(),
                     from: None,
                     row: None,
@@ -1313,7 +1355,9 @@ impl Sampled {
         c.row = Some(j);
         c.from = one;
         c.out.resize(self.x.sources.len() * channels, 0);
-        if one.is_some() {
+        if !self.x.pairs.is_empty() && weights.len() <= 2 {
+            self.enlarged(first, weights, c);
+        } else if one.is_some() {
             self.source(first, c);
             match channels {
                 1 => across::<1, _>(&self.x, &c.line, &mut c.out),
@@ -1335,6 +1379,43 @@ impl Sampled {
         }
         (&c.out, channels)
     }
+}
+
+/// Makes a row larger: every target pixel mixes two source pixels at most.
+fn enlarge<const C: usize>(x: &Spans, src: &[u8], out: &mut Vec<f32>) {
+    out.resize(x.pairs.len() * C, 0.0);
+    // Four numbers at once, since that takes one instruction. What is
+    // written past a pixel, the next one overwrites.
+    let mut done = x.pairs.len();
+    for (i, &(first, w)) in x.pairs.iter().enumerate() {
+        let near = src.get(first as usize * C..);
+        let far = src.get((first as usize + 1) * C..);
+        let near = near.and_then(<[u8]>::first_chunk::<4>);
+        let far = far.and_then(<[u8]>::first_chunk::<4>);
+        let o = out.get_mut(i * C..);
+        let o = o.and_then(<[f32]>::first_chunk_mut::<4>);
+        let (Some(a), Some(b), Some(o)) = (near, far, o) else {
+            done = i;
+            break;
+        };
+        *o = std::array::from_fn(|c| f32::from(a[c]) * w[0] + f32::from(b[c]) * w[1]);
+    }
+    // The last ones have no room for that.
+    let last = src.len() / C - 1;
+    for (o, &(first, w)) in out[done * C..].chunks_exact_mut(C).zip(&x.pairs[done..]) {
+        let at = [first as usize, (first as usize + 1).min(last)].map(|i| i * C);
+        for (c, o) in o.iter_mut().enumerate() {
+            *o = f32::from(src[at[0] + c]) * w[0] + f32::from(src[at[1] + c]) * w[1];
+        }
+    }
+}
+
+/// The whole part of a number from 0 to 256. Sixteen bits left of the point
+/// leave eight right of it, which are cut off: faster than a conversion,
+/// as that has to mind numbers of any size.
+fn whole(v: f32) -> u8 {
+    const BIT_15: f32 = 32768.0;
+    ((v + BIT_15).to_bits() >> 8) as u8
 }
 
 /// Averages along a row.
