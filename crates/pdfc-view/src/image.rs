@@ -26,6 +26,9 @@ const JPX_SHARED_BYTES_MIN: usize = 16 << 10;
 /// is scaled while it is decoded.
 const SQUEEZED_BYTES_MIN: usize = 1 << 23;
 const SQUEEZED_TIMES_MIN: f64 = 1.9;
+/// Pixels of an image that says exactly where it ends: far more fall on each
+/// pixel of the page than one could make out.
+const PRECISE_PIXELS_MIN: usize = 1 << 28;
 /// Decoded bytes that are kept meanwhile, besides those in use.
 const WINDOW_BYTES: usize = 1 << 17;
 /// Bytes the thread that decodes meanwhile hands over at once, and how often
@@ -217,6 +220,11 @@ impl Image {
 
     pub(crate) const fn is_stencil(&self) -> bool {
         self.header.stencil
+    }
+
+    /// Whether it fills just its place on the page, not whole pixels.
+    pub(crate) const fn is_precise(&self) -> bool {
+        self.header.stencil || self.header.w.saturating_mul(self.header.h) >= PRECISE_PIXELS_MIN
     }
 }
 
@@ -2121,7 +2129,7 @@ impl Placed {
         let b = m.bounds([0.0, 0.0, 1.0, 1.0]);
         // A sliver outside the pixel grid does not take a pixel of its own.
         let near = |lo: f64, hi: f64| {
-            // A stencil ends where it ends, unless it is so thin that it
+            // A stencil, or a huge image, ends where it ends, unless it is so thin that it
             // could fade away: those are the rules of a table.
             if exact && hi - lo >= 1.0 {
                 return (lo, hi);
@@ -2135,7 +2143,7 @@ impl Placed {
     }
 
     fn make(&self) -> Option<Made> {
-        if let Some(r) = Self::snapped(&self.matrix, self.image.is_stencil()) {
+        if let Some(r) = Self::snapped(&self.matrix, self.image.is_precise()) {
             return self.upright(r);
         }
         self.turned().map(Made::Turned)
