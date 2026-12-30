@@ -127,6 +127,8 @@ pub(crate) struct Shared {
     stamps: stamp::Book,
     shadings: HashMap<(usize, [u64; 6], Box4), Paint>,
     tapes: Vec<Tape>,
+    // The forms being painted, one in the other.
+    forms: Vec<usize>,
     pub(crate) deadline: Option<Instant>,
     pub(crate) threads: usize,
     /// The page is painted this many times larger, to be averaged; 0 for one
@@ -1964,7 +1966,9 @@ impl<'a, 'b> Interp<'a, 'b> {
     /// Paints a form: its matrix, its clip, its group and its content.
     /// With `whole`, the form is a group even if it does not say so.
     pub(crate) fn form(&mut self, s: &Arc<Stream>, res: &Res, whole: bool) {
-        if self.depth >= NESTING_DEPTH_MAX {
+        // A form cannot be a part of itself.
+        let id = Arc::as_ptr(s) as usize;
+        if self.depth >= NESTING_DEPTH_MAX || self.shared.forms.contains(&id) {
             return;
         }
         let doc = self.doc.clone();
@@ -2027,8 +2031,10 @@ impl<'a, 'b> Interp<'a, 'b> {
             let data = self.content(s);
             let own = doc.get(d, b"Resources").dict().cloned();
             self.depth += 1;
+            self.shared.forms.push(id);
             let uncolored = self.uncolored;
             self.run(&data, if own.is_some() { &own } else { res });
+            self.shared.forms.pop();
             self.uncolored = uncolored;
             self.depth -= 1;
             self.guessed -= 1;
