@@ -9,10 +9,10 @@ external-streams	External stream data for cross-reference streams, retired	n/a	n
 encryption-retired	The Length key of crypt filters and encryption dictionaries, retired with RC4 and AES-128	yes	n/a	part	2
 encryption-wrapper	Unencrypted wrapper documents around an encrypted payload	yes	yes	yes	2
 signatures	Seed values for signature policies; retired digest keys, usage rights and legal attestation counts	no	part	no	6
-output-intents	Output intents per page and by reference, spectral data, mixing hints	no	part	part	3, 5
-graphics-state	Black point compensation and halftone origin	part	yes	no	5
+output-intents	Output intents per page and by reference, spectral data, mixing hints	part	part	part	3, 5
+graphics-state	Black point compensation and halftone origin	part	yes	yes	5
 graphics-retired	Transfer functions and arrays of blend modes, retired	part	yes	yes	5
-annotations	Blend mode, opacity, language and associated files on every annotation; real paths; stamp intent	no	yes	no	5, 7
+annotations	Blend mode, opacity, language and associated files on every annotation; real paths; stamp intent	part	yes	part	5, 7
 tagged-pdf	Namespaces, pronunciation hints, references between tags, new attributes; Suspects and revision numbers retired	yes	part	part	4
 structure-destinations	Links and destinations that point at a tag	yes	yes	part	4
 associated-files	Associated files and their file specifications	yes	part	yes	3, 7

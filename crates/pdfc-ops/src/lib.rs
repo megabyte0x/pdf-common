@@ -23,6 +23,7 @@
 //! | PDF 2.0 document-level objects: associated files, document parts, collections, requirements, viewer preferences | [`associated`], [`parts`], [`collection`], [`requirements`], [`viewer`] |
 //! | forms: listing fields, filling them in, drawing them | [`forms`] |
 //! | 3D models, rich media, measurement and map data, as data | [`media`], [`measure`] |
+//! | how annotations and graphics states are painted in PDF 2.0, and output intents, as data | [`annotations`], [`gstate`], [`intents`] |
 //! | tags kept by merge and extraction | [`structure`] |
 //! | fonts, images, removing annotations | [`inventory`] |
 //!
@@ -57,6 +58,7 @@
 //! has explicit limits. Malformed input gives an error, never a panic.
 //! No `unsafe` code.
 
+pub mod annotations;
 pub mod associated;
 pub mod attach;
 pub mod boxes;
@@ -67,7 +69,9 @@ mod error;
 pub mod forms;
 pub mod geom;
 mod glyphs;
+pub mod gstate;
 pub mod impose;
+pub mod intents;
 pub mod inventory;
 pub mod labels;
 mod level;
