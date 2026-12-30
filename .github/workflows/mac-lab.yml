@@ -1,0 +1,31 @@
+# Scratch work on this branch only: times the page engine on a Mac.
+name: Mac lab
+on:
+  push:
+    branches: [claude/pdf-arena-p5bte9]
+permissions:
+  contents: read
+concurrency:
+  group: mac-lab
+  cancel-in-progress: true
+jobs:
+  lab:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-latest]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            target/pdf-arena/arena
+            target/pdf-arena/venv
+            target/pdf-arena/build
+          key: lab-${{ matrix.os }}-${{ github.sha }}
+          restore-keys: lab-${{ matrix.os }}-
+      - run: bash lab/run.sh
