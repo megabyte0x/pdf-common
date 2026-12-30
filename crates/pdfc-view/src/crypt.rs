@@ -83,7 +83,11 @@ impl Crypt {
             }
         }
         let (key, ok) = if r >= 5 {
-            key_r5(doc, d, &u, r)
+            key_r5(
+                [&o, &u],
+                [&text(&doc.get(d, b"OE")), &text(&doc.get(d, b"UE"))],
+                r,
+            )
         } else {
             key_r4(&o, &u, p, id, r, len, encrypt_metadata)
         };
@@ -236,39 +240,51 @@ fn key_r4(
     (key, ok)
 }
 
-fn key_r5(doc: &Document, d: &Dict, u: &[u8], r: i64) -> (Vec<u8>, bool) {
-    let ue = text(&doc.get(d, b"UE"));
-    if u.len() < 48 || ue.len() < 32 {
+fn key_r5([o, u]: [&[u8]; 2], [oe, ue]: [&[u8]; 2], r: i64) -> (Vec<u8>, bool) {
+    if u.len() < 48 {
         return (Vec::new(), false);
     }
-    let hash = |salt: &[u8]| {
-        if r == 5 {
-            sha2::sha256(salt).to_vec()
-        } else {
-            hash_r6(b"", salt)
+    // The empty password as the user's or, where someone left that one empty,
+    // as the owner's: the owner's goes by what the user's left behind too.
+    let open = |entry: &[u8], behind: &[u8], wrapped: &[u8]| {
+        if entry.len() < 48 || wrapped.len() < 32 {
+            return (Vec::new(), false);
         }
+        let hash = |salt: &[u8]| {
+            let salted = [salt, behind].concat();
+            if r == 5 {
+                sha2::sha256(&salted).to_vec()
+            } else {
+                hash_r6(&salted, behind)
+            }
+        };
+        let ok = hash(&entry[32..40]) == entry[..32];
+        let mut key = vec![0; 32];
+        if let Ok(aes) = Aes::new(&hash(&entry[40..48])) {
+            aes.cbc_decrypt_no_padding_into(&[0; 16], &wrapped[..32], &mut key)
+                .ok();
+        }
+        (key, ok)
     };
-    let ok = hash(&u[32..40]) == u[..32];
-    let k = hash(&u[40..48]);
-    let mut key = vec![0; 32];
-    if let Ok(aes) = Aes::new(&k) {
-        aes.cbc_decrypt_no_padding_into(&[0; 16], &ue[..32], &mut key)
-            .ok();
+    let user = open(u, b"", ue);
+    if user.1 {
+        return user;
     }
-    (key, ok)
+    let owner = open(o, &u[..48], oe);
+    if owner.1 { owner } else { user }
 }
 
-// Algorithm 2.B of ISO 32000-2.
-fn hash_r6(password: &[u8], salt: &[u8]) -> Vec<u8> {
-    let mut first = password.to_vec();
-    first.extend_from_slice(salt);
-    let mut k = sha2::sha256(&first).to_vec();
+// Algorithm 2.B of ISO 32000-2 for the empty password. `salted` is what its
+// first hash is of, and `behind` what follows the password in every round:
+// the user entry when the password is the owner's.
+fn hash_r6(salted: &[u8], behind: &[u8]) -> Vec<u8> {
+    let mut k = sha2::sha256(salted).to_vec();
     let mut round = 0;
     loop {
-        let mut k1 = Vec::with_capacity(64 * (password.len() + k.len()));
+        let mut k1 = Vec::with_capacity(64 * (k.len() + behind.len()));
         for _ in 0..64 {
-            k1.extend_from_slice(password);
             k1.extend_from_slice(&k);
+            k1.extend_from_slice(behind);
         }
         let mut iv = [0; 16];
         iv.copy_from_slice(&k[16..32]);
@@ -290,4 +306,37 @@ fn hash_r6(password: &[u8], salt: &[u8]) -> Vec<u8> {
     }
     k.truncate(32);
     k
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn bytes(hex: &str) -> Vec<u8> {
+        (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
+    }
+
+    // Written by a script of its own from ISO 32000-2: the user's password is
+    // "locked", and the owner's is empty.
+    const U: &str = "95b3f1a65e45d740453be3cbf2e11112b2722fd528613e9b8ddffb2030fa23dc7573657273616c74757365726b657973";
+    const UE: &str = "8d1078d34c641be527ae655fd80314a6e528933181d677fef6dfd84b01f573f2";
+    const O: &str = "5fc6cd97750e8d4e352e2fbc0221440658db0ecfca8a271aff2c1a699a24c09d6f776e7273616c746f776e726b657973";
+    const OE: &str = "fa034a7e8c45cbda30a8e1f47e44cfab6151c169fafe9433cd54b01d572399b0";
+
+    #[test]
+    fn an_empty_password_of_the_owner_opens() {
+        let (o, u, wrapped) = (bytes(O), bytes(U), [bytes(OE), bytes(UE)]);
+        let wrapped = [&wrapped[0][..], &wrapped[1][..]];
+        let (key, ok) = key_r5([&o, &u], wrapped, 6);
+        assert!(ok);
+        assert!(key.iter().copied().eq(0..32));
+        // With another password of the owner it stays shut.
+        let mut other = o.clone();
+        other[0] ^= 1;
+        assert!(!key_r5([&other, &u], wrapped, 6).1);
+        assert!(!key_r5([b"", &u], wrapped, 6).1);
+    }
 }
