@@ -861,7 +861,10 @@ fn line_1d<P: Position>(start: Bits<'_>, width: usize, target: &mut [P]) -> Resu
     let mut edges = Edges::new(target);
     let mut x = 0;
     let mut black = false;
-    for step in 0..=width {
+    // Encoders cut a long run in two with an empty one of the other color,
+    // but two empty runs together lead nowhere.
+    let mut empty = false;
+    for step in 0..=2 * width {
         let start = x;
         let before = bits.pos;
         if let Ok(len) = run(&mut bits, black, width - x) {
@@ -887,9 +890,10 @@ fn line_1d<P: Position>(start: Bits<'_>, width: usize, target: &mut [P]) -> Resu
                 repeated: false,
             });
         }
-        if step != 0 && x == start {
+        if step != 0 && x == start && empty {
             return Err(Error::Malformed);
         }
+        empty = x == start;
     }
     Err(Error::Malformed)
 }

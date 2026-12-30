@@ -306,15 +306,16 @@ fn thousandth(v: f64) -> f64 {
     }
 }
 
-/// Makes a substitute's glyph as wide as the document says it is.
+/// Makes a substitute's glyph as narrow as the document says it is. One that
+/// is to be wider keeps its form, and the letters stand apart.
 fn fit(path: &mut Path, natural: Option<f64>, width: f64, slant: f64) {
     let mut m = Matrix([1.0, 0.0, slant, 1.0, 0.0, 0.0]);
     if let Some(natural) = natural
         && natural > 0.0
         && width > 0.0
-        && (width - natural).abs() > 0.002
+        && natural - width > 0.002
     {
-        m.0[0] = (width / natural).clamp(0.1, 4.0);
+        m.0[0] = (width / natural).max(0.1);
     }
     if m != Matrix::IDENTITY {
         path.transform(&m);

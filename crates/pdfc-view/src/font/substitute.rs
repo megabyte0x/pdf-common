@@ -52,6 +52,8 @@ pub(super) struct Substitute {
     italic: bool,
     /// Whether `first` is a font of this machine.
     installed: bool,
+    /// Whether it is the font that the document names.
+    exact: bool,
     pub(super) wingdings: bool,
     /// The horizontal shear of a font made italic.
     pub(super) slant: f64,
@@ -231,11 +233,18 @@ impl Substitute {
         };
         let serif = family == Family::Serif;
         let (mut first, mut slant) = (None, 0.0);
-        if standard.is_none()
+        let mut exact = false;
+        if matches!(standard, Some(Family::Sans | Family::Serif | Family::Mono)) {
+            // The very font, if it is here; otherwise the bundled ones are as
+            // good as any other.
+            first = system::find(&[&plain]);
+            exact = first.is_some();
+        } else if standard.is_none()
             && !plain.is_empty()
             && let Some((f, slanted)) = installed(&plain, bold, italic)
         {
             first = Some(f);
+            exact = true;
             slant = if slanted { 0.0 } else { SLANT };
         }
         let installed = first.is_some();
@@ -248,6 +257,7 @@ impl Substitute {
             bold,
             italic,
             installed,
+            exact,
             wingdings: wingdings && !installed,
             slant,
             serif,
@@ -345,6 +355,11 @@ impl Substitute {
         let font = self.cjk_font(collection)?;
         let g = in_font(&font, c)?;
         Some((font, g))
+    }
+
+    /// The glyph with a number in the very font that the document names.
+    pub(super) fn by_number(&self, glyph: u32) -> Option<(Arc<Program>, u32)> {
+        self.exact.then(|| (self.first.clone(), glyph))
     }
 
     /// The glyph for a name.

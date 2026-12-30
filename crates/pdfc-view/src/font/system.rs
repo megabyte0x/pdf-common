@@ -187,7 +187,10 @@ fn names_at(f: &mut File, first: &[u8], start: u64) -> Option<Vec<String>> {
     let table = part(u64::from(u32_at(r, 8)?), len)?;
     let count = usize::from(u16_at(&table, 2)?);
     let base = usize::from(u16_at(&table, 4)?);
-    let (mut families, mut styles, mut full) = (Vec::new(), Vec::new(), Vec::new());
+    // Families and styles belong together by the kind of name: that of a
+    // style of four, and that of a family of any size.
+    let (mut families, mut styles) = ([Vec::new(), Vec::new()], [Vec::new(), Vec::new()]);
+    let mut full = Vec::new();
     for i in 0..count {
         let at = 6 + i * 12;
         let Some(id) = u16_at(&table, at + 6) else {
@@ -213,19 +216,26 @@ fn names_at(f: &mut File, first: &[u8], start: u64) -> Option<Vec<String>> {
                 .collect();
             String::from_utf16_lossy(&units)
         };
+        // Of a name partly in another script the wrong part would be left.
+        if !text.is_ascii() {
+            continue;
+        }
         let name = plain(text.as_bytes());
-        // Names in other scripts have no letters to compare.
         if name.len() < 2 {
             continue;
         }
+        let of_four = usize::from(id < 16);
         match id {
-            1 | 16 => families.push(name),
-            2 | 17 => styles.push(name),
+            1 | 16 => families[of_four].push(name),
+            2 | 17 => styles[of_four].push(name),
             _ => full.push(name),
         }
     }
-    for family in &families {
-        for style in &styles {
+    for (families, styles) in families.iter().zip(&styles) {
+        for (family, style) in families
+            .iter()
+            .flat_map(|f| styles.iter().map(move |s| (f, s)))
+        {
             full.push(match style.as_str() {
                 "regular" | "roman" | "normal" | "book" | "medium" | "w3" => family.clone(),
                 s => format!("{family}{s}"),

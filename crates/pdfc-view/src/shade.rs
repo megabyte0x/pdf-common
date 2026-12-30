@@ -469,19 +469,20 @@ impl Placed {
 
     fn paint_mesh(&self, m: &MeshData) -> Mesh {
         let s = &*self.shading;
+        // A single ink is mixed as ink, not as the colors it makes: it counts
+        // as a function of its amount.
+        let one = s.funcs.is_some() || matches!(*s.space, Space::Tint(_)) && s.space.comps() == 1;
         // Color components per vertex: one parameter when there is a function.
-        let comps = if s.funcs.is_some() {
+        let comps = if one {
             1
         } else {
             s.space.comps().clamp(1, COMPONENTS_MAX)
         };
         let mut domain = [0.0, 1.0];
-        if s.funcs.is_some()
-            && let Some(d) = m.decode.get(2)
-        {
+        if one && let Some(d) = m.decode.get(2) {
             domain = *d;
         }
-        let ramp = s.funcs.is_some().then(|| s.ramp(domain));
+        let ramp = one.then(|| s.ramp(domain));
         let mut bits = MeshBits {
             data: &m.data,
             pos: 0,
@@ -522,7 +523,7 @@ impl Placed {
                 let d = m.decode.get(2 + k).copied().unwrap_or([0.0, 1.0]);
                 *c = d[0] + f64::from(bits.read(m.comp_bits)?) / max * (d[1] - d[0]);
             }
-            Some(if s.funcs.is_some() {
+            Some(if one {
                 // The parameter, from 0 to 1 along the ramp.
                 let t = (c[0] - domain[0]) / (domain[1] - domain[0]);
                 [t as f32, 0.0, 0.0]
