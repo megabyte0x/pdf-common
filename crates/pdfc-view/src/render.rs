@@ -31,6 +31,10 @@ const SPARE: f64 = 1.1;
 const THREADS_MAX: usize = 64;
 /// Batches read before the first of them is painted.
 const BATCHES_AHEAD: usize = 2;
+/// How much more work each batch holds than the one before, and how much is
+/// always enough (counted as in `BATCH_WORK_MIN`).
+const BATCH_WORK_STEP: usize = 1000;
+const BATCH_WORK_ENOUGH: usize = 200_000;
 /// Stack of the threads: contents nest inside one another.
 const STACK_BYTES: usize = 8 << 20;
 
@@ -349,9 +353,14 @@ pub(crate) struct Press<'a, 'b> {
 }
 
 impl Press<'_, '_> {
-    /// Whether nobody has anything to paint.
-    pub(crate) fn hungry(&self) -> bool {
-        self.ahead > 0 && self.stage.idle.load(Ordering::Relaxed) >= self.ahead
+    /// Whether painters wait for this much work.
+    pub(crate) fn hungry(&self, work: usize) -> bool {
+        // Each batch wakes them all. On many cores some always wait, and on a
+        // page of millions of shapes small batches would keep them busy with
+        // waking up. So the first ones are small, and later ones larger.
+        self.ahead > 0
+            && work > (self.sent * BATCH_WORK_STEP).min(BATCH_WORK_ENOUGH)
+            && self.stage.idle.load(Ordering::Relaxed) >= self.ahead
     }
 
     // Which items each band has to paint.
