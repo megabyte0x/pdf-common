@@ -873,6 +873,50 @@ The races added for this work so far: `load-encrypted/*` (pdf),
 `ua2-create/*` (accessibility), `text-string-decode/*`,
 `text-string-encode/*` and `password-prepare/*` (encoding).
 
+### The whole build, before and after
+
+With all fifteen pull requests of this work merged, every race that existed
+when the work began was counted again, old build against new
+([the full table](benchmarks/PDF20-BEFORE-AFTER.md)):
+
+| Group | Races | Geometric mean, old / new | Lowest | Highest |
+| --- | ---: | ---: | --- | --- |
+| accessibility | 15 | 0.995 | 0.976 `check-ua2/report-20p` | 1.006 `ua-merge/20x20p` |
+| creation | 7 | 0.999 | 0.998 `office/docx` | 1.000 `build/text-20p` |
+| crypto | 4 | 1.000 | 1.000 | 1.000 |
+| editing | 7 | 0.996 | 0.987 `n-up-4/text-400p` | 1.013 `split-ranges-4x100/text-400p` |
+| encoding | 16 | 1.121 | 0.999 `utf8-decode/mixed-malformed` | 2.282 `text-string-encode/latin` |
+| flate | 14 | 1.000 | 1.000 | 1.000 |
+| font | 8 | 1.000 | 1.000 | 1.000 |
+| pdf | 19 | 1.011 | 0.997 `load-encrypted/aes128-text-400p` | 1.148 `load-encrypted/aes256-text-400p` |
+| png | 13 | 1.000 | 1.000 | 1.000 |
+| reading | 10 | 1.000 | 1.000 | 1.000 |
+| zip | 2 | 1.000 | 1.000 | 1.000 |
+| **all** | **115** | **1.017** | **0.976** | **2.282** |
+
+- No race is below the 0.97 line. The two lowest, at 0.976, are creating and
+  checking a PDF/UA-2 report of 20 pages, which execute 2.4% more
+  instructions than before.
+- Six races need markedly fewer instructions: writing and reading text
+  strings (1.19 to 2.28 times fewer) and opening an AES-256 file (1.15 times
+  fewer, from the cached key schedule).
+- These are instruction counts, not times. Timing on the machine at hand
+  swings by more than the 3% line between two runs of the same code, so it
+  cannot show a difference this small; a quiet machine is still the last
+  word, and Apple Silicon was not measured.
+- The comparison covers the whole of main, so it includes what other work
+  merged in the same days (merging real files, PDF/UA, the page viewer).
+- Counted: the eleven groups whose crates changed. The others (jpeg,
+  jpeg_decode, webp, raster, ocr, http, sanitize, pptx, engines) were not
+  counted; their own crates did not change, though some build on crates
+  that did.
+- 34 races are new and have no "before". Against the tools people use for
+  the same job, the new code is slower in three places: signature checks
+  (up to 2.4 times OpenSSL's time, Ed25519 4.4 times behind the fastest Rust
+  crate), AES-GCM (about 5 times OpenSSL's time, which uses processor
+  instructions made for it) and Brotli (about two thirds of the reference
+  crate's speed). The sections on each say more.
+
 ## Test files
 
 `scripts/fetch-pdf20-corpus.sh` downloads the PDF Association's PDF 2.0
