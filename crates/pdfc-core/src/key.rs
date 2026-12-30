@@ -42,6 +42,17 @@ impl Key {
             Self::Heap(name) => name,
         }
     }
+
+    /// Whether this is the key `name`. Most keys that a lookup passes have
+    /// another length, so that is all it reads of them.
+    pub(crate) fn is(&self, name: &[u8]) -> bool {
+        match self {
+            Self::Inline { length, bytes } => {
+                usize::from(*length) == name.len() && bytes.starts_with(name)
+            }
+            Self::Heap(own) => **own == *name,
+        }
+    }
 }
 
 impl From<Vec<u8>> for Key {

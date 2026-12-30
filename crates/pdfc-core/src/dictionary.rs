@@ -97,7 +97,7 @@ impl<'a> Dictionary<'a> {
     }
 
     fn position(&self, key: &[u8]) -> Option<usize> {
-        self.entries.iter().position(|(k, _)| k.as_slice() == key)
+        self.entries.iter().position(|(k, _)| k.is(key))
     }
 
     /// `true` when `key` is present (even if its value is `null`).
@@ -119,7 +119,7 @@ impl<'a> Dictionary<'a> {
     pub fn get_optional(&self, key: &[u8]) -> Option<&Object<'a>> {
         self.entries
             .iter()
-            .find(|(k, _)| k.as_slice() == key)
+            .find(|(k, _)| k.is(key))
             .map(|(_, value)| value)
     }
 
@@ -130,7 +130,7 @@ impl<'a> Dictionary<'a> {
     pub fn get_mut(&mut self, key: &[u8]) -> Result<&mut Object<'a>> {
         self.entries
             .iter_mut()
-            .find(|(k, _)| k.as_slice() == key)
+            .find(|(k, _)| k.is(key))
             .map(|(_, value)| value)
             .ok_or_else(|| missing(key))
     }
