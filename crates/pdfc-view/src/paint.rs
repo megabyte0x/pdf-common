@@ -1,7 +1,7 @@
 //! Paints the display list into one band of the page.
 use crate::blend::{self, Source, blended, knocked};
 use crate::color::Rgb;
-use crate::edges::{Edge, FLATNESS, Kept, Sink, Speck, Traced, stroke};
+use crate::edges::{Edge, FLATNESS, Kept, Lines, SHARED_VERBS_MIN, Sink, Speck, Traced, stroke};
 use crate::glyphs;
 use crate::list::{
     BAND_ROWS, Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look,
@@ -367,6 +367,7 @@ pub(crate) struct Painter {
     raster: Raster,
     edges: Vec<Edge>,
     specks: Vec<Speck>,
+    lines: Lines,
     cov: Vec<f32>,
     bytes: Vec<f32>,
     common: Vec<[i32; 2]>,
@@ -459,6 +460,7 @@ impl Default for Painter {
             raster: Raster::default(),
             edges: Vec::new(),
             specks: Vec::new(),
+            lines: Lines::default(),
             cov: Vec::new(),
             bytes: Vec::new(),
             common: Vec::new(),
@@ -517,6 +519,7 @@ impl Painter {
         self.edges.shrink_to(KEPT_PIXELS_MAX);
         self.specks.clear();
         self.specks.shrink_to(KEPT_PIXELS_MAX);
+        self.lines.rest(KEPT_PIXELS_MAX);
         self.raster.rest(KEPT_PIXELS_MAX);
     }
 
@@ -894,7 +897,11 @@ impl Painter {
         self.specks.clear();
         let r = self.region;
         let one = r[1].div_euclid(BAND_ROWS) == (r[3] - 1).div_euclid(BAND_ROWS);
-        if self.shift == [0.0; 2] && one && (bounds[1] < r[1] || bounds[3] > r[3]) {
+        if self.shift == [0.0; 2]
+            && one
+            && (bounds[1] < r[1] || bounds[3] > r[3])
+            && verbs.len() > SHARED_VERBS_MIN
+        {
             let all = kept.get_or_init(|| Traced::new(geom, verbs));
             let part = |(g, k): &'_ (Geom, OnceLock<Kept>)| {
                 k.get_or_init(|| {
@@ -920,9 +927,11 @@ impl Painter {
         let mut s = Sink::new(margin(b));
         s.edges = std::mem::take(&mut self.edges);
         s.specks = std::mem::take(&mut self.specks);
+        s.lines = std::mem::take(&mut self.lines);
         trace(&mut s, geom, self.shift);
         self.edges = s.edges;
         self.specks = s.specks;
+        self.lines = s.lines;
     }
 
     // Collects the edges of a filled or stroked item; whether what they
