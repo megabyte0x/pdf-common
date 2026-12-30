@@ -484,7 +484,11 @@ pub(crate) struct StructureOutput<'a> {
     outline: ObjectId,
     several: bool,
     top: Vec<ObjectId>,
-    nums: Vec<(i64, Object<'a>)>,
+    /// The parent tree. A long tagged document has a list with every tag
+    /// of every page here, which waits until all inputs are merged, so
+    /// each value is held in PDF syntax: a fraction of the size of an
+    /// array of [`Object`]s.
+    nums: Vec<(i64, Box<[u8]>)>,
     next_key: i64,
     ids: BTreeMap<Vec<u8>, ObjectId>,
     roles: BTreeMap<Vec<u8>, Object<'a>>,
@@ -818,7 +822,7 @@ impl<'a> StructureOutput<'a> {
             if let (Some(&key), Some(value)) = (edits.keys.get(old), parents.remove(old)) {
                 let mut value = value.into_owned();
                 remap(&mut value);
-                self.nums.push((key, value));
+                self.nums.push((key, value.to_bytes().into()));
             }
         }
         for (name, value) in source.classes {
@@ -866,7 +870,13 @@ impl<'a> StructureOutput<'a> {
             root.set("K", references(&self.top));
         }
         self.nums.sort_unstable_by_key(|(key, _)| *key);
-        let parents = write_parent_tree(document, std::mem::take(&mut self.nums));
+        // What `to_bytes` wrote always reads back.
+        let entries = std::mem::take(&mut self.nums).into_iter();
+        let entries = entries.map(|(key, value)| {
+            let value = Object::parse(&value).unwrap_or(Object::Null);
+            (key, value)
+        });
+        let parents = write_parent_entries(document, entries);
         root.set("ParentTree", parents);
         root.set("ParentTreeNextKey", self.next_key);
         if !self.roles.is_empty() {
@@ -1077,9 +1087,17 @@ pub fn write_parent_tree<'a>(
     entries: Vec<(i64, Object<'a>)>,
 ) -> ObjectId {
     debug_assert!(entries.is_sorted_by(|a, b| a.0 < b.0));
+    write_parent_entries(document, entries.into_iter())
+}
+
+/// As [`write_parent_tree`], for entries made one at a time.
+fn write_parent_entries<'a>(
+    document: &mut Document<'a>,
+    entries: impl ExactSizeIterator<Item = (i64, Object<'a>)>,
+) -> ObjectId {
     let split = entries.len() > PARENT_TREE_LEAF_ENTRIES;
     let mut kids = Vec::with_capacity(entries.len() / PARENT_TREE_LEAF_ENTRIES + 1);
-    let mut entries = entries.into_iter().peekable();
+    let mut entries = entries.peekable();
     // Every pass takes at least one entry, except the only pass of an empty tree.
     loop {
         let first = entries.peek().map_or(0, |(key, _)| *key);
