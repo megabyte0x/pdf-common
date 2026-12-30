@@ -6,6 +6,7 @@ use crate::filter::{self, Codec, Pipe};
 use crate::list::{Box4, Paint, Px, Shade, ShadeScratch, hollow, outward};
 use crate::obj::{Dict, Obj, Stream};
 use crate::path::Matrix;
+use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 /// Pixels along a side.
@@ -19,12 +20,18 @@ const KEPT_PIXELS_MAX: u64 = 1 << 24;
 /// Bytes of samples kept while an image is painted; larger ones are scaled
 /// as they are read.
 const RAW_BYTES_MAX: usize = 1 << 28;
+/// Bytes of a JPEG 2000 image worth several threads.
+const JPX_SHARED_BYTES_MIN: usize = 16 << 10;
 /// Decoded bytes, and source rows for one on the page, from which on an image
 /// is scaled while it is decoded.
 const SQUEEZED_BYTES_MIN: usize = 1 << 23;
 const SQUEEZED_TIMES_MIN: f64 = 1.9;
 /// Decoded bytes that are kept meanwhile, besides those in use.
 const WINDOW_BYTES: usize = 1 << 17;
+/// Bytes the thread that decodes meanwhile hands over at once, and how often
+/// before it waits.
+const HANDED_BYTES: usize = 1 << 18;
+const HANDED_AHEAD: usize = 3;
 
 /// The parts of an image dictionary that say how to read its samples.
 #[derive(Clone, Debug)]
@@ -381,7 +388,11 @@ impl Image {
                 want[1].clamp(1, 1 << 20) as u32,
             ),
             max_memory_bytes: DECODED_BYTES_MAX,
-            threads: 0,
+            threads: if data.len() < JPX_SHARED_BYTES_MIN {
+                1
+            } else {
+                std::thread::available_parallelism().map_or(1, usize::from)
+            },
             apply_palette: !matches!(self.header.space.as_deref(), Some(Space::Indexed { .. })),
         };
         let mut img = pdfc_jpx::decode_image(data, &options).ok()?;
@@ -1851,10 +1862,48 @@ impl Image {
     /// larger than its place, whose samples need not all be kept.
     fn squeezed(&self, o: Opened<'_>, bounds: Box4, x: Spans, y: Spans) -> Option<Sampled> {
         let convert = Converter::new(&self.header, &o.rows, &o.space, &[]);
-        let (w, h, stride) = (o.rows.w, o.rows.h, o.rows.stride);
-        let From::Pipe(mut pipe, data, _) = o.rows.from else {
+        let Opened { rows, .. } = o;
+        let size = (rows.w, rows.h, rows.stride);
+        let From::Pipe(mut pipe, data, _) = rows.from else {
             return None;
         };
+        // One thread decodes while this one scales.
+        std::thread::scope(|scope| {
+            let (hand, handed) = std::sync::mpsc::sync_channel::<Vec<u8>>(HANDED_AHEAD);
+            let (give_back, used) = std::sync::mpsc::channel::<Vec<u8>>();
+            scope.spawn(move || {
+                loop {
+                    let mut part = used.try_recv().unwrap_or_default();
+                    part.clear();
+                    while part.len() < HANDED_BYTES && pipe.pull(&mut part) > 0 {}
+                    if part.is_empty() || hand.send(part).is_err() {
+                        return;
+                    }
+                }
+            });
+            let mut pull = |data: &mut Vec<u8>| {
+                let Ok(part) = handed.recv() else {
+                    return false;
+                };
+                data.extend_from_slice(&part);
+                // The other thread may be done already.
+                let _ = give_back.send(part);
+                true
+            };
+            Self::scaled(convert, size, data, &mut pull, bounds, x, y)
+        })
+    }
+
+    // Scales an image whose bytes `pull` appends, until it returns `false`.
+    fn scaled(
+        convert: Converter,
+        (w, h, stride): (usize, usize, usize),
+        data: Vec<u8>,
+        pull: &mut dyn FnMut(&mut Vec<u8>) -> bool,
+        bounds: Box4,
+        x: Spans,
+        y: Spans,
+    ) -> Option<Sampled> {
         let channels = convert.channels;
         let (across, down) = (x.sources.len(), y.sources.len());
         let mut s = Sampled {
@@ -1893,7 +1942,7 @@ impl Image {
                     raw.data.drain(..used * stride);
                     raw.start += used;
                 }
-                let more = pipe.pull(&mut raw.data) > 0;
+                let more = pull(&mut raw.data);
                 if !more {
                     // A last row cut short is filled up.
                     let rows = raw.data.len().div_ceil(stride);
@@ -2232,6 +2281,71 @@ impl Turned {
         }
     }
 
+    // Pixels whose samples all lie well inside a color image, which are nearly
+    // all, in whole numbers. Returns which those are.
+    fn inside(&self, x: f64, y: f64, offset: &[[f32; 2]], out: &mut [Px]) -> Range<usize> {
+        // Bits behind the point.
+        const FINE: u32 = 32;
+        // Two bytes of a pixel at a time, sixteen bits apart.
+        const PAIR: u32 = 0x00FF_00FF;
+        let m = &self.back.0;
+        let start = self.back.apply([x, y]);
+        let mut range = [0.0, out.len() as f64];
+        for (k, size) in [self.color.w, self.color.h].into_iter().enumerate() {
+            let far =
+                |pick: fn(f32, f32) -> f32| offset.iter().map(|o| o[k]).fold(offset[0][k], pick);
+            // A sample away from the rim, so that rounding does not matter.
+            let low = 1.0 - start[k] - f64::from(far(f32::min));
+            let high = size as f64 - 1.0 - start[k] - f64::from(far(f32::max));
+            let step = m[k];
+            let (from, to) = if step.abs() < 1e-9 {
+                if low > 0.0 || high < 0.0 {
+                    return 0..0;
+                }
+                continue;
+            } else if step > 0.0 {
+                (low / step, high / step)
+            } else {
+                (high / step, low / step)
+            };
+            range = [range[0].max(from.ceil()), range[1].min(to.floor())];
+        }
+        if range[0] >= range[1] {
+            return 0..0;
+        }
+        let range = range[0] as usize..range[1] as usize;
+        let fixed = |v: f64| (v * (1u64 << FINE) as f64) as i64;
+        let step = [fixed(m[0]), fixed(m[1])];
+        let first = self.back.apply([x + range.start as f64, y]);
+        let mut at = [fixed(first[0]), fixed(first[1])];
+        let mut each = [[0i64; 2]; 9];
+        let each = &mut each[..offset.len()];
+        for (e, o) in each.iter_mut().zip(offset) {
+            *e = [fixed(f64::from(o[0])), fixed(f64::from(o[1]))];
+        }
+        let k = 1.0 / (255.0 * offset.len() as f32);
+        let (data, w) = (&self.color.data[..], self.color.w);
+        for (i, o) in out[range.clone()].iter_mut().enumerate() {
+            let (mut even, mut odd) = (0, 0);
+            for [dx, dy] in &*each {
+                let (u, v) = ((at[0] + dx) >> FINE, (at[1] + dy) >> FINE);
+                let px = data
+                    .get((v as usize * w + u as usize) * 3..)
+                    .and_then(|p| p.first_chunk());
+                let Some(px) = px else {
+                    return range.start..range.start + i;
+                };
+                let px = u32::from_le_bytes(*px);
+                even += px & PAIR;
+                odd += px >> 8 & PAIR;
+            }
+            *o = [even & 0xFFFF, odd & 0xFFFF, even >> 16, 0].map(|v| v as f32 * k);
+            o[3] = 1.0;
+            at = [at[0] + step[0], at[1] + step[1]];
+        }
+        range
+    }
+
     fn fill<const C: usize, const S: usize>(&self, x: f64, y: f64, cov: &[f32], out: &mut [Px]) {
         let m = &self.back.0;
         let mut offset = [[0.0f32; 2]; 9];
@@ -2252,8 +2366,13 @@ impl Turned {
             let (u, v) = ((u * ratio[0]) as usize, (v * ratio[1]) as usize);
             u32::from(p.data[v.min(p.h - 1) * p.w + u.min(p.w - 1)])
         };
+        let done = if C == 3 && self.alpha.is_none() {
+            self.inside(x, y, offset, out)
+        } else {
+            0..0
+        };
         for (i, (o, c)) in out.iter_mut().zip(cov).enumerate() {
-            if *c <= 0.0 {
+            if *c <= 0.0 || done.contains(&i) {
                 continue;
             }
             let p = self.back.apply([x + i as f64, y]);
