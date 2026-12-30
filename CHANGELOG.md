@@ -42,6 +42,10 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - `viewer::read_viewer_preferences` reads preferences that are stored as references.
 - An entry whose name is empty keeps its value when a document is saved. Some checkboxes use such a name for one of their states.
 - `pdfc-view` draws pictures thinner than a pixel, such as rules in tables, and no longer takes a CMYK profile for the standard one when only its shadows differ.
+- **See-through stamps.** A page stamped with an opacity below 1 fades as one picture. Before, things that overlap on the stamped page showed through one another: with 606 real files as the stamp, 127 came out wrong at half opacity.
+- **Pages can be read after a stamp or page numbers.** On pages whose content ends without white space, `pdfc-text` and the PDF/UA check failed on 66 of 588 real files after `stamp_text`, `stamp_page` or `add_page_numbers`. The stamp now starts on a line of its own, and content that comes in several streams is read, and turned into a form, with white space between its parts where two operators would run together.
+- **Layers of a stamped page keep their state.** Content that its own document hides stays hidden, and the layers are listed in the result.
+- `xobject::page_to_form`, and with it `stamp_page` and `impose`, takes a page in several streams whatever filters they use, and keeps the transparency group of a page.
 
 ## 0.1.1
 

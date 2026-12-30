@@ -645,7 +645,7 @@ pub(crate) struct DictLocation {
 
 /// Finds (creating it if needed) the dictionary stored under `key` of the
 /// dictionary at `parent`, following a reference when the value is one.
-fn locate_dictionary(
+pub(crate) fn locate_dictionary(
     document: &mut Document<'_>,
     parent: impl Into<DictLocation>,
     key: &[u8],
@@ -689,7 +689,7 @@ impl From<ObjectId> for DictLocation {
     }
 }
 
-fn dictionary_at<'s, 'a>(
+pub(crate) fn dictionary_at<'s, 'a>(
     document: &'s mut Document<'a>,
     location: &DictLocation,
 ) -> OpsResult<&'s mut Dictionary<'a>> {

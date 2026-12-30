@@ -53,6 +53,22 @@ fn form_streams<'s, 'a>(document: &'s Document<'a>, page: ObjectId) -> OpsResult
     }
 }
 
+/// Decodes one of several content streams. `strict` admits plain and
+/// single-Flate streams only; otherwise every filter this workspace has a
+/// decoder for will do.
+fn decode_part(source: &Stream<'_>, limit: usize, strict: bool) -> OpsResult<Vec<u8>> {
+    match doc::decode_strict(source, limit) {
+        Err(OpsError::Unsupported(_)) if !strict && !source.dict.has(b"F") => {
+            let options = pdfc_core::DecodeOptions { max_output: limit };
+            source
+                .decode(&options)?
+                .into_data()
+                .ok_or_else(|| invalid("page content is a picture"))
+        }
+        decoded => decoded,
+    }
+}
+
 fn form_stream<'a>(
     document: &Document<'a>,
     page: ObjectId,
@@ -91,14 +107,21 @@ fn form_stream<'a>(
                 dict,
             });
         }
-        let limit = (*remaining).min(DECODED_BYTES_MAX - decoded.len());
-        let part = doc::decode_strict(source, limit)?;
+        let limit = (*remaining).min(DECODED_BYTES_MAX.saturating_sub(decoded.len()));
+        let part = decode_part(source, limit, validate_single)?;
         debug_assert!(part.len() <= limit);
         *remaining -= part.len();
-        // A stream boundary may fall inside an operator, string or inline image.
+        // The parts are read with white space between them (ISO 32000-2
+        // §7.8.2), so `Q` ending one and `q` starting the next are two
+        // operators. Other boundaries need no help and get none: a string or
+        // an inline image that runs on keeps its bytes.
+        let apart = pdfc_core::content::needs_space(&decoded, &part);
         decoded
-            .try_reserve(part.len())
+            .try_reserve(part.len() + 1)
             .map_err(|_| OpsError::Limit("form content"))?;
+        if apart {
+            decoded.push(b'\n');
+        }
         decoded.extend_from_slice(&part);
     }
     let mut stream = Stream::new(dict, decoded);
@@ -178,6 +201,22 @@ fn capture(
     if let Some(resources) = inherited(document, page, b"Resources").cloned() {
         dict.set("Resources", resources);
     }
+    // A page's group is its own even where the page says nothing of it
+    // (§11.4.7), so that blending inside the page stays inside the form.
+    let group = document
+        .get_dictionary(page)?
+        .get_deref(b"Group", document)
+        .and_then(Object::as_dict)
+        .is_ok_and(|group| group.get_deref(b"S", document).is_ok_and(is_transparency));
+    if group {
+        let group = document
+            .get_dictionary(page)?
+            .get_deref(b"Group", document)?
+            .as_dict()?;
+        let mut group = group.clone();
+        group.set("I", true);
+        dict.set("Group", group);
+    }
     let mut form = form_stream(document, page, dict, remaining)?;
     form.dict.set("Length", form.content.len());
     let (width_pt, height_pt) = if rotate % 180 == 0 {
@@ -191,6 +230,25 @@ fn capture(
         width_pt,
         height_pt,
     })
+}
+
+fn is_transparency(value: &Object<'_>) -> bool {
+    value.as_name().is_ok_and(|name| name == b"Transparency")
+}
+
+/// Makes the form `XObject` `form` a transparency group unless it is one, so
+/// that an opacity set around it applies to the form as one picture and not
+/// to each thing in it, which would let them show through one another.
+pub(crate) fn draw_as_one(document: &mut Document<'_>, form: ObjectId) {
+    if let Some(Object::Stream(stream)) = document.objects.get_mut(&form)
+        && !stream.dict.has(b"Group")
+    {
+        let mut group = Dictionary::with_capacity(3);
+        group.set("Type", Object::name("Group"));
+        group.set("S", Object::name("Transparency"));
+        group.set("I", true);
+        stream.dict.set("Group", group);
+    }
 }
 
 fn detached_page(source: &Document<'_>, page: ObjectId) -> OpsResult<Dictionary<'static>> {
@@ -250,6 +308,15 @@ pub fn import_page(
     source: &Document<'_>,
     page_index: usize,
 ) -> OpsResult<ObjectId> {
+    import_page_mapped(target, source, page_index).map(|(page, _)| page)
+}
+
+/// As [`import_page`]; also returns where each copied object went.
+pub(crate) fn import_page_mapped(
+    target: &mut Document<'_>,
+    source: &Document<'_>,
+    page_index: usize,
+) -> OpsResult<(ObjectId, HashMap<ObjectId, ObjectId>)> {
     let pages = doc::page_list(source)?;
     let page = *pages
         .get(page_index)
@@ -286,7 +353,7 @@ pub fn import_page(
     let mut page_object = Object::Dictionary(page_dict);
     remap_references(&mut page_object, &id_map);
     target.objects.insert(new_page, page_object);
-    Ok(new_page)
+    Ok((new_page, id_map))
 }
 
 fn enqueue_references(
