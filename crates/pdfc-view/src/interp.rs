@@ -498,8 +498,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             let start = |name: &str| std::thread::Builder::new().name(name.into());
             let mut decoders = 0;
             let (feed, doc) = (&feed, &setting.doc);
-            let on = |k: &str, d: bool| std::env::var(k).map_or(d, |v| v == "1");
-            let split = if on("PDFC_SPLIT", apart) { threads } else { 1 };
+            let split = std::env::var("PDFC_SPLIT").ok().and_then(|v| v.parse().ok()).unwrap_or(if apart { threads.div_ceil(3) } else { 1 });
             for _ in 0..feed.decoders() {
                 let decode = move || feed.decode(doc, CONTENT_BYTES_MAX, split);
                 decoders += usize::from(start("decode").spawn_scoped(s, decode).is_ok());

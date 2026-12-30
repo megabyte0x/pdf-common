@@ -176,10 +176,10 @@ fn threads_make_no_difference() {
 fn refining_closes_seams() {
     let mut content = String::from("0 g\n");
     let edge = |i: i32| {
-        let t = f64::from(i) / 400.0 * std::f64::consts::TAU;
+        let t = f64::from(i) / 600.0 * std::f64::consts::TAU;
         [50.0 + 90.0 * t.cos(), 50.0 + 90.0 * t.sin()]
     };
-    for i in 0..400 {
+    for i in 0..600 {
         let ([ax, ay], [bx, by]) = (edge(i), edge(i + 1));
         writeln!(content, "50 50 m {ax:.4} {ay:.4} l {bx:.4} {by:.4} l f").unwrap();
     }

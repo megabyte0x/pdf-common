@@ -29,7 +29,7 @@ F=$ARENA/out/singularidad_abismo.pdf
 E=$ARENA/lectores/bin/emipdf
 T() { for i in 1 2 3 4 5; do /usr/bin/time -l "$@" $F 992 /tmp/x 1 2>&1 | awk '/"n":1/{split($0,a,"\"s\":"); w=substr(a[2],1,6)} / real /{u=$3; s=$5} END{print w, u, s}'; done | sort -n | sed -n '1p;3p' | tr '\n' '|'; echo; }
 for round in 1 2; do echo "emipdf: wall user sys, best | median"; T $E
-for c in "0 0 3" "1 0 3" "0 1 3" "1 1 3" "0 0 10" "1 1 10"; do set -- $c; echo "apart $1 split $2 threads $3"; PDFC_APART=$1 PDFC_SPLIT=$2 PDFC_THREADS=$3 T $B; done; done
-for c in 0 1; do rm -f /tmp/s.txt; (sample pdfc-arena 6 1 -wait -mayDie -file /tmp/s.txt >/dev/null 2>&1 &) ; sleep 1; PDFC_APART=$c PDFC_SPLIT=$c $B $F 992 /tmp/x 1 | tail -1 | cut -c1-40; sleep 5
+for c in "0 1 3" "1 1 3" "0 2 3" "0 3 3" "1 2 3" "1 4 10"; do set -- $c; echo "apart $1 split $2 threads $3"; PDFC_APART=$1 PDFC_SPLIT=$2 PDFC_THREADS=$3 T $B; done; done
+for c in 1 4; do rm -f /tmp/s.txt; (sample pdfc-arena 6 1 -wait -mayDie -file /tmp/s.txt >/dev/null 2>&1 &) ; sleep 1; PDFC_APART=1 PDFC_SPLIT=$c $B $F 992 /tmp/x 1 | tail -1 | cut -c1-40; sleep 5
 echo "== top of stack $c"; sed -n '/Sort by top of stack/,/Binary Images/p' /tmp/s.txt | head -40 | sed -E 's/_R[A-Za-z0-9]*[0-9]+(pdfc_view|pdfc_flate|std|core|alloc)/\1/; s/Nt[A-Z][a-z0-9]*//g' | cut -c1-150; done
 $PY lab/mac.py
