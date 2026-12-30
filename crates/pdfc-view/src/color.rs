@@ -445,6 +445,9 @@ fn cmyk_like(t: &IccTransform) -> bool {
         [0.0, 0.0, 1.0, 0.0],
         [0.0, 0.0, 0.0, 0.5],
         [0.5, 0.4, 0.4, 0.1],
+        // Shadows, where papers and presses differ most.
+        [0.0, 0.0, 0.0, 1.0],
+        [0.7, 0.6, 0.6, 0.8],
     ]
     .iter()
     .all(|c| {
@@ -452,7 +455,7 @@ fn cmyk_like(t: &IccTransform) -> bool {
         t.to_srgb(c).is_ok_and(|got| {
             got.iter()
                 .zip(&want)
-                .all(|(g, w)| (f32::from(*g) / 255.0 - w).abs() < 0.12)
+                .all(|(g, w)| (f32::from(*g) / 255.0 - w).abs() < 0.08)
         })
     })
 }

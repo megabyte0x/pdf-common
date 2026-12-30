@@ -1081,7 +1081,7 @@ fn parse_general_directory(profile: &[u8]) -> Result<GeneralDirectory<'_>, Error
         let key = &record[..4];
         let offset = word(record, 4);
         let size = word(record, 8);
-        if offset < start || !offset.is_multiple_of(4) || size < 8 {
+        if offset < start || size < 8 {
             return Err(Malformed);
         }
         let end = offset.checked_add(size).ok_or(Malformed)?;
