@@ -836,14 +836,15 @@ impl<'a, 'b> Interp<'a, 'b> {
     // Has a batch painted once it is large enough.
     #[inline]
     fn full(&mut self) {
-        if self.batch.pts.len() > BATCH_POINTS_MAX
-            || self.batch.items.len() > BATCH_ITEMS_MAX
-            || self.batch.glyphs.len() > BATCH_POINTS_MAX
-            || self.batch.dots.len() > BATCH_POINTS_MAX
-            || self.batch.pts.len() + 16 * self.batch.items.len() + 4 * self.batch.glyphs.len()
-                > BATCH_WORK_MIN
+        let batch = &self.batch;
+        let work = batch.pts.len() + 16 * batch.items.len() + 4 * batch.glyphs.len();
+        if batch.pts.len() > BATCH_POINTS_MAX
+            || batch.items.len() > BATCH_ITEMS_MAX
+            || batch.glyphs.len() > BATCH_POINTS_MAX
+            || batch.dots.len() > BATCH_POINTS_MAX
+            || work > BATCH_WORK_MIN
                 && self.guessed == 0
-                && matches!(&self.output, Output::Press(p) if p.hungry())
+                && matches!(&self.output, Output::Press(p) if p.hungry(work))
         {
             self.flush(false);
         }
