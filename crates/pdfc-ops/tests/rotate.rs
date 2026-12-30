@@ -12,7 +12,8 @@ use common::{
     page_contents, pdf_with_catalog_entry, rich_pdf, rich_pdf_with,
 };
 use pdfc_core::{Document, Object};
-use pdfc_ops::rotate::{RotateError, rotate_pdf_right_angle};
+use pdfc_ops::doc::{open, open_with_password, save};
+use pdfc_ops::rotate::{RotateError, Turn, rotate_pages, rotate_pdf_right_angle};
 
 fn rotations(bytes: &[u8]) -> Vec<i64> {
     let doc = load(bytes);
@@ -289,4 +290,95 @@ fn errors_display_their_message() {
     assert!(error.to_string().contains("multiples of 90"));
     let boxed: Box<dyn std::error::Error> = Box::new(error);
     assert!(boxed.source().is_none());
+}
+
+/// The angle at which each page is shown.
+fn shown(document: &Document<'_>) -> Vec<i64> {
+    let pages = document.page_ids().into_iter();
+    let angles = pages.map(|page| {
+        let angle = inherited(document, page, b"Rotate");
+        angle.map_or(0, |angle| angle.as_i64().unwrap())
+    });
+    angles.collect()
+}
+
+#[test]
+fn chosen_pages_turn_and_the_others_stay() {
+    let rich = rich_pdf("some", "1.7", false);
+    let before: Vec<i64> = RICH_ROTATIONS.to_vec();
+    let last = before.len() - 1;
+    for (turn, expected) in [
+        (Turn::By(90), before[last] + 90),
+        (Turn::By(-90), before[last] - 90),
+        (Turn::By(-810), before[last] - 90),
+        (Turn::To(180), 180),
+        (Turn::To(-90), 270),
+        (Turn::To(0), 0),
+        (Turn::To(360), 0),
+    ] {
+        let mut document = open(&rich.bytes).unwrap();
+        // The same page twice is one turn.
+        rotate_pages(&mut document, Some(&[last, last]), turn).unwrap();
+        let mut after = before.clone();
+        after[last] = expected.rem_euclid(360);
+        assert_eq!(shown(&open(&save(&document)).unwrap()), after, "{turn:?}");
+    }
+    let mut document = open(&rich.bytes).unwrap();
+    rotate_pages(&mut document, None, Turn::By(90)).unwrap();
+    let all: Vec<i64> = before.iter().map(|r| (r + 90).rem_euclid(360)).collect();
+    assert_eq!(shown(&document), all);
+    rotate_pages(&mut document, Some(&[]), Turn::By(90)).unwrap();
+    assert_eq!(shown(&document), all);
+}
+
+#[test]
+fn a_turn_that_cannot_be_made_changes_nothing() {
+    let rich = rich_pdf("bad", "1.7", false);
+    let mut document = open(&rich.bytes).unwrap();
+    let before = shown(&document);
+    let count = before.len();
+    for (pages, turn) in [
+        (vec![0], Turn::By(45)),
+        (vec![0], Turn::To(1)),
+        (vec![0], Turn::By(i32::MAX)),
+        (vec![0, count], Turn::By(90)),
+        (vec![usize::MAX], Turn::To(90)),
+    ] {
+        assert!(rotate_pages(&mut document, Some(&pages), turn).is_err());
+        assert_eq!(shown(&document), before);
+    }
+}
+
+#[test]
+fn a_page_listed_twice_turns_once() {
+    let mut document = flat_document("1.7", &[PageSpec::new("q Q", [0, 0, 10, 20], Some(90))]);
+    let page = document.page_ids()[0];
+    let tree = document.get_dictionary(page).unwrap().get(b"Parent");
+    let tree = tree.unwrap().as_reference().unwrap();
+    let kids = document.get_dictionary_mut(tree).unwrap();
+    kids.set("Kids", vec![Object::from(page), page.into()]);
+    kids.set("Count", 2);
+    rotate_pages(&mut document, None, Turn::By(90)).unwrap();
+    let angle = own(&document, page, b"Rotate").unwrap();
+    assert_eq!(angle.as_i64().unwrap(), 180);
+}
+
+#[test]
+fn protected_and_damaged_documents_turn_once_they_are_open() {
+    let flat = flat_pdf("open", "1.7", 3);
+    let mut document = load(&flat);
+    encrypt_with_empty_password(&mut document);
+    let protected = document.save();
+    let damaged = break_startxref(&flat);
+    for bytes in [&protected, &damaged] {
+        assert!(rotate_pdf_right_angle(bytes, 90).is_err());
+    }
+    for mut document in [
+        open_with_password(&protected, b"").unwrap(),
+        open(&damaged).unwrap(),
+    ] {
+        rotate_pages(&mut document, Some(&[1]), Turn::By(270)).unwrap();
+        let saved = save(&document);
+        assert_eq!(shown(&open(&saved).unwrap()), [0, 270, 0]);
+    }
 }
