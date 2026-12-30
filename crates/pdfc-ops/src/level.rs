@@ -873,7 +873,7 @@ impl<'a> LevelOutput<'a> {
     /// need. `new_id` gives the output id of a copied source object.
     pub(crate) fn begin_source(
         &mut self,
-        source: &SourceLevel<'a>,
+        source: &SourceLevel<'_>,
         uses: NamedUses,
         new_id: impl Fn(ObjectId) -> Option<ObjectId>,
     ) -> LevelEdits {
@@ -916,7 +916,7 @@ impl<'a> LevelOutput<'a> {
     /// name tree of the output.
     fn rename_destinations(
         &mut self,
-        source: &SourceLevel<'a>,
+        source: &SourceLevel<'_>,
         uses: &[BTreeSet<Vec<u8>>; 2],
         edits: &mut LevelEdits,
     ) {
@@ -970,7 +970,7 @@ impl<'a> LevelOutput<'a> {
 
     fn begin_form(
         &mut self,
-        form: &SourceForm<'a>,
+        form: &SourceForm<'_>,
         position: usize,
         new_id: &impl Fn(ObjectId) -> Option<ObjectId>,
         edits: &mut LevelEdits,
@@ -1056,12 +1056,14 @@ impl<'a> LevelOutput<'a> {
     /// its page count; `remap` rewrites references to output ids.
     pub(crate) fn finish_source(
         &mut self,
-        source: SourceLevel<'a>,
+        source: SourceLevel<'_>,
         edits: &LevelEdits,
         pages: usize,
-        remap: impl Fn(&mut Object<'a>),
+        remap: impl Fn(&mut Object<'_>),
     ) {
-        let carry = |mut value: Object<'a>| {
+        // The value outlives the file it comes from.
+        let carry = |value: Object<'_>| -> Object<'a> {
+            let mut value = value.into_owned();
             remap(&mut value);
             edits.rewrite(&mut value);
             value
@@ -1145,11 +1147,11 @@ impl<'a> LevelOutput<'a> {
 
     fn finish_layers(
         &mut self,
-        layers: SourceLayers<'a>,
-        carry: impl Fn(Object<'a>) -> Object<'a>,
+        layers: SourceLayers<'_>,
+        carry: impl Fn(Object<'_>) -> Object<'a>,
     ) {
         let output = self.layers.get_or_insert_default();
-        let list = |items: Vec<Object<'a>>| {
+        let list = |items: Vec<Object<'_>>| {
             let items = items.into_iter().map(&carry);
             items.filter(|item| !item.is_null()).collect::<Vec<_>>()
         };
@@ -1163,7 +1165,7 @@ impl<'a> LevelOutput<'a> {
         output.radio.extend(list(layers.radio));
         output.intents.extend(layers.intents);
         if output.list_mode.is_none() {
-            output.list_mode = layers.list_mode;
+            output.list_mode = layers.list_mode.map(Object::into_owned);
         }
         for config in layers.configs {
             if let Object::Dictionary(config) = carry(config) {
@@ -1221,11 +1223,13 @@ impl<'a> LevelOutput<'a> {
         self.notes
     }
 
-    /// The first and last bookmark of every input so far. They are
-    /// chained by [`LevelOutput::write`], so they must still be in the
-    /// output document then.
-    pub(crate) fn chain_ends(&self) -> impl Iterator<Item = ObjectId> {
-        self.chains.iter().flat_map(|&(first, last)| [first, last])
+    /// The first and last bookmark of the input added last, if it has any
+    /// (else of an earlier one). They are chained by
+    /// [`LevelOutput::write`], so they must still be in the output
+    /// document then.
+    pub(crate) fn last_chain_ends(&self) -> impl Iterator<Item = ObjectId> {
+        let last = self.chains.last();
+        last.into_iter().flat_map(|&(first, last)| [first, last])
     }
 
     fn write_outline(&self, document: &mut Document<'a>, catalog: &mut Dictionary<'a>) {

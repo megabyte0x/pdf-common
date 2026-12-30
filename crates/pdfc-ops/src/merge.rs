@@ -415,10 +415,15 @@ type LoadNotes = Vec<MergeNoteKind>;
 
 /// The inputs of a merge. The merge asks for the facts of each input in
 /// order, and then for each document in order.
-trait Inputs<'a> {
+trait Inputs {
     fn facts(&mut self, input: usize) -> Result<InputFacts, MergeError>;
-    fn document(&mut self, input: usize, notes: &mut LoadNotes)
-    -> Result<Document<'a>, MergeError>;
+    /// Loads the document and hands it to `copy`, with the notes made
+    /// while it was loaded.
+    fn with_document<R>(
+        &mut self,
+        input: usize,
+        copy: impl FnOnce(Document<'_>, LoadNotes) -> Result<R, MergeError>,
+    ) -> Result<R, MergeError>;
 }
 
 /// Inputs that are in memory.
@@ -429,7 +434,7 @@ struct InMemory<'a, 'i> {
     parsed: Kept<(Document<'a>, LoadNotes)>,
 }
 
-impl<'a> Inputs<'a> for InMemory<'a, '_> {
+impl Inputs for InMemory<'_, '_> {
     fn facts(&mut self, input: usize) -> Result<InputFacts, MergeError> {
         let bytes = self.inputs[input];
         if let Some(facts) = InputFacts::peek(bytes) {
@@ -442,16 +447,17 @@ impl<'a> Inputs<'a> for InMemory<'a, '_> {
         Ok(facts)
     }
 
-    fn document(
+    fn with_document<R>(
         &mut self,
         input: usize,
-        notes: &mut LoadNotes,
-    ) -> Result<Document<'a>, MergeError> {
-        if let Some((document, found)) = self.parsed.take(input) {
-            *notes = found;
-            return Ok(document);
+        copy: impl FnOnce(Document<'_>, LoadNotes) -> Result<R, MergeError>,
+    ) -> Result<R, MergeError> {
+        if let Some((document, notes)) = self.parsed.take(input) {
+            return copy(document, notes);
         }
-        load_for_merge(self.inputs[input], self.options, notes)
+        let mut notes = LoadNotes::new();
+        let document = load_for_merge(self.inputs[input], self.options, &mut notes)?;
+        copy(document, notes)
     }
 }
 
@@ -474,7 +480,7 @@ impl<F: FnMut(usize) -> std::io::Result<Vec<u8>>> Fetched<F> {
     }
 }
 
-impl<F: FnMut(usize) -> std::io::Result<Vec<u8>>> Inputs<'static> for Fetched<F> {
+impl<F: FnMut(usize) -> std::io::Result<Vec<u8>>> Inputs for Fetched<F> {
     fn facts(&mut self, input: usize) -> Result<InputFacts, MergeError> {
         let bytes = self.bytes(input)?;
         let facts = match InputFacts::peek(&bytes) {
@@ -488,15 +494,15 @@ impl<F: FnMut(usize) -> std::io::Result<Vec<u8>>> Inputs<'static> for Fetched<F>
         Ok(facts)
     }
 
-    fn document(
+    fn with_document<R>(
         &mut self,
         input: usize,
-        notes: &mut LoadNotes,
-    ) -> Result<Document<'static>, MergeError> {
+        copy: impl FnOnce(Document<'_>, LoadNotes) -> Result<R, MergeError>,
+    ) -> Result<R, MergeError> {
         let bytes = self.bytes(input)?;
-        // The document outlives the bytes, so it takes the stream contents
-        // with it.
-        Ok(load_for_merge(&bytes, self.options, notes)?.into_owned())
+        let mut notes = LoadNotes::new();
+        let document = load_for_merge(&bytes, self.options, &mut notes)?;
+        copy(document, notes)
     }
 }
 
@@ -537,9 +543,9 @@ impl<T> Kept<T> {
 /// The merge itself: a first pass over the inputs for what the result has
 /// to hold, and a second that copies each input and writes it out before
 /// the next is loaded.
-fn merge_loaded<'a, W: Write>(
+fn merge_loaded<W: Write>(
     count: usize,
-    mut inputs: impl Inputs<'a>,
+    mut inputs: impl Inputs,
     target: W,
 ) -> Result<Vec<MergeNote>, MergeError> {
     if count == 0 {
@@ -587,29 +593,37 @@ fn merge_loaded<'a, W: Write>(
     let mut loading: Vec<LoadNotes> = Vec::with_capacity(count);
     let mut writer = ObjectWriter::new(target, &version).map_err(MergeError::from)?;
     for (input, facts) in facts.iter().enumerate() {
-        let mut found = LoadNotes::new();
-        let mut document = inputs.document(input, &mut found)?;
-        loading.push(found);
-        if InputFacts::read(&document) != *facts {
-            // The result was laid out for something else. A file cannot
-            // read differently the second time unless it changed.
-            return Err(MergeError::Invalid(format!(
-                "input {input} changed while it was merged"
-            )));
-        }
-        if with_level {
-            let tagged = is_tagged(&document);
-            let structure = tagged.then(|| SourceStructure::read(&document));
-            let structure = structure.transpose()?;
-            let level = SourceLevel::read(&document);
-            let (pages, parts) = pages_for_merge(&mut document, input, &mut notes)?;
-            output.append_document(document, &pages, &pages, structure, level, parts.as_ref())?;
-        } else {
-            let (pages, parts) = pages_for_merge(&mut document, input, &mut notes)?;
-            let named = NamedDestinations::Ignored;
-            output.append_pages_owned(document, &pages, &pages, named, parts.as_ref())?;
-        }
-        output.flush_to(&mut writer, keep_plain)?;
+        let copy = |mut document: Document<'_>, found: LoadNotes| {
+            loading.push(found);
+            if InputFacts::read(&document) != *facts {
+                // The result was laid out for something else. A file cannot
+                // read differently the second time unless it changed.
+                return Err(MergeError::Invalid(format!(
+                    "input {input} changed while it was merged"
+                )));
+            }
+            let copied = if with_level {
+                let tagged = is_tagged(&document);
+                let structure = tagged.then(|| SourceStructure::read(&document));
+                let structure = structure.transpose()?;
+                let level = SourceLevel::read(&document);
+                let (pages, parts) = pages_for_merge(&mut document, input, &mut notes)?;
+                output.append_document(
+                    document,
+                    &pages,
+                    &pages,
+                    structure,
+                    level,
+                    parts.as_ref(),
+                )?
+            } else {
+                let (pages, parts) = pages_for_merge(&mut document, input, &mut notes)?;
+                let named = NamedDestinations::Ignored;
+                output.append_pages_owned(document, &pages, &pages, named, parts.as_ref())?
+            };
+            output.write_copied(&mut writer, copied, keep_plain)
+        };
+        inputs.with_document(input, copy)?;
     }
     let (_, found) = output.finish_to(writer, version)?;
     let found = found.into_iter();
