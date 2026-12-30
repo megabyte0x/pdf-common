@@ -2034,16 +2034,18 @@ impl<'a, 'b> Interp<'a, 'b> {
     // Text of a one-byte font as points: `m` takes them to pixels.
     fn grains<'g>(
         &mut self,
-        grains: impl Iterator<Item = (u8, &'g crate::font::Grain)>,
+        mut grains: impl Iterator<Item = (u8, &'g crate::font::Grain)>,
         m: &Matrix,
     ) {
+        // Letters looked at together: the same is worked out for each.
+        const TOGETHER: usize = 16;
         let s = &self.state;
-        let (size, stretch) = (s.size, s.stretch);
         let (cs, ws) = (s.char_space, s.word_space);
         let det = m.det().abs();
         // What a letter and the space after it add to the way done, for a
         // width of 1.
-        let (letter, space) = (size * stretch, [cs * stretch, (cs + ws) * stretch]);
+        let letter = s.size * s.stretch;
+        let space = [cs * s.stretch, (cs + ws) * s.stretch];
         let line = self.tm.then(&s.ctm);
         let first = self.batch.dots.len();
         let (mut done, mut bounds) = (0.0, EMPTY);
@@ -2058,24 +2060,41 @@ impl<'a, 'b> Interp<'a, 'b> {
                 dots.push(Speck {
                     x: cell[0] as i32,
                     y: cell[1] as i32,
-                    share: ink as f32,
+                    share: (ink * det) as f32,
                 });
             }
         };
-        for (b, g) in grains {
-            if let Some(d) = &g.dot {
-                let p = [
-                    m.0[0] * d.at[0] + m.0[2] * d.at[1] + m.0[4] + done * line.0[0],
-                    m.0[1] * d.at[0] + m.0[3] * d.at[1] + m.0[5] + done * line.0[1],
-                ];
-                let to = [p[0].floor(), p[1].floor()];
-                if to != cell {
+        loop {
+            let mut at = [[0.0; TOGETHER]; 3];
+            let mut inks = [0.0; TOGETHER];
+            let mut n = 0;
+            for (i, (b, g)) in (0..TOGETHER).zip(&mut grains) {
+                at[0][i] = g.dot.at[0];
+                at[1][i] = g.dot.at[1];
+                at[2][i] = done;
+                inks[i] = g.dot.area;
+                done += g.width * letter + space[usize::from(b == b' ')];
+                n = i + 1;
+            }
+            let cells = [0, 1].map(|k| {
+                let mut cells = [0.0; TOGETHER];
+                for (i, c) in cells.iter_mut().enumerate() {
+                    let p = m.0[k] * at[0][i] + m.0[2 + k] * at[1][i] + m.0[4 + k];
+                    *c = (p + at[2][i] * line.0[k]).floor();
+                }
+                cells
+            });
+            for i in 0..n {
+                let to = [cells[0][i], cells[1][i]];
+                if to != cell && inks[i] > 0.0 {
                     put(cell, ink);
                     (cell, ink) = (to, 0.0);
                 }
-                ink += d.area * det;
+                ink += inks[i];
             }
-            done += g.width * letter + space[usize::from(b == b' ')];
+            if n < TOGETHER {
+                break;
+            }
         }
         put(cell, ink);
         self.tm = Matrix::translate(done, 0.0).then(&self.tm);
