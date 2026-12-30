@@ -58,6 +58,7 @@
 //! has explicit limits. Malformed input gives an error, never a panic.
 //! No `unsafe` code.
 
+mod about;
 pub mod annotations;
 pub mod associated;
 pub mod attach;
@@ -85,6 +86,7 @@ pub mod pages;
 mod part_pages;
 pub mod parts;
 pub mod pdf20;
+mod portfolio;
 pub mod range;
 pub mod redact;
 pub mod requirements;

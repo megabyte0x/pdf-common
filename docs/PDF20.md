@@ -41,13 +41,13 @@ transparency and font rules, AES-256 password preparation) are tracked in the
 second table.
 
 <!-- COVERAGE:BEGIN -->
-572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 65%, keep 86%, write 80%**.
+572 items of the model: 53 objects new in 2.0, 140 keys added to older objects and 379 keys retired. Share covered, counting `part` as half: **read 65%, keep 89%, write 80%**.
 
 | Area | What it covers | New objects | Keys added | Keys retired | Read | Keep | Write | Stage |
 | --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
 | extensions | The Extensions dictionary: developer prefixes, arrays of them, URL and revision | 1 | 4 | 0 | yes | yes | yes | 1, 3 |
-| metadata | XMP metadata on more objects | 0 | 1 | 0 | yes | part | part | 1, 3 |
-| info-dictionary | Info dictionary keys other than the two dates, retired in favour of XMP | 0 | 0 | 8 | yes | part | yes | 1, 3 |
+| metadata | XMP metadata on more objects | 0 | 1 | 0 | yes | yes | yes | 1, 3 |
+| info-dictionary | Info dictionary keys other than the two dates, retired in favour of XMP | 0 | 0 | 8 | yes | yes | yes | 1, 3 |
 | procset-and-names | ProcSet and the Name key of fonts and XObjects, retired | 0 | 0 | 10 | n/a | yes | yes | 1 |
 | font-sets-retired | CharSet and CIDSet in font descriptors, retired | 0 | 0 | 4 | n/a | yes | yes | 1 |
 | file-names-retired | System-specific file names and Launch parameters, retired | 0 | 0 | 14 | n/a | yes | yes | 1 |
@@ -63,7 +63,7 @@ second table.
 | structure-destinations | Links and destinations that point at a tag | 4 | 3 | 0 | yes | yes | part | 4 |
 | associated-files | Associated files and their file specifications | 2 | 0 | 4 | yes | part | yes | 3, 7 |
 | document-parts | Document parts and the action that goes to one | 2 | 0 | 0 | yes | yes | yes | 3, 7 |
-| collections | Portfolio colours, split view, folders; the Flash navigator, retired | 4 | 0 | 14 | yes | part | yes | 3, 7 |
+| collections | Portfolio colours, split view, folders; the Flash navigator, retired | 4 | 0 | 14 | yes | yes | yes | 3, 7 |
 | requirements | The 24 new requirement types | 25 | 2 | 0 | yes | yes | yes | 3, 7 |
 | geospatial | Geospatial measurement and point data | 1 | 2 | 0 | yes | yes | yes | 7 |
 | 3d | 3D views, nodes, cross sections and measurements, as data | 2 | 7 | 1 | part | yes | part | 7 |
@@ -73,7 +73,7 @@ second table.
 | alternate-presentations | Alternate presentations and NeedsRendering, retired | 0 | 0 | 6 | n/a | part | yes | 3 |
 | opi | Open Prepress Interface dictionaries, retired | 0 | 0 | 39 | n/a | yes | yes | 9 |
 | trapping | Trap network annotations and their appearance streams, retired | 0 | 4 | 63 | n/a | yes | yes | 9 |
-| prepress-retired | Separation dictionaries and the prepress viewer preferences, retired | 0 | 0 | 7 | n/a | part | yes | 3 |
+| prepress-retired | Separation dictionaries and the prepress viewer preferences, retired | 0 | 0 | 7 | n/a | yes | yes | 3 |
 | web-capture | Web Capture data, retired | 0 | 0 | 41 | n/a | part | yes | 3 |
 <!-- COVERAGE:END -->
 
@@ -88,7 +88,7 @@ second table.
 | Standard 14 fonts with widths and a descriptor | yes | yes | yes | 1 |
 | AES-256 passwords prepared with SASLprep, permissions check value | yes | n/a | yes | 2 |
 | Signature contents never encrypted, attachment-only encryption | yes | yes | part | 2 |
-| Document-level data kept by merge, split and extract | n/a | part | n/a | 3 |
+| Document-level data kept by merge, split and extract (a split drops forms, layers, attachments and, without tags, bookmarks) | n/a | part | n/a | 3 |
 | The PDF 2.0 tag set, headings beyond H6, MathML | yes | yes | part | 4 |
 | Transparency rules of 2.0, blending colour space | part | yes | n/a | 5 |
 | ICC version 2 and 4 profiles | part | yes | n/a | 5 |
@@ -188,8 +188,36 @@ What a document declares about itself goes with its pages:
 | Requirements | every input's, each once | the source's | untouched |
 | Document parts | one tree of all inputs | the parts of the pages taken | written again for the new order |
 | Associated files of the document | carried | not carried | untouched |
-| Collections, viewer preferences, document information, XMP metadata | not carried | not carried, except the title and language of a tagged source | untouched |
+| Document information, XMP metadata | of the first input with a title, or else the first that has any | the source's | untouched |
+| Metadata of a page, font, image or other object | carried | carried | untouched |
+| Viewer preferences, page mode and layout, language | where all inputs state the same | the source's | untouched |
+| Page range offered for printing | put together from all inputs | follows its pages | follows its pages |
+| Open action | the first input's | when it shows a page that was taken | untouched |
+| Article threads | every input's | not carried | untouched |
+| Collections (portfolios) | the only one as it is, several as one | not carried, like the attachments | untouched |
 
+- Information and metadata come from one input, so that the author of one
+  document never stands beside the title of another. A caller that wants
+  something else sets it afterwards (`metadata::set_info`, `set_xmp`).
+- A metadata packet is copied as it is spelled, without the claims that hold
+  for its file only: conformance to PDF/A, PDF/UA, PDF/X, PDF/VT or PDF/E,
+  the declarations of the PDF Association, and the identity and history of
+  the file (`xmpMM`). A PDF/UA identifier that all tagged inputs share is
+  kept in a merge. A packet that is not well-formed is left out. In a PDF 2.0
+  result, `/Info` entries that 2.0 retires move into the metadata.
+- Several collections become one with the look of the first: columns that
+  mean the same are shared, another column with a key in use gets a new key
+  in every file, and folders get new numbers beside those of the first.
+  Behind an input that is no collection the list of files is hidden at
+  first, so that the merged file opens with its pages. Collections that
+  cannot be joined are reported (`MergeNoteKind::CollectionRemoved`); their
+  files are kept.
+- Checked: 20 tests, 600 damaged files, and 404 real files, of which 292 hold
+  information, 139 metadata and 48 viewer preferences: all 388 merges and 380
+  extracts that these files allow say the same as their source. The 768
+  results open in qpdf 12 and MuPDF 1.28; every metadata packet is
+  well-formed XML and no claim is left. Portfolios from another producer were
+  not at hand.
 - The two extensions that say how a file is encrypted and protected
   (ISO/TS 32003 and 32004) are not declared in a merged or extracted file,
   which is never encrypted. Below PDF 2.0 a prefix holds one extension, so

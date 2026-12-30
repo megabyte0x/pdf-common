@@ -45,9 +45,26 @@
 //!   is malformed, the parts concerned are left out and
 //!   [`MergeNoteKind::DocumentPartsRemoved`] names the input.
 //!
-//! Document information, XMP metadata of untagged inputs, viewer
-//! preferences, the open action, article threads and portfolio settings
-//! are not carried.
+//! - **Document information and XMP metadata** of one input, so that the
+//!   author of one document never stands beside the title of another: the
+//!   first input with a title, or else the first that says anything. What
+//!   its metadata claims about its own file is left out: that it conforms
+//!   to a standard, and which document and version it is; with several
+//!   inputs also whether it is trapped. In a PDF 2.0 result, information
+//!   that PDF 2.0 states as metadata moves there.
+//! - **Viewer preferences, page mode, page layout and language**, each
+//!   where every input states the same. The page range offered for
+//!   printing is put together from all inputs: one that names none prints
+//!   whole.
+//! - **The open action and the document's own events** (`/OpenAction`,
+//!   `/AA`) of the first input: the result opens as that one does.
+//! - **Article threads** of every input.
+//! - **Collections** (portfolios). The only one is kept as it is; several
+//!   become one, with the columns and folders of all and the look of the
+//!   first. When the first input is not a collection, the list of files is
+//!   hidden at first, so that the result opens with its pages. When the
+//!   collections cannot be made into one, the files are kept without them
+//!   and [`MergeNoteKind::CollectionRemoved`] names the inputs.
 //!
 //! ## Tagged PDF
 //! The tags of tagged inputs are merged too. The structure trees become
@@ -55,11 +72,10 @@
 //! and element IDs, role names and class names that clash between inputs
 //! are renamed. When every input is tagged, the catalog gets `/MarkInfo`,
 //! a `/Lang` when every input declares one (inputs in another language
-//! carry theirs on their top element), `/DisplayDocTitle` when every input
-//! sets it, and an XMP packet with the first title. A PDF/UA identifier is
-//! kept only when all inputs carry the same one: it repeats their claim,
-//! and nothing here checks it. Other metadata, such as a PDF/A identifier,
-//! is not carried over.
+//! carry theirs on their top element), and the title also as metadata,
+//! where PDF/UA looks for it. A PDF/UA identifier is kept only when all
+//! inputs carry the same one: it repeats their claim, and nothing here
+//! checks it. Every other claim, such as a PDF/A identifier, is left out.
 //!
 //! When tagged and untagged inputs are merged together, the tags are kept
 //! but the result does not claim to be a Tagged PDF: `/Marked` is `false`
@@ -90,11 +106,13 @@ use std::fmt;
 
 use pdfc_core::{Dictionary, Document, Object, ObjectId};
 
+use crate::about::About;
 use crate::copy::{OutputBuilder, push_reversed};
 use crate::doc::{SignaturePolicy, catalog_id, is_signed, remove_signatures};
 pub use crate::level::{MERGE_FORM_FIELDS_MAX, MERGE_LAYERS_MAX, MERGE_OUTLINE_ITEMS_MAX};
 use crate::level::{SourceLevel, has_document_level};
 use crate::part_pages::{self, PartNodes};
+use crate::portfolio::Portfolio;
 use crate::structure::{SourceStructure, is_tagged};
 use crate::support::{
     PageTreeError, StructuralProblem, collect_ordered_pages, collect_pages_leniently,
@@ -203,6 +221,10 @@ pub enum MergeNoteKind {
     /// The document parts of this input are not in the result: its part
     /// tree is malformed, or the trees of the inputs do not fit together.
     DocumentPartsRemoved,
+    /// This input is a collection (a portfolio), and its folders, columns
+    /// and view are not in the result, because the collections of the
+    /// inputs could not be made into one. The files are kept.
+    CollectionRemoved,
 }
 
 /// A merged document with what happened on the way.
@@ -273,6 +295,7 @@ pub fn merge_pdfs_with(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
     let mut output = OutputBuilder::new();
     for (input, mut document) in documents.into_iter().enumerate() {
         let (pages, parts) = pages_for_merge(&mut document, input, &mut notes)?;
+        output.about.add(About::read(&document, pages.len()));
         let named = NamedDestinations::Ignored;
         output.append_pages_owned(document, &pages, &pages, named, parts.as_ref())?;
     }
@@ -288,10 +311,11 @@ pub fn merge_pdfs_with(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
 
 /// Merges documents of which at least one has tags or document-level data.
 fn merge_documents(
-    documents: Vec<Document<'_>>,
+    mut documents: Vec<Document<'_>>,
     version: String,
     mut notes: Vec<MergeNote>,
 ) -> Result<Merged, MergeError> {
+    let mut portfolio = Portfolio::combine(&mut documents);
     let mut structures = Vec::with_capacity(documents.len());
     for document in &documents {
         let tagged = is_tagged(document);
@@ -315,7 +339,13 @@ fn merge_documents(
         }));
     }
     let inputs = documents.len();
-    let levels: Vec<SourceLevel<'_>> = documents.iter().map(SourceLevel::read).collect();
+    let mut levels: Vec<SourceLevel<'_>> = documents.iter().map(SourceLevel::read).collect();
+    if let (Some(level), Some(document)) = (levels.first_mut(), documents.first()) {
+        level.read_events(document);
+    }
+    if let Some(portfolio) = &mut portfolio {
+        portfolio.move_files(&mut levels);
+    }
     // One base address for the result only when all inputs agree on it.
     let common_base = levels
         .first()
@@ -323,9 +353,11 @@ fn merge_documents(
         .filter(|&base| levels.iter().all(|level| level.base() == Some(base)));
     let common_base = common_base.map(<[u8]>::to_vec);
     let mut output = OutputBuilder::documents(&languages, untagged, common_base)?;
+    output.start_portfolio(portfolio);
     let sources = documents.into_iter().zip(structures).zip(levels);
     for (input, ((mut document, structure), level)) in sources.enumerate() {
         let (pages, parts) = pages_for_merge(&mut document, input, &mut notes)?;
+        output.about.add(About::read(&document, pages.len()));
         output.append_document(document, &pages, &pages, structure, level, parts.as_ref())?;
     }
     let finished = output.finish_with_notes(version);

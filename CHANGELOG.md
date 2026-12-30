@@ -2,6 +2,23 @@
 
 All crates share one version. Until 1.0 the API can change between versions; changes that can break a build are listed under each version.
 
+## Unreleased
+
+### Added
+
+- **Merging and splitting keep what a document says about itself.** Title, author and other document information, XMP metadata, viewer preferences, page mode and layout, and language. A merge takes information and metadata from the first input with a title, and preferences where all inputs agree. Claims that hold for one file only, such as a PDF/A identifier, are left out.
+- **Merging keeps portfolios.** Several collections become one, with the columns and folders of all.
+- **Merging keeps the open action** of the first input, and every article thread.
+- `metadata::read_object_xmp` and `set_object_xmp` read and write the metadata of a single page, font, image or other object.
+
+### Changed
+
+- Files made by merging or splitting now hold the author and other information of their source, which they did not before. Use `metadata::clear_info` and `metadata::remove_xmp` where that is not wanted.
+
+### Fixed
+
+- `viewer::read_viewer_preferences` reads preferences that are stored as references.
+
 ## 0.1.1
 
 ### Security

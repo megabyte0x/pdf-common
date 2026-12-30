@@ -17,11 +17,20 @@
 //! shorter or in another place. Where the selection takes a part apart
 //! (its pages no longer stand together, or parts of one group are
 //! separated by others), the output has no parts at all.
+//!
+//! Every output also keeps what the source says about itself: document
+//! information and XMP metadata (without claims of conformance and
+//! without the identity of the source, which is another document), viewer
+//! preferences, page mode and layout, and language. The page range offered
+//! for printing and an opening destination follow their pages. Scripts and
+//! other actions that run when the source opens are left out, as are
+//! attachments and with them the settings of a collection.
 
 use std::ops::Range;
 
 use pdfc_core::{Document, ObjectId};
 
+use crate::about::About;
 use crate::copy::OutputBuilder;
 use crate::merge::{
     MergeError, NamedDestinations, load_supported_document, materialize_inherited_attributes,
@@ -45,8 +54,14 @@ pub struct PageExtractor<'a> {
 #[derive(Debug)]
 enum Source<'a> {
     /// The document, its pages in order, and its document parts when it
-    /// has them (every page then names its part).
-    Plain(Box<Document<'a>>, Vec<ObjectId>, Option<PartNodes>),
+    /// has them (every page then names its part), and what it says about
+    /// itself.
+    Plain(
+        Box<Document<'a>>,
+        Vec<ObjectId>,
+        Option<PartNodes>,
+        Box<About<'a>>,
+    ),
     Tagged(Box<PageSubsetter<'a>>),
 }
 
@@ -73,7 +88,8 @@ impl<'a> PageExtractor<'a> {
             Source::Tagged(Box::new(subsetter))
         } else {
             let parts = part_pages::mark_pages(&mut document, &pages).into_nodes();
-            Source::Plain(Box::new(document), pages, parts)
+            let about = Box::new(About::read(&document, pages.len()).settled());
+            Source::Plain(Box::new(document), pages, parts, about)
         };
         Ok(Self { source, version })
     }
@@ -82,7 +98,7 @@ impl<'a> PageExtractor<'a> {
     #[must_use]
     pub fn page_count(&self) -> usize {
         match &self.source {
-            Source::Plain(_, pages, _) => pages.len(),
+            Source::Plain(_, pages, ..) => pages.len(),
             Source::Tagged(subsetter) => subsetter.page_count(),
         }
     }
@@ -105,10 +121,11 @@ impl<'a> PageExtractor<'a> {
             return Err(MergeError::Invalid("page index out of range".to_string()));
         }
         match &self.source {
-            Source::Plain(document, pages, parts) => {
+            Source::Plain(document, pages, parts, about) => {
                 let selected: Vec<ObjectId> =
                     indices.iter().map(|&index| pages[index as usize]).collect();
                 let mut output = OutputBuilder::new();
+                output.about = about.of_pages(indices.iter().map(|&index| index as usize));
                 let named = NamedDestinations::Refused;
                 output.append_pages(document, pages, &selected, named, parts.as_ref())?;
                 Ok(output.finish(self.version.clone()))

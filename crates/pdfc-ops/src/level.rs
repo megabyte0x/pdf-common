@@ -29,6 +29,7 @@ use pdfc_core::{Dictionary, Document, Object, ObjectId, StringFormat};
 
 use crate::merge::MergeNoteKind;
 use crate::nametree::{read_name_tree, read_number_tree};
+use crate::text::decode_text;
 
 /// Most bookmarks counted in one merge input.
 pub const MERGE_OUTLINE_ITEMS_MAX: usize = 1 << 18;
@@ -45,7 +46,7 @@ const TREE: usize = 0;
 const DICT: usize = 1;
 
 /// Catalog entries that make an input take the document-level path.
-const DOCUMENT_LEVEL_KEYS: [&[u8]; 10] = [
+const DOCUMENT_LEVEL_KEYS: [&[u8]; 14] = [
     b"Outlines",
     b"Names",
     b"Dests",
@@ -56,7 +57,14 @@ const DOCUMENT_LEVEL_KEYS: [&[u8]; 10] = [
     b"URI",
     b"PageLabels",
     b"StructTreeRoot",
+    b"OpenAction",
+    b"AA",
+    b"Threads",
+    b"Collection",
 ];
+/// What a document does when it opens, and at other events. A merge keeps
+/// these of its first input.
+const EVENT_KEYS: [&str; 2] = ["OpenAction", "AA"];
 
 /// `true` when the catalog of `document` holds anything this module (or
 /// the tag merger) carries.
@@ -70,7 +78,7 @@ pub(crate) fn has_document_level(document: &Document<'_>) -> bool {
     })
 }
 
-type Entries<'a> = Vec<(Vec<u8>, Object<'a>)>;
+pub(crate) type Entries<'a> = Vec<(Vec<u8>, Object<'a>)>;
 
 /// Bookmarks of one input.
 #[derive(Debug, Default)]
@@ -129,6 +137,12 @@ pub(crate) struct SourceLevel<'a> {
     associated: Vec<Object<'a>>,
     base: Option<Vec<u8>>,
     labels: Vec<(i64, Object<'a>)>,
+    /// The values of [`EVENT_KEYS`].
+    events: Vec<(&'static str, Object<'a>)>,
+    /// Article threads.
+    threads: Vec<Object<'a>>,
+    /// The collection dictionary.
+    pub(crate) collection: Option<Dictionary<'a>>,
 }
 
 /// Destination names that copied objects of one input use.
@@ -230,6 +244,12 @@ impl<'a> SourceLevel<'a> {
             form: read_form(document, catalog),
             layers: read_layers(document, catalog),
             associated: array_of(document, catalog, b"AF"),
+            threads: array_of(document, catalog, b"Threads"),
+            collection: catalog
+                .get_deref(b"Collection", document)
+                .and_then(Object::as_dict)
+                .ok()
+                .cloned(),
             ..Self::default()
         };
         if let Ok(names) = catalog
@@ -277,6 +297,33 @@ impl<'a> SourceLevel<'a> {
             level.labels = read_number_tree(document, labels);
         }
         level
+    }
+
+    /// Adds what the document does at its own events, which a merge keeps
+    /// of its first input.
+    pub(crate) fn read_events(&mut self, document: &Document<'a>) {
+        let Ok(catalog) = document.catalog() else {
+            return;
+        };
+        for key in EVENT_KEYS {
+            if let Some(value) = catalog.get_optional(key.as_bytes())
+                && !document.dereference(value).is_null()
+            {
+                self.events.push((key, value.clone()));
+            }
+        }
+    }
+
+    /// The document's own events, which may use named destinations.
+    pub(crate) fn events(&self) -> impl Iterator<Item = &Object<'a>> {
+        self.events.iter().map(|(_, value)| value)
+    }
+
+    /// The attachments: their names and file specifications.
+    pub(crate) fn attachments_mut(&mut self) -> Option<&mut Entries<'a>> {
+        let mut trees = self.trees.iter_mut();
+        let found = trees.find(|(key, _)| key == b"EmbeddedFiles");
+        found.map(|(_, entries)| entries)
     }
 
     /// The base address of relative links, if the input declares one.
@@ -334,6 +381,13 @@ impl<'a> SourceLevel<'a> {
             .chain(self.intents.iter().map(|(_, intent)| intent))
             .chain(&self.associated)
             .chain(self.labels.iter().map(|(_, label)| label))
+            .chain(self.events())
+            .chain(&self.threads)
+            .chain(
+                self.collection
+                    .iter()
+                    .flat_map(|dict| dict.iter().map(|(_, value)| value)),
+            )
     }
 }
 
@@ -837,6 +891,13 @@ pub(crate) struct LevelOutput<'a> {
     common_base: Option<Vec<u8>>,
     labels: Vec<(i64, Object<'a>)>,
     labelled: bool,
+    events: Vec<(&'static str, Object<'a>)>,
+    threads: Vec<Object<'a>>,
+    /// The collection of the only input that is one, and that input.
+    collection: Option<(usize, Dictionary<'a>)>,
+    /// The attachment to open first: its input and its name there, then
+    /// in the output.
+    pub(crate) initial: Option<(usize, Vec<u8>)>,
     pages: i64,
     sources: usize,
     notes: Vec<(usize, MergeNoteKind)>,
@@ -860,6 +921,10 @@ impl<'a> LevelOutput<'a> {
             common_base,
             labels: Vec::new(),
             labelled: false,
+            events: Vec::new(),
+            threads: Vec::new(),
+            collection: None,
+            initial: None,
             pages: 0,
             sources: 0,
             notes: Vec::new(),
@@ -1073,15 +1138,30 @@ impl<'a> LevelOutput<'a> {
                     .or_insert_with(|| carry(value));
             }
         }
+        let mut collection = source.collection;
+        if let Some(dict) = &collection
+            && let Ok(Object::String(initial, _)) = dict.get(b"D")
+        {
+            self.initial = Some((self.sources, initial.clone()));
+        }
         for (key, entries) in source.trees {
+            let files = key == b"EmbeddedFiles";
             let own: HashSet<Vec<u8>> = entries.iter().map(|(name, _)| name.clone()).collect();
             let output = self.trees.entry(key).or_default();
             let before: HashSet<Vec<u8>> = output.keys().cloned().collect();
             for (name, value) in entries {
                 let name = if before.contains(&name) {
-                    fresh_name(&name, position, |candidate| {
+                    let fresh = fresh_name(&name, position, |candidate| {
                         output.contains_key(candidate) || own.contains(candidate)
-                    })
+                    });
+                    if files
+                        && let Some((input, initial)) = &mut self.initial
+                        && *input == self.sources
+                        && decode_text(initial) == decode_text(&name)
+                    {
+                        initial.clone_from(&fresh);
+                    }
+                    fresh
                 } else {
                     name
                 };
@@ -1118,6 +1198,19 @@ impl<'a> LevelOutput<'a> {
                 self.intents.push((subtype, carry(intent)));
             }
         }
+        if let Some(dict) = &mut collection {
+            if let Some((_, initial)) = &self.initial {
+                dict.set("D", Object::string_literal(initial.clone()));
+            }
+            let dict = dict.iter().map(|(key, value)| (key, carry(value.clone())));
+            self.collection = Some((self.sources, dict.collect()));
+        }
+        let events = source.events.into_iter();
+        self.events
+            .extend(events.map(|(key, value)| (key, carry(value))));
+        let threads = source.threads.into_iter().map(carry);
+        self.threads
+            .extend(threads.filter(|thread| !thread.is_null()));
         let associated = source.associated.into_iter().map(carry);
         self.associated
             .extend(associated.filter(|file| !file.is_null()));
@@ -1214,6 +1307,25 @@ impl<'a> LevelOutput<'a> {
             }
             let labels = Dictionary::from_iter([("Nums", Object::Array(nums))]);
             catalog.set("PageLabels", labels);
+        }
+        for (key, value) in std::mem::take(&mut self.events) {
+            let lost = |items: &Vec<Object<'_>>| items.first().is_none_or(Object::is_null);
+            // A destination whose page is not there opens nothing.
+            if !value.is_null() && !document.dereference(&value).as_array().is_ok_and(lost) {
+                catalog.set(key, value);
+            }
+        }
+        if !self.threads.is_empty() {
+            let threads = Object::Array(std::mem::take(&mut self.threads));
+            catalog.set("Threads", document.add_object(threads));
+        }
+        if let Some((input, mut collection)) = self.collection.take() {
+            if input > 0 {
+                // The merged document opens as its first input did, with
+                // its pages and not with a list of files.
+                collection.set("View", Object::name("H"));
+            }
+            catalog.set("Collection", collection);
         }
         self.notes
     }

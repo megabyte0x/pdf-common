@@ -16,6 +16,7 @@ use pdfc_core::{Document, Object, ObjectId};
 use pdfc_ops::merge::{
     MergeError, MergeNote, MergeNoteKind, MergeOptions, merge_pdfs, merge_pdfs_with, unpack_inputs,
 };
+use pdfc_ops::metadata::read_info;
 use pdfc_ops::size::analyze_pdf;
 
 fn expect_unsupported(inputs: &[&[u8]]) -> &'static str {
@@ -265,8 +266,8 @@ fn output_reloads_cleanly_and_can_be_processed_again() {
     assert!(!doc.is_encrypted());
     assert_eq!(doc.page_ids().len(), 5);
 
-    // The merged file passes the analyzer's strict checks. The catalog's
-    // metadata is document-level and is not carried over.
+    // The merged file passes the analyzer's strict checks. The metadata of
+    // this input is no packet that can be read, so none is carried.
     let analysis = analyze_pdf(&merged).unwrap();
     assert_eq!(analysis.pages, 5);
     assert_eq!(analysis.images, a.sizes.images);
@@ -399,9 +400,12 @@ fn incremental_updates_merge_like_a_single_save() {
         let from_single = merge_pdfs(&[&single, &single]).unwrap();
         let from_updated = merge_pdfs(&[&updated, &single]).unwrap();
         assert_eq!(load(&from_updated).page_ids().len(), pages * 2);
-        // The update only added an Info dictionary, which merging does not
-        // carry, so the outputs are the same bytes.
-        assert_eq!(from_updated, from_single, "modern: {modern}");
+        // The update only added an Info dictionary, which is carried.
+        assert!(read_info(&load(&from_single)).is_empty());
+        let info = read_info(&load(&updated));
+        assert!(!info.is_empty(), "modern: {modern}");
+        assert_eq!(read_info(&load(&from_updated)), info);
+        assert_eq!(page_contents(&from_updated), page_contents(&from_single));
     }
 }
 
