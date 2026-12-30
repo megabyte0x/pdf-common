@@ -823,7 +823,9 @@ impl Stroker<'_> {
             };
             let dot = u[0] * v[0] + u[1] * v[1];
             let turn = (u[0] * v[1] - u[1] * v[0]).abs();
-            if dot <= if smooth[i] { 0.7 } else { self.slight } || turn * self.half > len.min(before) {
+            if dot <= if smooth[i] { 0.7 } else { self.slight }
+                || turn * self.half > len.min(before)
+            {
                 self.poly.clear();
                 return false;
             }

@@ -881,9 +881,8 @@ impl Converter {
                     continue;
                 }
                 let k = 255.0 / f32::from(*a);
-                let c = [0, 1, 2].map(|i| {
-                    (m[i] + (f32::from(p[i]) - m[i]) * k + 0.5).clamp(0.0, 255.0) as u8
-                });
+                let c = [0, 1, 2]
+                    .map(|i| (m[i] + (f32::from(p[i]) - m[i]) * k + 0.5).clamp(0.0, 255.0) as u8);
                 out.extend_from_slice(&c);
             }
             return;

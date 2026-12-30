@@ -8,8 +8,9 @@ use crate::list::{
     Paint, Px, ShadeScratch, Shape, SoftMask, hollow, meet, outward,
 };
 use crate::path::{Matrix, Verb};
+use crate::quick::QuickMap;
 use crate::raster::{Piece, Raster, Row, overlap};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
@@ -412,11 +413,11 @@ pub(crate) struct Painter {
     enough: u64,
     row: Vec<Px>,
     pool: Vec<Vec<Px>>,
-    planes: HashMap<(u64, [u64; 2]), Arc<Plane>>,
+    planes: QuickMap<(u64, [u64; 2]), Arc<Plane>>,
     plane_order: VecDeque<(u64, [u64; 2])>,
     // The document's masks, and those this thread has used.
     book: Arc<glyphs::Book>,
-    masks: HashMap<glyphs::Key, Arc<glyphs::Mask>>,
+    masks: QuickMap<glyphs::Key, Arc<glyphs::Mask>>,
     pen: glyphs::Pen,
     scratch: ShadeScratch,
     shift: [f64; 2],
@@ -438,7 +439,13 @@ fn moved(b: Box4, shift: [f64; 2]) -> Box4 {
 
 /// Coverage of a row of a glyph.
 enum Inked<'a> {
-    Bytes { y: i32, x0: i32, cov: &'a [u8] },
+    /// From 0 to 255, each pixel three times over. There may be more pixels
+    /// than fit in the row, but nothing is covered of those.
+    Bytes {
+        y: i32,
+        x0: i32,
+        cov: &'a [u8],
+    },
     Row(Row<'a>),
 }
 
@@ -499,10 +506,10 @@ impl Default for Painter {
             common: Vec::new(),
             row: Vec::new(),
             pool: Vec::new(),
-            planes: HashMap::new(),
+            planes: QuickMap::default(),
             plane_order: VecDeque::new(),
             book: Arc::default(),
-            masks: HashMap::new(),
+            masks: QuickMap::default(),
             pen: glyphs::Pen::default(),
             scratch: ShadeScratch::default(),
             shift: [0.0; 2],
@@ -594,7 +601,10 @@ impl Painter {
                     l.buf[at..at + (t[2] - t[0]) as usize].fill([0.0; 4]);
                 }
             }
-            debug_assert!(l.buf.iter().all(|p| *p == [0.0; 4]), "a layer was painted outside of its box");
+            debug_assert!(
+                l.buf.iter().all(|p| *p == [0.0; 4]),
+                "a layer was painted outside of its box"
+            );
             self.pool.push(l.buf);
         }
     }
@@ -756,7 +766,9 @@ impl Painter {
                     let at = (y - bounds[1]) as usize * w + (x0 - bounds[0]) as usize;
                     match r {
                         Inked::Bytes { cov, .. } => {
-                            ink.bytes(&mut out[at * 3..(at + cov.len()) * 3], cov);
+                            // What is beyond the last row stays as it is too.
+                            let end = (at * 3 + cov.len()).min(out.len());
+                            ink.triples(&mut out[at * 3..end], cov);
                         }
                         Inked::Row(r) => {
                             blend::solid_rgb(
@@ -856,7 +868,9 @@ impl Painter {
                 self.text(glyphs, &m, b, &mut |r| match r {
                     Inked::Bytes { y, x0, cov: bytes } => {
                         cov.clear();
-                        cov.extend(bytes.iter().map(|b| f32::from(*b) * (1.0 / 255.0)));
+                        let n = (bytes.len() / 3).min((b[2] - x0) as usize);
+                        let each = bytes.chunks_exact(3).take(n);
+                        cov.extend(each.map(|b| f32::from(b[0]) * (1.0 / 255.0)));
                         emit(Row {
                             y,
                             x0,
@@ -1218,17 +1232,26 @@ impl Painter {
                 continue;
             }
             let (x0, y0) = (mask.x0 + ix, mask.y0 + iy);
-            let h = (mask.cov.len() / mask.w) as i32;
-            let g_box = meet([x0, y0, x0 + mask.w as i32, y0 + h], b);
+            let g_box = meet([x0, y0, x0 + mask.w as i32, y0 + mask.h as i32], b);
             if hollow(g_box) {
                 continue;
             }
-            let (from, to) = ((g_box[0] - x0) as usize, (g_box[2] - x0) as usize);
-            for y in g_box[1]..g_box[3] {
+            let (from, to) = if g_box[0] == x0 && g_box[2] == x0 + mask.w as i32 {
+                (0, mask.pitch)
+            } else {
+                ((g_box[0] - x0) as usize * 3, (g_box[2] - x0) as usize * 3)
+            };
+            let rows = (g_box[1] - y0) as usize..(g_box[3] - y0) as usize;
+            for (y, row) in (g_box[1]..).zip(
+                mask.cov
+                    .chunks_exact(mask.pitch)
+                    .take(rows.end)
+                    .skip(rows.start),
+            ) {
                 emit(Inked::Bytes {
                     y,
                     x0: g_box[0],
-                    cov: &mask.cov[(y - y0) as usize * mask.w..][from..to],
+                    cov: &row[from..to],
                 });
             }
         }

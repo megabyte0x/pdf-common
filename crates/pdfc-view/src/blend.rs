@@ -1,5 +1,6 @@
 //! Compositing rows of pixels.
 use crate::color::Rgb;
+use crate::glyphs;
 use crate::list::{Blend, Px};
 
 fn soft(cb: f32, cs: f32) -> f32 {
@@ -252,6 +253,28 @@ impl Ink {
         let (d, c) = (d.into_remainder(), c.remainder());
         for ((d, s), c) in d.chunks_exact_mut(3).zip(self.bytes.chunks_exact(3)).zip(c) {
             for (d, s) in d.iter_mut().zip(s) {
+                *d = part(*d, *s, *c);
+            }
+        }
+    }
+
+    /// The same for coverage that has each pixel three times over. `dst` may
+    /// end before `cov` does.
+    #[inline]
+    pub(crate) fn triples(&self, dst: &mut [u8], cov: &[u8]) {
+        const PART: usize = glyphs::STEP * 3;
+        let whole = dst.len() / PART * PART;
+        let mut d = dst.chunks_exact_mut(PART);
+        let mut c = cov.chunks_exact(PART);
+        for (d, c) in (&mut d).zip(&mut c) {
+            for ((d, c), s) in d.iter_mut().zip(c).zip(&self.bytes) {
+                *d = part(*d, *s, *c);
+            }
+        }
+        let d = d.into_remainder();
+        if !d.is_empty() {
+            let c = &cov[whole.min(cov.len())..];
+            for ((d, c), s) in d.iter_mut().zip(c).zip(&self.bytes) {
                 *d = part(*d, *s, *c);
             }
         }

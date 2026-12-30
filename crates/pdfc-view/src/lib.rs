@@ -45,6 +45,7 @@ mod obj;
 mod paint;
 mod path;
 mod psfunc;
+mod quick;
 mod raster;
 mod render;
 mod shade;
