@@ -5,6 +5,16 @@ ARENA=$PWD/target/pdf-arena/arena; PY=$PWD/target/pdf-arena/venv/bin/python
 cp crates/pdfc-arena/entry/pdf-common.json $ARENA/medir/contrincantes/
 [ -x $PY ] || { python3 -m venv target/pdf-arena/venv; $PY -m pip install -q numpy; }
 for m in abismo helipuerto; do [ -f $ARENA/out/singularidad_$m.pdf ] || (cd $ARENA && $PY generar.py $m --semilla 4242 >/dev/null); done
+$PY - <<'P'
+import zlib
+d=open('target/pdf-arena/arena/out/singularidad_abismo.pdf','rb').read()
+i=j=0; best=(0,0)
+while (j:=d.find(b'endstream',i))>=0:
+    k=d.rfind(b'stream',i,j); best=max(best,(j-k,k)); i=j+9
+o=zlib.decompressobj().decompress(d[best[1]:best[1]+best[0]].split(b'\n',1)[1])
+for n,f in (('a',.5),('b',.7),('c',.15)): open('/tmp/%s.bin'%n,'wb').write(o[int(len(o)*f):][:12000000])
+P
+rustc --edition 2024 -O -C target-cpu=native lab/nb.rs -o /tmp/nb && /tmp/nb /tmp/a.bin /tmp/b.bin /tmp/c.bin
 mkdir -p $ARENA/lectores/bin
 if [ ! -x $ARENA/lectores/bin/emipdf ]; then
   L=$PWD/target/pdf-arena/readers; mkdir -p $L; cd $L
@@ -17,7 +27,7 @@ export CARGO_TARGET_DIR=$PWD/target/pdf-arena/build CARGO_PROFILE_RELEASE_DEBUG=
 cargo build --release --locked -p pdfc-arena 2>&1 | tail -1
 B=$CARGO_TARGET_DIR/release/pdfc-arena; rm -f $ARENA/lectores/bin/pdf-common; cp $B $ARENA/lectores/bin/pdf-common
 F=$ARENA/out/singularidad_abismo.pdf
-for t in 1 3; do
+for t in ; do
 (sample pdfc-arena 6 1 -wait -mayDie -file /tmp/s$t.txt >/dev/null 2>&1 &) ; sleep 1; PDFC_THREADS=$t $B $F 992 /tmp/x 1 | tail -1; sleep 6
 echo "== top of stack, $t threads"; sed -n '/Sort by top of stack/,/Binary Images/p' /tmp/s$t.txt | head -45 | sed -E 's/_R[A-Za-z0-9]*[0-9]+(pdfc_view|pdfc_flate|std|core|alloc)/\1/; s/Nt[A-Z][a-z0-9]*//g' | cut -c1-150
 done
