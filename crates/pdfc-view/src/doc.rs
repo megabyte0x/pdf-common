@@ -859,7 +859,12 @@ impl Document {
             return o.clone();
         }
         let o = self.load_uncached(n, 0);
-        if self.cached.fetch_add(1, Ordering::Relaxed) < CACHED_OBJECTS_MAX {
+        // Long ones count as several.
+        let size = 1 + match &o {
+            Obj::Arr(a) => a.len() as u64 / 4,
+            _ => 0,
+        };
+        if self.cached.fetch_add(size, Ordering::Relaxed) < CACHED_OBJECTS_MAX {
             return lock(shard).entry(n).or_insert(o).clone();
         }
         o

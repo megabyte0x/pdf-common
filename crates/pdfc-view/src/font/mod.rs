@@ -306,15 +306,16 @@ fn thousandth(v: f64) -> f64 {
     }
 }
 
-/// Makes a substitute's glyph as wide as the document says it is.
+/// Makes a substitute's glyph as narrow as the document says it is. One that
+/// is to be wider keeps its form, and the letters stand apart.
 fn fit(path: &mut Path, natural: Option<f64>, width: f64, slant: f64) {
     let mut m = Matrix([1.0, 0.0, slant, 1.0, 0.0, 0.0]);
     if let Some(natural) = natural
         && natural > 0.0
         && width > 0.0
-        && (width - natural).abs() > 0.002
+        && natural - width > 0.002
     {
-        m.0[0] = (width / natural).clamp(0.1, 4.0);
+        m.0[0] = (width / natural).max(0.1);
     }
     if m != Matrix::IDENTITY {
         path.transform(&m);
@@ -328,6 +329,16 @@ fn finished(path: Path) -> Outline {
 }
 
 impl Font {
+    /// Into how long parts a string can be cut without cutting a character.
+    pub(crate) fn part_of(&self, text: &[u8]) -> usize {
+        /// Bytes shown at once.
+        const PART_BYTES: usize = 1 << 16;
+        match &self.kind {
+            Kind::Composite(c) if !c.takes_two() => text.len().max(1),
+            _ => PART_BYTES,
+        }
+    }
+
     /// Splits a string into characters.
     pub(crate) fn decode(&self, text: &[u8], out: &mut Vec<Char>) {
         out.clear();

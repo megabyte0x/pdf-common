@@ -13,6 +13,8 @@ const RANGES_MAX: usize = 1 << 20;
 const MEMBERS_MAX: usize = 96;
 /// Decompressed bytes of a bundled member.
 const MEMBER_BYTES_MAX: usize = 4 << 20;
+/// Ranges of codes without a CID that are kept.
+const BLANKS_MAX: usize = 256;
 /// Codespace ranges of three and four bytes tried one by one.
 const CODESPACES_TRIED_MAX: usize = 32;
 
@@ -119,6 +121,9 @@ pub(super) struct CMap {
     /// Codespace ranges of three and four bytes: length, low and high.
     long: Vec<(u8, u32, u32)>,
     ranges: [Ranges; 4],
+    /// What codes without a CID show: their length and range, and one CID for
+    /// all of them.
+    blanks: Vec<(u8, Range)>,
     base: Option<Arc<Self>>,
     /// The length all codes have, or 0.
     fixed: u8,
@@ -223,9 +228,24 @@ impl CMap {
             }
             match &map.base {
                 Some(base) => map = base,
-                None => return 0,
+                None => return self.blank(code, len),
             }
         }
+    }
+
+    /// The CID for a code that has none of its own.
+    #[cold]
+    fn blank(&self, code: u32, len: u8) -> u32 {
+        let mut map = Some(self);
+        while let Some(m) = map {
+            let mut last = m.blanks.iter().rev();
+            if let Some((_, r)) = last.find(|(l, r)| *l == len && (r.low..=r.high).contains(&code))
+            {
+                return r.value;
+            }
+            map = m.base.as_deref();
+        }
+        0
     }
 
     /// The first code of `text`, which is not empty.
@@ -282,6 +302,23 @@ impl CMap {
                         if (1..=4).contains(&len) && total < RANGES_MAX {
                             total += 1;
                             map.add_codespace(len, low, high);
+                        }
+                    }
+                }
+                Item::Word(word @ (b"beginnotdefrange" | b"beginnotdefchar")) => {
+                    while let Some(Item::Hex(low, len)) = scan.next() {
+                        let high = if word == b"beginnotdefchar" {
+                            low
+                        } else if let Some(Item::Hex(high, _)) = scan.next() {
+                            high
+                        } else {
+                            break;
+                        };
+                        let Some(value) = scan.next().and_then(Item::cid) else {
+                            break;
+                        };
+                        if map.blanks.len() < BLANKS_MAX {
+                            map.blanks.push((len, Range { low, high, value }));
                         }
                     }
                 }
@@ -782,6 +819,21 @@ mod tests {
             assert_eq!(c.unicode(34), Some(65), "{c:?}");
         }
         assert_eq!(Collection::Japan1.unicode(843), Some(0x3042));
+    }
+
+    #[test]
+    fn codes_without_a_cid_show_what_the_map_says() {
+        let map = read(
+            b"1 begincodespacerange <0000> <ffff> endcodespacerange \
+              1 begincidchar <0041> 7 endcidchar \
+              1 beginnotdefrange <8000> <8fff> 9 endnotdefrange \
+              1 beginnotdefchar <8001> 5 endnotdefchar",
+        );
+        assert_eq!(map.cid(0x41, 2), 7);
+        assert_eq!(map.cid(0x8000, 2), 9);
+        assert_eq!(map.cid(0x8fff, 2), 9);
+        assert_eq!(map.cid(0x8001, 2), 5);
+        assert_eq!(map.cid(0x9000, 2), 0);
     }
 
     #[test]

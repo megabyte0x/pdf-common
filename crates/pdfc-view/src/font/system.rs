@@ -166,6 +166,11 @@ fn read_at(f: &mut File, at: u64, len: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Whether a font of that style goes by the name of its family alone.
+fn plain_style(style: &str) -> bool {
+    ["regular", "roman", "normal", "book", "medium", "w3"].contains(&style)
+}
+
 /// The names one font of a file goes by. `first` is how the file begins.
 fn names_at(f: &mut File, first: &[u8], start: u64) -> Option<Vec<String>> {
     let mut part = |at: u64, len: usize| {
@@ -187,7 +192,10 @@ fn names_at(f: &mut File, first: &[u8], start: u64) -> Option<Vec<String>> {
     let table = part(u64::from(u32_at(r, 8)?), len)?;
     let count = usize::from(u16_at(&table, 2)?);
     let base = usize::from(u16_at(&table, 4)?);
-    let (mut families, mut styles, mut full) = (Vec::new(), Vec::new(), Vec::new());
+    // Families and styles belong together by the kind of name: that of a
+    // style of four, and that of a family of any size.
+    let (mut families, mut styles) = ([Vec::new(), Vec::new()], [Vec::new(), Vec::new()]);
+    let mut full = Vec::new();
     for i in 0..count {
         let at = 6 + i * 12;
         let Some(id) = u16_at(&table, at + 6) else {
@@ -213,23 +221,36 @@ fn names_at(f: &mut File, first: &[u8], start: u64) -> Option<Vec<String>> {
                 .collect();
             String::from_utf16_lossy(&units)
         };
+        // Of a name partly in another script the wrong part would be left.
+        if !text.is_ascii() {
+            continue;
+        }
         let name = plain(text.as_bytes());
-        // Names in other scripts have no letters to compare.
         if name.len() < 2 {
             continue;
         }
+        let of_four = usize::from(id < 16);
         match id {
-            1 | 16 => families.push(name),
-            2 | 17 => styles.push(name),
+            1 | 16 => families[of_four].push(name),
+            2 | 17 => styles[of_four].push(name),
             _ => full.push(name),
         }
     }
-    for family in &families {
-        for style in &styles {
-            full.push(match style.as_str() {
-                "regular" | "roman" | "normal" | "book" | "medium" | "w3" => family.clone(),
-                s => format!("{family}{s}"),
-            });
+    let of_any_size = &families[0];
+    let weighted = styles[0].iter().any(|s| !plain_style(s));
+    for (of_four, (families, styles)) in families.iter().zip(&styles).enumerate() {
+        for (family, style) in families
+            .iter()
+            .flat_map(|f| styles.iter().map(move |s| (f, s)))
+        {
+            // One of many weights can be the regular one of its four, but the
+            // family's own name is not for it.
+            let light = of_four == 1 && weighted && of_any_size.contains(family);
+            if !plain_style(style) {
+                full.push(format!("{family}{style}"));
+            } else if !light {
+                full.push(family.clone());
+            }
         }
     }
     full.sort();
@@ -303,13 +324,26 @@ fn at_hand(name: &str) -> Option<Place> {
 
 /// The installed font with the first of several plain names that is found.
 pub(super) fn find(names: &[&str]) -> Option<Arc<Program>> {
+    let place = |n: &&str| at_hand(n).or_else(|| catalog().get(*n).copied());
+    allowed()
+        .then(|| names.iter().find_map(place))
+        .flatten()
+        .and_then(load)
+}
+
+/// A font of the standard families where the system comes with the real ones.
+/// Elsewhere it costs nothing: there is no looking through the folders.
+pub(super) fn find_standard(name: &str) -> Option<Arc<Program>> {
+    let here = cfg!(any(target_os = "macos", target_os = "windows")) && allowed();
+    here.then(|| at_hand(name)).flatten().and_then(load)
+}
+
+fn allowed() -> bool {
+    ALLOWED.load(Ordering::Relaxed)
+}
+
+fn load(place: Place) -> Option<Arc<Program>> {
     static LOADED: OnceLock<Mutex<HashMap<Place, Option<Arc<Program>>>>> = OnceLock::new();
-    if !ALLOWED.load(Ordering::Relaxed) {
-        return None;
-    }
-    let place = names
-        .iter()
-        .find_map(|&n| at_hand(n).or_else(|| catalog().get(n).copied()))?;
     let mut loaded = lock(LOADED.get_or_init(Mutex::default));
     loaded
         .entry(place)
@@ -330,8 +364,8 @@ pub(super) fn cjk(collection: Collection, serif: bool, bold: bool) -> Option<Arc
     let (sans_names, serif_names): (&[&str], &[&str]) = match collection {
         C::Japan1 => (
             &[
-                "hiraginosans",
                 "hiraginosansw3",
+                "hiraginosans",
                 "hiraginokakugothicpronw3",
                 "hiraginokakugothicpron",
                 "notosanscjkjp",
@@ -358,8 +392,8 @@ pub(super) fn cjk(collection: Collection, serif: bool, bold: bool) -> Option<Arc
         C::Gb1 => (
             &[
                 "pingfangsc",
-                "hiraginosansgb",
                 "hiraginosansgbw3",
+                "hiraginosansgb",
                 "heitisc",
                 "heitisclight",
                 "stheiti",
