@@ -5,12 +5,12 @@ use crate::interp::{Interp, Output, Shared};
 use crate::layers::Layers;
 use crate::list::{BAND_ROWS, Batch, Box4, Shape};
 use crate::obj::Obj;
-use crate::paint::{Layer, Painter};
+use crate::paint::{Layer, Painter, SMALL_ITEMS, Small};
 use crate::path::{Back, Matrix};
 use crate::sync::lock;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Pixels along a side of the result.
@@ -38,6 +38,8 @@ const BATCHES_SPARE_MAX: usize = BATCHES_AHEAD + 2;
 /// always enough (counted as in `BATCH_WORK_MIN`).
 const BATCH_WORK_STEP: usize = 1000;
 const BATCH_WORK_ENOUGH: usize = 200_000;
+/// With fewer runs of items than this, small shapes are worked out one by one.
+const SMALL_RUNS_MIN: usize = 2;
 /// Stack of the threads: contents nest inside one another.
 const STACK_BYTES: usize = 8 << 20;
 
@@ -158,6 +160,10 @@ struct Job {
     // Items whose edges several bands need.
     wide: Vec<u32>,
     next_wide: AtomicUsize,
+    // What small items cover, for every `SMALL_ITEMS` of them; none when
+    // there are few.
+    small: Vec<OnceLock<Small>>,
+    next_small: AtomicUsize,
     number: usize,
     last: bool,
     next_shader: AtomicUsize,
@@ -288,6 +294,13 @@ impl<'b> Stage<'b> {
             painter.outline_whole(batch, *i);
         }
         loop {
+            let run = job.next_small.fetch_add(1, Ordering::Relaxed);
+            let Some(small) = job.small.get(run) else {
+                break;
+            };
+            small.get_or_init(|| painter.small(batch, run));
+        }
+        loop {
             let k = job.next_band.fetch_add(1, Ordering::Relaxed);
             let Some((band, painted)) = self.bands.get(k) else {
                 return;
@@ -334,7 +347,7 @@ impl<'b> Stage<'b> {
         {
             layers.push(Layer::paper(b, out));
         }
-        painter.batch(&job.batch, items, layers);
+        painter.batch(&job.batch, items, &job.small, layers);
         if job.last {
             while layers.len() > 1 {
                 painter.pop(layers);
@@ -432,11 +445,18 @@ impl Press<'_, '_> {
     /// are written out.
     pub(crate) fn paint(&mut self, batch: Batch, last: bool) {
         let (bins, wide) = self.sort(&batch);
+        let runs = if batch.items.len() < SMALL_RUNS_MIN * SMALL_ITEMS {
+            0
+        } else {
+            batch.items.len().div_ceil(SMALL_ITEMS)
+        };
         let job = Job {
             batch,
             bins,
             wide,
             next_wide: AtomicUsize::new(0),
+            small: std::iter::repeat_with(OnceLock::new).take(runs).collect(),
+            next_small: AtomicUsize::new(0),
             number: self.sent,
             last,
             next_shader: AtomicUsize::new(0),

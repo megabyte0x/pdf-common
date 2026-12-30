@@ -96,7 +96,10 @@ fn digits(s: &[u8]) -> (u64, usize) {
     let other = (((t & (EACH * 0x7f)) + EACH * 0x76) | t) & (EACH * 0x80);
     let n = other.trailing_zeros() / 8;
     // The last digit goes to the last byte, and zeros before the first.
-    (eight_digits(t << 1 << (63u32.wrapping_sub(n * 8) & 63)), n as usize)
+    (
+        eight_digits(t << 1 << (63u32.wrapping_sub(n * 8) & 63)),
+        n as usize,
+    )
 }
 
 /// Reads a number of up to seven digits before the point and after it.

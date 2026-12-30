@@ -256,6 +256,12 @@ impl Sink {
         }
     }
 
+    /// Turns to another shape, which is seen in this box.
+    pub(crate) fn start(&mut self, clip: [f64; 4]) {
+        self.clip = clip;
+        self.last = ([0.0; 4], 0.0);
+    }
+
     #[inline]
     pub(crate) fn line(&mut self, a: [f64; 2], b: [f64; 2]) {
         let [x0, y0, x1, y1] = self.clip;
