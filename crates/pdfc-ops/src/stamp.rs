@@ -8,6 +8,11 @@
 //! as displayed (after `/Rotate`, within the crop box), so a stamp reads
 //! upright whatever the page rotation. Pages that get the same stamp share
 //! one content stream.
+//!
+//! In a tagged document a stamp is marked as an artifact: decoration that is
+//! not part of the text, as PDF/UA asks of page numbers and watermarks. A
+//! stamped page keeps a file fit for PDF/UA if its own fonts are embedded.
+//! A text stamp does not, because the standard fonts are not embedded.
 
 use std::collections::HashMap;
 
@@ -232,6 +237,9 @@ pub(crate) struct Shared {
     state: Option<ObjectId>,
     open: Option<ObjectId>,
     streams: HashMap<Vec<u8>, ObjectId>,
+    /// Whether the document is tagged, so that content which is not part of
+    /// its text has to say so.
+    tagged: bool,
 }
 
 impl Shared {
@@ -242,6 +250,7 @@ impl Shared {
         underneath: bool,
     ) -> Self {
         let font = font.map(|font| font.add_to(document));
+        let tagged = crate::structure::is_tagged(document);
         let state = (opacity < 1.0).then(|| {
             let mut gs = Dictionary::with_capacity(3);
             gs.set("Type", Object::name("ExtGState"));
@@ -257,16 +266,31 @@ impl Shared {
             state,
             open,
             streams: HashMap::new(),
+            tagged,
         }
     }
 
-    /// Adds `content` to `page` (reusing an identical stream).
+    /// Adds the stamp `drawing` to `page` (reusing an identical stream). In a
+    /// tagged document it is marked as an artifact (ISO 32000-2 §14.8.2.2),
+    /// which readers for the blind pass over.
     fn attach(
         &mut self,
         document: &mut Document<'_>,
         page: ObjectId,
-        content: Vec<u8>,
+        drawing: &[u8],
     ) -> OpsResult<()> {
+        let mut content = Vec::with_capacity(drawing.len() + 24);
+        if self.open.is_some() {
+            // Ends what `open` began. The page may end without white space.
+            content.extend_from_slice(b"\nQ\n");
+        }
+        if self.tagged {
+            content.extend_from_slice(b"/Artifact BMC\n");
+        }
+        content.extend_from_slice(drawing);
+        if self.tagged {
+            content.extend_from_slice(b"EMC\n");
+        }
         let id = if let Some(&id) = self.streams.get(&content) {
             id
         } else {
@@ -342,7 +366,7 @@ pub fn stamp_text(
             &font_name,
             state_name.as_deref(),
         );
-        shared.attach(document, page, content)?;
+        shared.attach(document, page, &content)?;
     }
     Ok(())
 }
@@ -414,14 +438,7 @@ fn text_content(
         out.extend_from_slice(b"> Tj\n");
     }
     out.extend_from_slice(b"ET Q\n");
-    if stamp.placement.underneath {
-        out
-    } else {
-        // The page content may end without white space.
-        let mut closed = b"\nQ\n".to_vec();
-        closed.extend_from_slice(&out);
-        closed
-    }
+    out
 }
 
 fn push_name(out: &mut Vec<u8>, name: &[u8]) {
@@ -566,11 +583,7 @@ pub(crate) fn draw_form(
         .then(&place);
     let name = add_resource(document, page, b"XObject", "Xs", Object::Reference(form.id))?;
     let state = shared.state_name(document, page)?;
-    let mut content = if options.placement.underneath {
-        b"q ".to_vec()
-    } else {
-        b"\nQ\nq ".to_vec()
-    };
+    let mut content = b"q ".to_vec();
     matrix.push_cm(&mut content);
     if let Some(state) = state {
         push_name(&mut content, &state);
@@ -578,7 +591,7 @@ pub(crate) fn draw_form(
     }
     push_name(&mut content, &name);
     content.extend_from_slice(b" Do Q\n");
-    shared.attach(document, page, content)
+    shared.attach(document, page, &content)
 }
 
 #[cfg(test)]

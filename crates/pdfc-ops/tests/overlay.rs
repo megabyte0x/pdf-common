@@ -9,7 +9,7 @@ use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
 use pdfc_ops::doc::{content_ids, open, save};
 use pdfc_ops::overlay::{OverlayOptions, WhenShort, overlay_pages, overlay_pairs};
 use pdfc_ops::pages::edit_bytes;
-use pdfc_ops::stamp::{PageStamp, Placement, add_page_numbers, stamp_page};
+use pdfc_ops::stamp::{PageStamp, Placement, TextStamp, add_page_numbers, stamp_page, stamp_text};
 use pdfc_ops::xobject::page_to_form;
 
 fn document(content: &str) -> Document<'static> {
@@ -578,4 +578,45 @@ fn layers_of_overlaid_pages_are_listed_once() {
         layer_states(&document),
         states(&[("ink", true), ("draft", false)])
     );
+}
+
+#[test]
+fn stamps_in_a_tagged_document_are_artifacts() {
+    let source = document("q Q");
+    for tagged in [false, true] {
+        for underneath in [false, true] {
+            let mut target = document("/P BMC EMC");
+            if tagged {
+                let tree = target.add_object(dict([("Type", name("StructTreeRoot"))]));
+                let root = target.trailer.get(b"Root").unwrap();
+                let root = root.as_reference().unwrap();
+                let catalog = target.get_dictionary_mut(root).unwrap();
+                catalog.set("StructTreeRoot", tree);
+            }
+            let mut options = PageStamp::default();
+            options.placement.underneath = underneath;
+            let mut text = TextStamp::new("DRAFT");
+            text.placement.underneath = underneath;
+            stamp_page(&mut target, &source, 0, None, &options).unwrap();
+            stamp_text(&mut target, None, &text).unwrap();
+            // The marked-content sequences and what is inside each.
+            let mut open_marks: Vec<Vec<u8>> = Vec::new();
+            let mut drawn = Vec::new();
+            for op in pdfc_core::content::parse_content(&glued(&target)).unwrap() {
+                match op.operator.as_slice() {
+                    b"BMC" => open_marks.push(op.operands[0].as_name().unwrap().to_vec()),
+                    b"EMC" => assert!(open_marks.pop().is_some()),
+                    b"Do" | b"Tj" => drawn.push(open_marks.clone()),
+                    _ => {}
+                }
+            }
+            assert_eq!(open_marks.len(), 0);
+            let marks = if tagged {
+                vec![b"Artifact".to_vec()]
+            } else {
+                vec![]
+            };
+            assert_eq!(drawn, vec![marks; 2], "{tagged} {underneath}");
+        }
+    }
 }
