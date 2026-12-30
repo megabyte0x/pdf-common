@@ -45,8 +45,13 @@ const _: () = assert!(
     2 * WINDOW_SIZE_BYTES + STORED_PIECE_BYTES + FAST_ROOM_BYTES + SLACK_BYTES <= PART_BUFFER_BYTES
 );
 
-/// Callback that takes the output in parts: see [`crate::zlib_decompress_parts`].
-pub(crate) type Parts<'p> = &'p mut dyn FnMut(&[u8]);
+/// Who takes the output in parts.
+pub(crate) enum Parts<'p> {
+    /// See [`crate::zlib_decompress_parts`].
+    Lent(&'p mut dyn FnMut(&[u8])),
+    /// See [`crate::zlib_decompress_buffers`].
+    Given(&'p mut dyn crate::Buffers),
+}
 
 /// Decompressed bytes plus write cursor.
 pub(super) struct Output<'p> {
@@ -120,9 +125,20 @@ impl<'p> Output<'p> {
         if self.pos + room <= PART_BUFFER_BYTES {
             return;
         }
-        parts(&self.buf[self.handed..self.pos]);
         let gone = self.pos - WINDOW_SIZE_BYTES;
-        self.buf.copy_within(gone..self.pos, 0);
+        match parts {
+            Parts::Lent(part) => {
+                part(&self.buf[self.handed..self.pos]);
+                self.buf.copy_within(gone..self.pos, 0);
+            }
+            Parts::Given(buffers) => {
+                let mut next = buffers.fresh();
+                next.resize(PART_BUFFER_BYTES, 0);
+                next[..WINDOW_SIZE_BYTES].copy_from_slice(&self.buf[gone..self.pos]);
+                let full = std::mem::replace(&mut self.buf, next);
+                buffers.full(full, self.handed..self.pos);
+            }
+        }
         self.pos = WINDOW_SIZE_BYTES;
         self.handed = self.pos;
         self.checked = self.pos;
@@ -135,7 +151,12 @@ impl<'p> Output<'p> {
         if let Some(parts) = &mut self.parts
             && self.handed < self.pos
         {
-            parts(&self.buf[self.handed..self.pos]);
+            match parts {
+                Parts::Lent(part) => part(&self.buf[self.handed..self.pos]),
+                Parts::Given(buffers) => {
+                    buffers.full(std::mem::take(&mut self.buf), self.handed..self.pos);
+                }
+            }
         }
         self.adler.map(|adler| adler.finalize())
     }
