@@ -261,6 +261,12 @@ impl Setting {
         run.back = self.back;
         run.state = errand.state;
         run.saved = errand.saved;
+        // Every shape counts its clip.
+        let clip = run.state.clip.clone();
+        run.state.clip = clip.apart();
+        for s in run.saved.iter_mut().filter(|s| s.clip.is(&clip)) {
+            s.clip = run.state.clip.clone();
+        }
         run.trace = errand.trace;
         (run.tm, run.tlm) = (errand.tm, errand.tlm);
         (run.marks, run.hidden) = (errand.marks, errand.hidden);
@@ -1127,14 +1133,14 @@ impl<'a, 'b> Interp<'a, 'b> {
             if same && old.rgb == rgb && old.pattern.is_none() && !old.none {
                 return;
             }
-            let space = if same {
-                old.space.clone()
-            } else {
-                Arc::new(space)
-            };
+            if same && old.pattern.is_none() {
+                (old.rgb, old.none) = (rgb, false);
+                self.state.looks[usize::from(stroke)] = None;
+                return;
+            }
             self.set_ink(
                 Ink {
-                    space,
+                    space: Arc::new(space),
                     rgb,
                     pattern: None,
                     none: false,
@@ -1452,11 +1458,12 @@ impl<'a, 'b> Interp<'a, 'b> {
             self.batch.shaders.push(s.clone());
         }
         self.faint |= alpha < 1.0 || self.state.mask.is_some() || matches!(paint, Paint::Shader(_));
+        let clip = self.batch.clip(&self.state.clip);
         self.batch.looks.push(Look {
             paint,
             alpha,
             blend: self.state.blend,
-            clip: self.state.clip.clone(),
+            clip,
             mask: self.state.mask.clone(),
         });
         self.batch.looks.len() as u32 - 1
@@ -1590,7 +1597,8 @@ impl<'a, 'b> Interp<'a, 'b> {
             r[0] <= v[0] + 1e-3 && r[1] <= v[1] + 1e-3 && r[2] >= v[2] - 0.5 && r[3] >= v[3] - 0.5
         };
         let plain = look.alpha >= 1.0 && look.blend == Blend::Normal && look.mask.is_none();
-        if plain && look.clip.chain.is_none() && whole(look.clip.rect) && whole(r) {
+        let clip = &self.batch.clips[look.clip as usize];
+        if plain && clip.chain.is_none() && whole(clip.rect) && whole(r) {
             return s.copies();
         }
         None
@@ -1751,8 +1759,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.state.clip.chain = Some(Arc::new(ClipNode {
             id: fresh_id(),
             parent: self.state.clip.chain.take(),
-            shape,
-            edges: OnceLock::new(),
+            shape: Arc::new((shape, OnceLock::new())),
         }));
     }
 

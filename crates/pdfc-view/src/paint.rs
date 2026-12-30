@@ -74,7 +74,7 @@ pub(crate) struct Layer<'o> {
     knockout: bool,
     // How the group is painted when it ends; `None` for one that is not
     // worth a layer: its items went to the layer below.
-    look: Option<Look>,
+    look: Option<(Look, Clip)>,
     // On paper: for each row, pixels that are to get one color. It waits
     // here, because what comes next often hides most of it.
     pending: Vec<Option<(i32, i32, Rgb)>>,
@@ -847,7 +847,9 @@ impl Painter {
         }
         match &item.shape {
             Shape::Push(g) => {
-                self.push(g, &batch.looks[item.look as usize], item.bounds, layers);
+                let look = &batch.looks[item.look as usize];
+                let clip = &batch.clips[look.clip as usize];
+                self.push(g, (look, clip), item.bounds, layers);
                 return;
             }
             Shape::Pop => {
@@ -882,7 +884,7 @@ impl Painter {
             self.shift = keep;
             return;
         }
-        let limits = self.limits(&look.clip, look.mask.as_ref(), b);
+        let limits = self.limits(&batch.clips[look.clip as usize], look.mask.as_ref(), b);
         let Some(layer) = layers.last_mut() else {
             return;
         };
@@ -1468,7 +1470,7 @@ impl Painter {
         let region = parent.map_or(self.region, |p| p.bounds);
         let s = self.shift;
         let to = Matrix::translate(s[0], s[1]);
-        let bounds = match &node.shape {
+        let bounds = match &node.shape.0 {
             ClipShape::Path { path, matrix, .. } => matrix.then(&to).bounds(path.bounds()),
             ClipShape::Glyphs(g) => {
                 let mut b = crate::path::EMPTY;
@@ -1493,7 +1495,7 @@ impl Painter {
             };
         }
         let flatness = self.flatness();
-        let even_odd = match &node.shape {
+        let even_odd = match &node.shape.0 {
             ClipShape::Path {
                 path,
                 matrix,
@@ -1505,7 +1507,7 @@ impl Painter {
                     matrix: 0,
                 };
                 self.gather(
-                    &node.edges,
+                    &node.shape.1,
                     &geom,
                     &path.verbs,
                     region_of(bounds),
@@ -1641,7 +1643,13 @@ impl Painter {
 
     // ---------------------------------------------------------- groups
 
-    fn push(&mut self, g: &Group, look: &Look, bounds: Box4, layers: &mut Vec<Layer<'_>>) {
+    fn push(
+        &mut self,
+        g: &Group,
+        (look, clip): (&Look, &Clip),
+        bounds: Box4,
+        layers: &mut Vec<Layer<'_>>,
+    ) {
         let Some(top) = layers.last_mut() else {
             return;
         };
@@ -1650,7 +1658,7 @@ impl Painter {
         let b = if hollow(b) { [0; 4] } else { b };
         let shape = top.knockout || !top.shape.is_empty();
         let mut l = self.layer(b);
-        l.look = Some(look.clone());
+        l.look = Some((look.clone(), clip.clone()));
         l.knockout = g.knockout;
         if shape {
             l.shape.resize(l.pixels(), 0.0);
@@ -1689,7 +1697,7 @@ impl Painter {
             return;
         };
         l.settle();
-        let (Some(look), Some(parent)) = (&l.look, layers.last_mut()) else {
+        let (Some((look, clip)), Some(parent)) = (&l.look, layers.last_mut()) else {
             return;
         };
         // Where nothing was painted there is nothing to add.
@@ -1700,7 +1708,7 @@ impl Painter {
         }
         parent.settle();
         parent.touch(b);
-        let limits = self.limits(&look.clip, look.mask.as_ref(), b);
+        let limits = self.limits(clip, look.mask.as_ref(), b);
         let w = (b[2] - b[0]) as usize;
         let free = limits.none(b);
         let mut taken: Vec<Px> = std::mem::take(&mut self.row);
