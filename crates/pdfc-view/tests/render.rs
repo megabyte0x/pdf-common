@@ -239,6 +239,190 @@ fn damage_is_no_reason_to_panic() {
 }
 
 #[test]
+fn many_pages_are_the_same_as_one() {
+    let content = "1 0 0 rg 10 10 30.3 30 re f 0 0 1 RG 5 w 60 60 m 90 80 l S";
+    let doc = Arc::new(Document::open(file("", content, &[], true)).unwrap());
+    let options = RenderOptions {
+        scale: Some(1.5),
+        ..RenderOptions::default()
+    };
+    let alone = doc
+        .render(&doc.page(1).unwrap(), 150, 150, &options)
+        .unwrap();
+    for threads in [1, 3] {
+        let seen = std::sync::Mutex::new((0, 0));
+        let options = RenderOptions {
+            threads,
+            ..RenderOptions::default()
+        };
+        doc.render_pages(&[1, 1, 2, 1, 1], 1.5, &options, |number, drawn| {
+            let mut seen = seen.lock().unwrap();
+            if let Ok(image) = drawn {
+                assert_eq!((number, image), (1, &alone));
+                seen.0 += 1;
+            } else {
+                assert_eq!(number, 2);
+                seen.1 += 1;
+            }
+        });
+        assert_eq!(*seen.lock().unwrap(), (4, 1));
+    }
+}
+
+#[test]
+fn an_exact_scale_leaves_the_rest_white() {
+    let options = RenderOptions {
+        scale: Some(0.5),
+        ..RenderOptions::default()
+    };
+    let image = draw(file("", "0 g 0 0 100 100 re f", &[], true), 60, &options);
+    for (i, v) in image.rgb.iter().enumerate() {
+        let (x, y) = (i / 3 % 60, i / 180);
+        assert_eq!(*v, if x < 50 && y < 50 { 0 } else { 255 }, "{x}, {y}");
+    }
+}
+
+#[test]
+fn a_rule_thinner_than_a_pixel_shows() {
+    let rule = |h: f64| {
+        let content = format!(
+            "0 g q 80 0 0 {h} 10 50.4 cm BI /W 8 /H 1 /IM true /D [1 0] /F /AHx ID FF> EI Q"
+        );
+        plain("", &content, &[])
+    };
+    assert_eq!(at(&rule(0.2), 50, 50), [0; 3]);
+    assert_eq!(at(&rule(0.2), 50, 51), WHITE);
+}
+
+#[test]
+fn rings_are_hollow() {
+    // A circle of four curves, stroked: its middle stays paper.
+    let content = "0 G 10 w 80 50 m 80 66.57 66.57 80 50 80 c 33.43 80 20 66.57 20 50 c \
+        20 33.43 33.43 20 50 20 c 66.57 20 80 33.43 80 50 c s";
+    let image = plain("", content, &[]);
+    for (x, y) in [(80, 50), (50, 80), (20, 50), (50, 20), (71, 71), (29, 29)] {
+        assert_eq!(at(&image, x, y), [0; 3], "{x}, {y}");
+    }
+    for (x, y) in [(50, 50), (50, 70), (32, 50), (90, 90), (88, 50)] {
+        assert_eq!(at(&image, x, y), WHITE, "{x}, {y}");
+    }
+}
+
+#[test]
+fn a_group_leaves_nothing_behind_for_the_next() {
+    let group = |content: &str| {
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >> \
+             /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+    };
+    let (a, b) = (
+        group("1 0 0 rg 10 10 20 20 re f"),
+        group("0 0 1 rg 60 60 20 20 re f"),
+    );
+    let image = plain(
+        "/XObject << /A 5 0 R /B 6 0 R >> /ExtGState << /H << /ca 0.5 >> >>",
+        "/H gs /A Do /B Do /B Do",
+        &[&a, &b],
+    );
+    assert_eq!(at(&image, 20, 20), [255, 128, 128]);
+    assert_eq!(at(&image, 45, 45), WHITE);
+    assert_eq!(at(&image, 70, 20), WHITE);
+    let [r, g, b] = at(&image, 70, 70);
+    assert!(r == g && r.abs_diff(64) <= 1 && b == 255, "{r} {g} {b}");
+}
+
+// Bits that look like chance.
+fn noise(seed: &mut u32) -> bool {
+    *seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+    *seed >> 16 & 7 < 3
+}
+
+fn hex(bits: &[Vec<bool>]) -> String {
+    let mut out = String::new();
+    for row in bits {
+        for b in row.chunks(8) {
+            let v = (0..8).fold(0, |v, i| v << 1 | u8::from(b.get(i) == Some(&true)));
+            write!(out, "{v:02X}").unwrap();
+        }
+    }
+    out
+}
+
+/// A scan on its side is the same picture as its turned bits, whatever its
+/// space calls black and white.
+#[test]
+fn turned_scans_match_upright_ones() {
+    let (w, h) = (203, 141);
+    let mut seed = 7;
+    let bits: Vec<Vec<bool>> = (0..h)
+        .map(|_| (0..w).map(|_| noise(&mut seed)).collect())
+        .collect();
+    // A quarter turn: the first row becomes the right column.
+    let turned: Vec<Vec<bool>> = (0..w)
+        .map(|x| (0..h).rev().map(|y| bits[y][x]).collect())
+        .collect();
+    for space in ["/G", "[/I /G 1 <00FF>]", "[/I /RGB 1 <102030E0E0E0>]"] {
+        let up = plain(
+            "",
+            &format!(
+                "q 50 0 0 70 20 10 cm BI /W {h} /H {w} /BPC 1 /CS {space} /F /AHx ID {}> EI Q",
+                hex(&turned)
+            ),
+            &[],
+        );
+        let side = plain(
+            "",
+            &format!(
+                "q 0 -70 50 0 20 80 cm BI /W {w} /H {h} /BPC 1 /CS {space} /F /AHx ID {}> EI Q",
+                hex(&bits)
+            ),
+            &[],
+        );
+        assert!(up.rgb.iter().any(|v| *v < 200));
+        for (a, b) in up.rgb.iter().zip(&side.rgb) {
+            assert!(a.abs_diff(*b) <= 1, "{space}: {a} {b}");
+        }
+    }
+}
+
+/// An image so large that it is scaled while it is read, against the same
+/// one used twice, which is kept.
+#[test]
+fn large_images_are_scaled_on_the_way() {
+    let (w, h) = (3000, 3000);
+    let mut data = String::with_capacity(w * h + 200);
+    write!(
+        data,
+        "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /BitsPerComponent 8 \
+         /ColorSpace /DeviceGray /Length {} >>\nstream\n",
+        w * h
+    )
+    .unwrap();
+    for y in 0..h {
+        for x in 0..w {
+            data.push(char::from(
+                (x * 7 / 50 + y * 3 / 40 + (x ^ y) % 5) as u8 % 96 + 32,
+            ));
+        }
+    }
+    data.push_str("\nendstream");
+    let names = "/XObject << /I 5 0 R >>";
+    for place in ["80 0 0 60 10 20", "80 0 0 -60 10 80", "-80 0 0 60 90 20"] {
+        let once = plain(names, &format!("q {place} cm /I Do Q"), &[&data]);
+        let twice = plain(
+            names,
+            &format!("q {place} cm /I Do Q q 1 0 0 1 0 0 cm 0 0 9 9 re W n {place} cm /I Do Q"),
+            &[&data],
+        );
+        for (i, (a, b)) in once.rgb.iter().zip(&twice.rgb).enumerate() {
+            assert!(a.abs_diff(*b) <= 1, "{place} at {i}: {a} {b}");
+        }
+    }
+}
+
+#[test]
 fn an_annotation_is_blended_as_one_group() {
     // Yellow on the left half, and over the lower half an annotation that
     // paints cyan twice, the second time over itself.

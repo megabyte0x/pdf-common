@@ -1,5 +1,6 @@
 //! Compositing rows of pixels.
 use crate::color::Rgb;
+use crate::glyphs;
 use crate::list::{Blend, Px};
 
 fn soft(cb: f32, cs: f32) -> f32 {
@@ -133,6 +134,13 @@ pub(crate) fn over(dst: &mut [Px], cov: &[f32], src: &[Px], alpha: f32) {
     }
 }
 
+/// The whole part of a number from 0 to 255 and a half, read from the bits of
+/// a sum whose fraction starts at the ninth bit from below.
+#[inline]
+pub(crate) fn floor_byte(v: f32) -> u8 {
+    ((v + 32768.0).to_bits() >> 8) as u8
+}
+
 /// Pixels looked at together for being all covered or all bare.
 const RUN: usize = 16;
 
@@ -162,7 +170,7 @@ pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32, coat: u
         let v = f32::from(d);
         let by = (c - v) * k;
         let round = if by.abs() < 3.0 { noise } else { 0.5 };
-        (v + by + round) as i32 as u8
+        floor_byte((v + by + round).min(255.0))
     }
     let noise = |i: usize| (start + i as f32 * PIXEL).fract();
     if cov.len() < RUN {
@@ -257,6 +265,28 @@ impl Ink {
         }
     }
 
+    /// The same for coverage that has each pixel three times over. `dst` may
+    /// end before `cov` does.
+    #[inline]
+    pub(crate) fn triples(&self, dst: &mut [u8], cov: &[u8]) {
+        const PART: usize = glyphs::STEP * 3;
+        let whole = dst.len() / PART * PART;
+        let mut d = dst.chunks_exact_mut(PART);
+        let mut c = cov.chunks_exact(PART);
+        for (d, c) in (&mut d).zip(&mut c) {
+            for ((d, c), s) in d.iter_mut().zip(c).zip(&self.bytes) {
+                *d = part(*d, *s, *c);
+            }
+        }
+        let d = d.into_remainder();
+        if !d.is_empty() {
+            let c = &cov[whole.min(cov.len())..];
+            for ((d, c), s) in d.iter_mut().zip(c).zip(&self.bytes) {
+                *d = part(*d, *s, *c);
+            }
+        }
+    }
+
     #[inline]
     fn mix(&self, d: &mut [u8; RUN * 3], c: &[u8; RUN]) {
         let mut k = [0u8; RUN * 3];
@@ -283,7 +313,7 @@ pub(crate) fn over_rgb(dst: &mut [u8], cov: &[f32], src: &[Px], alpha: f32) {
         let keep = 1.0 - s[3] * a;
         let k = a * 255.0;
         for i in 0..3 {
-            d[i] = (f32::from(d[i]) * keep + s[i] * k + 0.5) as i32 as u8;
+            d[i] = floor_byte((f32::from(d[i]) * keep + s[i] * k + 0.5).min(255.0));
         }
     }
 }
@@ -312,7 +342,7 @@ impl Drops {
             } else {
                 0.5
             };
-            *d = (v + by + round) as i32 as u8;
+            *d = floor_byte((v + by + round).min(255.0));
         }
     }
 }
@@ -337,7 +367,7 @@ pub(crate) fn tint_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32, mode: Bl
             } else {
                 v - v * (a * k[i])
             };
-            d[i] = (v + 0.5) as i32 as u8;
+            d[i] = floor_byte((v + 0.5).clamp(0.0, 255.0));
         }
     }
 }
@@ -354,7 +384,7 @@ pub(crate) fn tint_with(dst: &mut [u8], cov: &[f32], src: &[Px], alpha: f32, mod
             } else {
                 v - v * (a * (s[3] - s[i]))
             };
-            d[i] = (v + 0.5) as i32 as u8;
+            d[i] = floor_byte((v + 0.5).clamp(0.0, 255.0));
         }
     }
 }
