@@ -48,7 +48,7 @@ The workflow then starts by itself. It refuses to upload anything when the tag d
 
 Open the run under the repository's **Actions** tab and choose **Re-run jobs**. Crate versions that are already on crates.io are skipped, so the run uploads only what is left. Running it again when everything is up uploads nothing and succeeds.
 
-crates.io limits how fast one account can publish: a burst of about five crates it has never seen, then one about every ten minutes, and a burst of about thirty new versions, then one about every minute. The script waits and carries on by itself, so a release with many new crates can take a few hours without anything being wrong.
+crates.io limits how fast one account can publish, and the limit is tighter for crates it has never seen: at 0.1.0 it let a few through and then about one every ten minutes. When crates.io asks for a pause, the script waits and carries on by itself, so a release with many new crates can take a few hours without anything being wrong.
 
 ## Rehearsing
 
