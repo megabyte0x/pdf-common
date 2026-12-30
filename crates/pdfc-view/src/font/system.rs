@@ -459,22 +459,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "for the lab"]
-    fn list_names() {
-        let t = std::time::Instant::now();
-        let n = files().len();
-        let a = t.elapsed();
-        let names: Vec<_> = files().iter().map(|f| f.names().len()).collect();
-        let b = t.elapsed();
-        catalog();
-        println!("{n} files listed {a:?} names {:?} catalog {:?} {}", b - a, t.elapsed() - b, names.iter().sum::<usize>());
-        for f in files() {
-            let odd: Vec<_> = f.names().iter().filter(|n| !f.likely(&n.0)).map(|n| n.0.as_str()).collect();
-            if !odd.is_empty() { println!("ODD {} | {}", f.path.display(), odd.join(" ")); }
-        }
-    }
-
-    #[test]
     fn names_that_nobody_has_are_not_found() {
         assert!(find(&["nofontiscalledthis"]).is_none());
     }

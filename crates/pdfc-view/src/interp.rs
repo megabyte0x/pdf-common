@@ -472,7 +472,7 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     fn run_large(&mut self, streams: Vec<Arc<Stream>>, res: &Res) {
-        let apart = std::env::var("PDFC_APART").map_or(self.shared.threads >= APART_THREADS_MIN, |v| v == "1");
+        let apart = crate::sync::knob(1, usize::from(self.shared.threads >= APART_THREADS_MIN)) == 1;
         let feed = Feed::new(streams, apart);
         let setting = Setting {
             doc: self.doc.clone(),
@@ -500,12 +500,14 @@ impl<'a, 'b> Interp<'a, 'b> {
             let start = |name: &str| std::thread::Builder::new().name(name.into());
             let mut decoders = 0;
             let (feed, doc) = (&feed, &setting.doc);
-            let split = std::env::var("PDFC_SPLIT").ok().and_then(|v| v.parse().ok()).unwrap_or(if apart { threads.div_ceil(3) } else { 1 });
+            // A few decode faster than all others together read, and the fewer
+            // there are, the less each has to guess.
+            let split = crate::sync::knob(2, if apart { threads.div_ceil(3) } else { 1 });
             for _ in 0..feed.decoders() {
                 let decode = move || feed.decode(doc, CONTENT_BYTES_MAX, split);
                 decoders += usize::from(start("decode").spawn_scoped(s, decode).is_ok());
             }
-            for _ in 1..threads {
+            for _ in 1..crate::sync::knob(3, threads) {
                 let _ = start("lex").spawn_scoped(s, || feed.serve(&mut runner()));
             }
             if decoders > 0 {
