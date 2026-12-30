@@ -4,6 +4,7 @@ use crate::doc::Document;
 use crate::inflate::Inflate;
 use crate::obj::{Data, Dict, Obj, Stream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Filters in one chain.
 const FILTERS_MAX: usize = 32;
@@ -39,6 +40,92 @@ impl Source for Own {
     }
 }
 
+/// The start of some bytes, and how many of them were asked for. The first
+/// chunks are small: what ends early costs no more than it holds.
+struct Counted<'a> {
+    left: &'a [u8],
+    step: usize,
+    taken: &'a AtomicUsize,
+}
+impl Source for Counted<'_> {
+    fn pull(&mut self, out: &mut Vec<u8>) -> usize {
+        let n = self.left.len().min(self.step);
+        self.step = (self.step * 2).min(CHUNK);
+        out.extend_from_slice(&self.left[..n]);
+        self.left = &self.left[n..];
+        self.taken.fetch_add(n, Ordering::Relaxed);
+        n
+    }
+}
+
+/// How many of the bytes at the start of `data` belong to a stream coded with
+/// the filter `name`, for the filters whose data says where it ends. `None`
+/// when it does not end, or not properly.
+pub(crate) fn coded_length(
+    doc: &Document,
+    name: &[u8],
+    parms: Option<&Arc<Dict>>,
+    data: &[u8],
+) -> Option<usize> {
+    if matches!(name, b"DCTDecode" | b"DCT") {
+        return jpeg_length(data);
+    }
+    let taken = AtomicUsize::new(0);
+    let src = Box::new(Counted {
+        left: data,
+        step: 1024,
+        taken: &taken,
+    });
+    let mut scrap = Vec::new();
+    let mut drain = |stage: &mut dyn Source| {
+        while stage.pull(&mut scrap) > 0 {
+            scrap.clear();
+        }
+    };
+    let left = match name {
+        b"FlateDecode" | b"Fl" => {
+            let mut stage = Inflate::new(src, true);
+            drain(&mut stage);
+            stage.left()?
+        }
+        b"LZWDecode" | b"LZW" => {
+            let mut stage = Lzw::new(src, parms.and_then(|p| doc.int(p, b"EarlyChange")));
+            drain(&mut stage);
+            stage.ended.then(|| stage.src.left())?
+        }
+        b"RunLengthDecode" | b"RL" => {
+            let mut stage = RunLength::new(src);
+            drain(&mut stage);
+            stage.ended.then(|| stage.src.left())?
+        }
+        _ => return None,
+    };
+    Some(taken.load(Ordering::Relaxed) - left)
+}
+
+/// Up to and with the marker that ends a JPEG image.
+fn jpeg_length(data: &[u8]) -> Option<usize> {
+    let mut at = data.starts_with(&[0xff, 0xd8]).then_some(2)?;
+    loop {
+        // Coded samples hold no marker but those between their parts.
+        at += data[at..].iter().position(|b| *b == 0xff)?;
+        while data.get(at) == Some(&0xff) {
+            at += 1;
+        }
+        let marker = *data.get(at)?;
+        at += 1;
+        match marker {
+            0xd9 => return Some(at),
+            0 | 1 | 0xd0..=0xd8 => {}
+            _ => {
+                let size = data.get(at..at + 2)?;
+                at += usize::from(size[0]) << 8 | usize::from(size[1]);
+                data.get(at)?;
+            }
+        }
+    }
+}
+
 /// Byte access over a pipe, for the stages that go byte by byte.
 struct Bytes<'a> {
     src: Pipe<'a>,
@@ -52,6 +139,10 @@ impl<'a> Bytes<'a> {
             buf: Vec::new(),
             pos: 0,
         }
+    }
+    /// Bytes taken from below and not given away.
+    const fn left(&self) -> usize {
+        self.buf.len() - self.pos
     }
     #[inline]
     fn next(&mut self) -> Option<u8> {
@@ -136,6 +227,18 @@ struct RunLength<'a> {
     // Copies left of a byte, or literals left when `None`.
     run: (Option<u8>, usize),
     done: bool,
+    // Done because the data said so.
+    ended: bool,
+}
+impl<'a> RunLength<'a> {
+    fn new(src: Pipe<'a>) -> Self {
+        Self {
+            src: Bytes::new(src),
+            run: (None, 0),
+            done: false,
+            ended: false,
+        }
+    }
 }
 impl Source for RunLength<'_> {
     fn pull(&mut self, out: &mut Vec<u8>) -> usize {
@@ -143,8 +246,9 @@ impl Source for RunLength<'_> {
         while !self.done && out.len() - start < CHUNK {
             if self.run.1 == 0 {
                 match self.src.next() {
-                    None | Some(128) => {
+                    end @ (None | Some(128)) => {
                         self.done = true;
+                        self.ended = end.is_some();
                         break;
                     }
                     Some(n @ 0..128) => self.run = (None, n as usize + 1),
@@ -186,6 +290,28 @@ struct Lzw<'a> {
     // Each code: previous code, its last byte and its length.
     table: Vec<(u16, u8, u16)>,
     done: bool,
+    // Done because the data said so.
+    ended: bool,
+}
+impl<'a> Lzw<'a> {
+    fn new(src: Pipe<'a>, early: Option<i64>) -> Self {
+        let mut table = vec![(0, 0, 0); 4097];
+        for (i, t) in table.iter_mut().enumerate().take(256) {
+            *t = (0, i as u8, 1);
+        }
+        Self {
+            src: Bytes::new(src),
+            early: u32::from(early != Some(0)),
+            bits: 0,
+            n: 0,
+            width: 9,
+            next: 258,
+            prev: None,
+            table,
+            done: false,
+            ended: false,
+        }
+    }
 }
 impl Source for Lzw<'_> {
     fn pull(&mut self, out: &mut Vec<u8>) -> usize {
@@ -215,6 +341,7 @@ impl Source for Lzw<'_> {
                 }
                 257 => {
                     self.done = true;
+                    self.ended = true;
                     break;
                 }
                 _ => {}
@@ -537,34 +664,13 @@ pub(crate) fn open<'a>(doc: &'a Document, s: &Stream) -> Opened<'a> {
                 predictor(doc, Box::new(Inflate::new(pipe, true)), parms.as_ref())
             }
             b"LZWDecode" | b"LZW" => {
-                let early = parms
-                    .as_ref()
-                    .and_then(|p| doc.int(p, b"EarlyChange"))
-                    .unwrap_or(1);
-                let mut table = vec![(0, 0, 0); 4097];
-                for (i, t) in table.iter_mut().enumerate().take(256) {
-                    *t = (0, i as u8, 1);
-                }
-                let lzw = Lzw {
-                    src: Bytes::new(pipe),
-                    early: u32::from(early != 0),
-                    bits: 0,
-                    n: 0,
-                    width: 9,
-                    next: 258,
-                    prev: None,
-                    table,
-                    done: false,
-                };
+                let early = parms.as_ref().and_then(|p| doc.int(p, b"EarlyChange"));
+                let lzw = Lzw::new(pipe, early);
                 predictor(doc, Box::new(lzw), parms.as_ref())
             }
             b"ASCII85Decode" | b"A85" => Box::new(Base85(Bytes::new(pipe), false)),
             b"ASCIIHexDecode" | b"AHx" => Box::new(Hex(Bytes::new(pipe), false)),
-            b"RunLengthDecode" | b"RL" => Box::new(RunLength {
-                src: Bytes::new(pipe),
-                run: (None, 0),
-                done: false,
-            }),
+            b"RunLengthDecode" | b"RL" => Box::new(RunLength::new(pipe)),
             b"DCTDecode" | b"DCT" => return codec(pipe, Codec::Dct, parms),
             b"JPXDecode" => return codec(pipe, Codec::Jpx, parms),
             b"JBIG2Decode" => return codec(pipe, Codec::Jbig2, parms),

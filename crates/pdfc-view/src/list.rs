@@ -175,6 +175,8 @@ pub(crate) enum Shape {
 
 pub(crate) struct Copies {
     pub(crate) list: Arc<List>,
+    /// How many items all copies are.
+    pub(crate) work: u64,
     pub(crate) at: Vec<[f64; 2]>,
     /// The box one copy covers.
     pub(crate) bounds: [f64; 4],
@@ -347,4 +349,16 @@ impl Batch {
 #[derive(Default)]
 pub(crate) struct List {
     pub(crate) batches: Vec<Batch>,
+}
+
+impl List {
+    /// How many items painting it means, and whether some of them are copies
+    /// of other lists.
+    pub(crate) fn work(&self) -> (u64, bool) {
+        let items = self.batches.iter().flat_map(|b| &b.items);
+        items.fold((0, false), |(work, nested), i| match &i.shape {
+            Shape::Copies(c) => (work.saturating_add(c.work), true),
+            _ => (work.saturating_add(1), nested),
+        })
+    }
 }

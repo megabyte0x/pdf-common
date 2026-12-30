@@ -373,7 +373,13 @@ impl Image {
                 .ok()?;
                 whole(h.w, h.h, 1, 1, img.samples)
             }
-            Codec::Ccitt => whole(h.w, h.h, 1, 1, fax(doc, &data, parms.as_ref(), h)?),
+            Codec::Ccitt => whole(
+                h.w,
+                h.h,
+                1,
+                1,
+                fax(doc, &data, parms.as_ref(), [h.w, h.h], false)?,
+            ),
         };
         let s = if h.stencil {
             Arc::new(Space::Gray)
@@ -487,7 +493,14 @@ impl Image {
     }
 }
 
-fn fax(doc: &Document, data: &[u8], parms: Option<&Arc<Dict>>, h: &Header) -> Option<Vec<u8>> {
+/// Decodes fax data. With `whole`, only if every row is there and right.
+pub(crate) fn fax(
+    doc: &Document,
+    data: &[u8],
+    parms: Option<&Arc<Dict>>,
+    size: [usize; 2],
+    whole: bool,
+) -> Option<Vec<u8>> {
     let int = |k: &[u8], default: i64| parms.and_then(|p| doc.int(p, k)).unwrap_or(default);
     let flag = |k: &[u8], default: bool| match parms.map(|p| doc.get(p, k)) {
         Some(Obj::Bool(b)) => b,
@@ -498,9 +511,12 @@ fn fax(doc: &Document, data: &[u8], parms: Option<&Arc<Dict>>, h: &Header) -> Op
     let black_is_1 = flag(b"BlackIs1", false);
     let align = flag(b"EncodedByteAlign", false);
     let stride = columns.div_ceil(8) as usize;
-    let rows = h.h as u32;
+    let rows = size[1] as u32;
     let mut out = if k < 0 && !align {
         let r = pdfc_ccitt::decode_mmr_rows(data, columns, rows, DECODED_BYTES_MAX).ok()?;
+        if whole && r.rows < rows {
+            return None;
+        }
         let mut v = r.samples;
         if !black_is_1 {
             for b in &mut v {
@@ -538,7 +554,7 @@ fn fax(doc: &Document, data: &[u8], parms: Option<&Arc<Dict>>, h: &Header) -> Op
                 rows,
                 q,
                 DECODED_BYTES_MAX,
-                u32::MAX,
+                if whole { 0 } else { u32::MAX },
             ) {
                 got = Some(v);
                 break;
@@ -548,10 +564,11 @@ fn fax(doc: &Document, data: &[u8], parms: Option<&Arc<Dict>>, h: &Header) -> Op
     };
     // What is missing is white paper.
     let white = if black_is_1 { 0 } else { 0xff };
-    out.resize(stride * h.h, white);
-    if columns as usize != h.w {
-        let to = h.w.div_ceil(8);
-        let mut v = Vec::with_capacity(to * h.h);
+    let [w, h] = size;
+    out.resize(stride * h, white);
+    if columns as usize != w {
+        let to = w.div_ceil(8);
+        let mut v = Vec::with_capacity(to * h);
         for r in out.chunks_exact(stride) {
             v.extend_from_slice(&r[..to.min(stride)]);
             v.resize(v.len() + to.saturating_sub(stride), white);

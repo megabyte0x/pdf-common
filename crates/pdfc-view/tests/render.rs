@@ -480,3 +480,181 @@ fn an_annotation_is_blended_as_one_group() {
         assert_eq!(shown("/BM /Normal", group), [cyan, cyan, yellow]);
     }
 }
+
+/// A Type 3 font whose letter `A` fills its square, for `/Font << /F ... >>`.
+const BLOCKS: [&str; 2] = [
+    "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+     /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 /Widths [1000] \
+     /Encoding << /Differences [65 /a] >> /CharProcs << /a 6 0 R >> >>",
+    "<< /Length 42 >>\nstream\n1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f\nendstream",
+];
+
+#[test]
+fn invisible_text_stays_invisible_in_every_font() {
+    let content = "BT /F 20 Tf 10 10 Td 3 Tr (A) Tj 0 Tr (A) Tj ET";
+    let image = plain("/Font << /F 5 0 R >>", content, &BLOCKS);
+    assert_eq!(at(&image, 20, 20), WHITE);
+    assert_eq!(at(&image, 40, 20), [0; 3]);
+}
+
+#[test]
+fn letters_of_a_text_object_are_one_shape() {
+    // The same bold letter three times in one place, half transparent.
+    let darkest = |knockout: &str| {
+        let resources = format!(
+            "/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >> >> \
+             /ExtGState << /H << /ca 0.5 {knockout} >> >>"
+        );
+        let content = "/H gs BT /F 120 Tf -72 Tc 10 10 Td (III) Tj ET";
+        let image = plain(&resources, content, &[]);
+        image.rgb.iter().copied().min().unwrap()
+    };
+    for knockout in ["", "/TK true"] {
+        let v = darkest(knockout);
+        assert!((126..=129).contains(&v), "{v}");
+    }
+    assert!(darkest("/TK false") < 40);
+}
+
+#[test]
+fn a_clip_along_an_image_shows_no_seam() {
+    // Two halves of a black square that meet within a row of pixels.
+    let image = "q 0 0 100 50.4 re W n 100 0 0 50.4 0 0 cm /I Do Q \
+                 q 0 50.4 100 49.6 re W n 100 0 0 49.6 0 50.4 cm /I Do Q";
+    let black = "<< /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 \
+                 /ColorSpace /DeviceGray /Filter /ASCIIHexDecode /Length 3 >>\nstream\n00>\nendstream";
+    let image = plain("/XObject << /I 5 0 R >>", image, &[black]);
+    assert!(image.rgb.iter().all(|v| *v == 0));
+}
+
+#[test]
+fn the_default_spaces_stand_for_the_device_ones() {
+    // Red by its numbers, and green by what the default space makes of it.
+    let resources = "/ColorSpace << /DefaultRGB [/DeviceN [/a /b /c] /DeviceRGB 5 0 R] >>";
+    let swap = "<< /FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1 0 1 0 1] /Length 14 >>\n\
+                stream\n{3 -1 roll}   \nendstream";
+    let image = plain(resources, "1 0 0 rg 0 0 100 100 re f", &[swap]);
+    assert_eq!(at(&image, 50, 50), [0, 0, 255]);
+}
+
+#[test]
+fn inline_data_may_hold_the_keyword_that_ends_it() {
+    // Forty rows of one byte, among them the keyword between spaces.
+    let mut rows = [0u8; 40];
+    rows[10..14].copy_from_slice(b" EI ");
+    let mut packed = Vec::new();
+    for part in rows.chunks(20) {
+        packed.push(part.len() as u8 - 1);
+        packed.extend_from_slice(part);
+    }
+    packed.push(128);
+    let mut content = b"q 100 0 0 100 0 0 cm BI /W 8 /H 40 /BPC 1 /CS /G /F /RL ID ".to_vec();
+    content.extend_from_slice(&packed);
+    content.extend_from_slice(b" EI Q 1 0 0 rg 0 0 10 10 re f");
+    let hex: String = content.iter().fold(String::new(), |mut s, b| {
+        write!(s, "{b:02x}").unwrap();
+        s
+    });
+    let stream = format!(
+        "<< /Length {} /Filter /ASCIIHexDecode >>\nstream\n{hex}>\nendstream",
+        hex.len() + 1
+    );
+    let file = String::from_utf8(file("", "", &[&stream], false)).unwrap();
+    let file = file.replace("/Contents 4 0 R", "/Contents 5 0 R");
+    let image = draw(file.into_bytes(), 100, &RenderOptions::default());
+    assert_eq!(at(&image, 5, 5), RED);
+    assert_eq!(at(&image, 50, 90), [0; 3]);
+    assert_eq!(at(&image, 50, 30), [0; 3]);
+}
+
+#[test]
+fn an_annotation_in_a_hidden_layer_is_hidden() {
+    let shown = |layer: &str| {
+        let form = format!(
+            "<< /Subtype /Form /BBox [0 0 50 50] {layer} /Length 24 >>\nstream\n\
+             1 0 0 rg 0 0 50 50 re f \nendstream"
+        );
+        let annotation = "<< /Subtype /Stamp /Rect [0 0 50 50] /AP << /N 5 0 R >> >>";
+        let group = "<< /Type /OCG /Name (Layer) >>";
+        let file = String::from_utf8(file("", "", &[&form, annotation, group], true)).unwrap();
+        let file = file
+            .replace("/Type /Page /Parent", "/Type /Page /Annots [6 0 R] /Parent")
+            .replace(
+                "/Type /Catalog",
+                "/Type /Catalog /OCProperties << /OCGs [7 0 R] /D << /OFF [7 0 R] >> >>",
+            );
+        at(
+            &draw(file.into_bytes(), 100, &RenderOptions::default()),
+            25,
+            25,
+        )
+    };
+    assert_eq!(shown(""), RED);
+    assert_eq!(shown("/OC 7 0 R"), WHITE);
+}
+
+#[test]
+fn patterns_within_patterns_end() {
+    // Forty of them, each filled twice with the next: 2^40 fills.
+    let cell = |inner: usize| {
+        let paint = "/Pattern cs /P scn 0 0 100 100 re f /P scn 0 0 100 100 re f";
+        format!(
+            "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 \
+             /YStep 100 /Resources << /Pattern << /P {inner} 0 R >> >> /Length {} >>\n\
+             stream\n{paint}\nendstream",
+            paint.len()
+        )
+    };
+    let mut objects: Vec<String> = (0..40).map(|i| cell(6 + i)).collect();
+    objects.push(
+        "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 \
+         /YStep 100 /Resources << >> /Length 26 >>\nstream\n1 0 0 rg 0 0 100 100 re f \nendstream"
+            .to_owned(),
+    );
+    let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+    let content = "/Pattern cs /P scn 0 0 100 100 re f";
+    let image = plain("/Pattern << /P 5 0 R >>", content, &objects);
+    assert_eq!(at(&image, 50, 50), RED);
+}
+
+#[test]
+fn a_long_page_stops_at_its_time_limit() {
+    // Ten forms, each drawn ten times by the one before, blending.
+    let form = |body: &str, resources: &str| {
+        format!(
+            "<< /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >> \
+             /Resources << {resources} >> /Length {} >>\nstream\n{body}\nendstream",
+            body.len()
+        )
+    };
+    let ten = "/F Do ".repeat(10);
+    let mut objects: Vec<String> = (0..12)
+        .map(|i| form(&ten, &format!("/XObject << /F {} 0 R >>", 6 + i)))
+        .collect();
+    objects.push(form(
+        "/M gs 1 0 0 rg 0 0 50 50 re f",
+        "/ExtGState << /M << /BM /Multiply >> >>",
+    ));
+    let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+    let file = file("/XObject << /F 5 0 R >>", "/F Do", &objects, true);
+    let begun = std::time::Instant::now();
+    let options = RenderOptions {
+        time_limit: Some(Duration::from_millis(300)),
+        ..RenderOptions::default()
+    };
+    draw(file, 100, &options);
+    assert!(begun.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn tiny_shapes_side_by_side_cover_the_paper() {
+    let at_step = |k: u32| 40.0 + f64::from(k) * 0.1;
+    let squares: Vec<String> = (0..10_000)
+        .map(|k| format!("{:.1} {:.1} .1 .1 re f", at_step(k / 100), at_step(k % 100)))
+        .collect();
+    let content = format!("1 0 0 rg {}", squares.join(" "));
+    let image = plain("", &content, &[]);
+    let [r, g, b] = at(&image, 45, 45);
+    assert!(r == 255 && g < 3 && b < 3);
+    assert_eq!(at(&image, 38, 45), WHITE);
+}

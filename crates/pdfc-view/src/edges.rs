@@ -54,12 +54,17 @@ pub(crate) struct Kept {
 /// that costs less than keeping their edges for the other bands.
 pub(crate) const SHARED_VERBS_MIN: usize = 8;
 
+/// In longer paths tall edges are not repeated for each band: there would be
+/// too many of them to keep.
+const REPEATED_VERBS_MAX: usize = 1 << 20;
+
 /// Shapes with fewer edges than this are not sorted into bands.
 const SORTED_EDGES_MIN: usize = 128;
 
 impl Kept {
-    /// `rows` are those the shape can show in.
-    pub(crate) fn new(edges: Vec<Edge>, specks: Vec<Speck>, rows: [i32; 2]) -> Self {
+    /// `rows` are those the shape can show in, and `verbs` is how long the
+    /// whole path is.
+    pub(crate) fn new(edges: Vec<Edge>, specks: Vec<Speck>, rows: [i32; 2], verbs: usize) -> Self {
         if edges.len() + specks.len() < SORTED_EDGES_MIN || rows[0] >= rows[1] {
             return Self {
                 edges,
@@ -84,6 +89,14 @@ impl Kept {
         }
         for i in 0..n {
             ends[i + 1] += ends[i];
+        }
+        if verbs > REPEATED_VERBS_MAX && ends[n] as usize > edges.len() * 2 {
+            // Every band looks through all of them instead.
+            return Self {
+                edges,
+                specks,
+                ..Self::default()
+            };
         }
         let mut sorted = vec![
             Edge {

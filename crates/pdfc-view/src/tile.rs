@@ -36,6 +36,8 @@ const KEPT_PIXELS_MAX: i64 = 1 << 24;
 const STRIPS_MAX: usize = 4;
 /// Cells painted straight onto a page they cover.
 const DIRECT_CELLS_MAX: i64 = 1024;
+/// Items painted straight onto it, where patterns are filled with patterns.
+const NESTED_ITEMS_MAX: u64 = 1 << 12;
 /// Cells painted for one strip.
 const STRIP_CELLS_MAX: i64 = 4_000_000;
 
@@ -638,9 +640,17 @@ impl Shade for Copied {
         if cells.len() as i64 > DIRECT_CELLS_MAX {
             return None;
         }
+        // Patterns filled with patterns multiply. Through the strips below
+        // each of them is painted once.
+        let (work, nested) = self.list.work();
+        let work = work.saturating_mul(cells.len() as u64);
+        if nested && work > NESTED_ITEMS_MAX {
+            return None;
+        }
         let ink = inked(&self.list, [i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
         Some(Copies {
             list: self.list.clone(),
+            work,
             at: cells
                 .into_iter()
                 .map(|[i, j]| self.tile.offset(i, j))

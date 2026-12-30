@@ -352,7 +352,7 @@ impl<'b> Stage<'b> {
         let items = &job.bins[k];
         if items.is_empty() && !job.last
             || self.partly.load(Ordering::Relaxed) > self.enough
-            || self.late.load(Ordering::Relaxed)
+            || self.late.load(Ordering::Relaxed) && !job.last
         {
             return;
         }
@@ -364,7 +364,9 @@ impl<'b> Stage<'b> {
         {
             layers.push(Layer::paper(b, out));
         }
-        painter.batch(&job.batch, items, &job.small, layers);
+        if !self.late.load(Ordering::Relaxed) {
+            painter.batch(&job.batch, items, &job.small, layers);
+        }
         if job.last {
             while layers.len() > 1 {
                 painter.pop(layers);
@@ -637,7 +639,12 @@ impl Document {
         {
             finer = self.refine(page, &mut rgb, [width, height], begun, options);
         }
-        if !first.useful && !finer {
+        let late = !first.complete && options.time_limit.is_some_and(|t| begun.elapsed() > t);
+        if !first.useful && !finer && !late {
+            // Some of the time is kept for this.
+            let limit = options
+                .time_limit
+                .map(|t| (begun + t).max(Instant::now() + t / 32));
             rgb = self.pass(page, whole, limit, u64::MAX, options, rgb).rgb;
         }
         image.rgb = rgb;
@@ -747,7 +754,10 @@ impl Document {
             let mut painter = lock(&self.painters)
                 .pop()
                 .unwrap_or_else(|| Box::new(Painter::with(self.glyphs.clone())));
-            painter.begin(enough / 4, limit.filter(|_| fine > 1), fine > 1);
+            // What was read in time is painted, if that does not take long.
+            let grace = options.time_limit.map_or(Duration::ZERO, |t| t / 16);
+            let end = limit.map(|l| if fine > 1 { l } else { l + grace });
+            painter.begin(enough / 4, end, fine > 1);
             Hired {
                 painter,
                 home: &self.painters,
