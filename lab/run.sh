@@ -26,8 +26,12 @@ export CARGO_TARGET_DIR=$PWD/target/pdf-arena/build CARGO_PROFILE_RELEASE_DEBUG=
 cargo build --release --locked -p pdfc-arena 2>&1 | tail -1
 B=$CARGO_TARGET_DIR/release/pdfc-arena; rm -f $ARENA/lectores/bin/pdf-common; cp $B $ARENA/lectores/bin/pdf-common
 F=$ARENA/out/singularidad_abismo.pdf
-for t in ; do
-(sample pdfc-arena 6 1 -wait -mayDie -file /tmp/s$t.txt >/dev/null 2>&1 &) ; sleep 1; PDFC_THREADS=$t $B $F 992 /tmp/x 1 | tail -1; sleep 6
-echo "== top of stack, $t threads"; sed -n '/Sort by top of stack/,/Binary Images/p' /tmp/s$t.txt | head -45 | sed -E 's/_R[A-Za-z0-9]*[0-9]+(pdfc_view|pdfc_flate|std|core|alloc)/\1/; s/Nt[A-Z][a-z0-9]*//g' | cut -c1-150
+E=$ARENA/lectores/bin/emipdf
+for r in $B $E $B $E $B $E; do /usr/bin/time -l $r $F 992 /tmp/x 1 2>&1 | grep -E '"n":1|real|maximum res|page recl|involuntary|voluntary|instructions|cycles|peak' | sed 's/^ *//' | cut -c1-70 | tr '\n' '|'; echo; done
+for t in 1 2 3 4 6; do echo "threads $t: $(for i in 1 2 3; do PDFC_THREADS=$t $B $F 992 /tmp/x 1 | tail -1 | cut -c26-34; done | tr '\n' ' ')"; done
+for r in pdfc-arena emipdf; do
+[ $r = emipdf ] && X=$E || X=$B
+rm -f /tmp/s.txt; (sample $r 6 1 -wait -mayDie -file /tmp/s.txt >/dev/null 2>&1 &) ; sleep 1; $X $F 992 /tmp/x 1 | tail -1 | cut -c1-40; sleep 5
+echo "== top of stack $r"; sed -n '/Sort by top of stack/,/Binary Images/p' /tmp/s.txt | head -48 | sed -E 's/_R[A-Za-z0-9]*[0-9]+(pdfc_view|pdfc_flate|std|core|alloc)/\1/; s/Nt[A-Z][a-z0-9]*//g' | cut -c1-150
 done
 $PY lab/mac.py

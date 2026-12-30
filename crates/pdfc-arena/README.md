@@ -12,6 +12,7 @@ cargo run --release -p pdfc-arena -- file.pdf 1000 /tmp/page 1 2   # /tmp/page_p
 ```sh
 python3 scripts/try-pdf-arena.py          # quick
 python3 scripts/try-pdf-arena.py --all    # every heavy page, about 6 GB of files
+python3 scripts/try-pdf-arena.py --score  # all of it, 140 real PDFs (200 MB more), and the score
 ```
 
 This fetches the arena at a fixed commit, builds the adapter from this checkout, writes the arena's test files from a
@@ -22,5 +23,6 @@ leaves out.
 ## The entry
 
 `entry/` holds what a pull request to the arena would add: `pdf-common.json` goes in `medir/contrincantes/`, and
-`arena.patch` changes `medir/arena.py`. It has not been submitted. It pins the commit of `main` that this branch starts
-from, so the script measures the same engine that the entry would build.
+`arena.patch` changes `medir/arena.py`. It has not been submitted. It pins a commit of
+`main` that is older than this branch, so the entry would build a slower engine than the script measures. The pin moves
+when this branch is merged.
