@@ -49,8 +49,9 @@ pub(crate) struct Small {
 
 impl Small {
     fn of(&self, i: usize) -> Option<&[Speck]> {
-        let from = i.checked_sub(1).map_or(0, |i| self.ends[i]) as usize;
+        // A painter that looks at samples works nothing out.
         let to = *self.ends.get(i)? as usize;
+        let from = i.checked_sub(1).map_or(0, |i| self.ends[i]) as usize;
         self.ready[i].then(|| &self.specks[from..to])
     }
 }
