@@ -166,6 +166,11 @@ fn read_at(f: &mut File, at: u64, len: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Whether a font of that style goes by the name of its family alone.
+fn plain_style(style: &str) -> bool {
+    ["regular", "roman", "normal", "book", "medium", "w3"].contains(&style)
+}
+
 /// The names one font of a file goes by. `first` is how the file begins.
 fn names_at(f: &mut File, first: &[u8], start: u64) -> Option<Vec<String>> {
     let mut part = |at: u64, len: usize| {
@@ -231,15 +236,21 @@ fn names_at(f: &mut File, first: &[u8], start: u64) -> Option<Vec<String>> {
             _ => full.push(name),
         }
     }
-    for (families, styles) in families.iter().zip(&styles) {
+    let of_any_size = &families[0];
+    let weighted = styles[0].iter().any(|s| !plain_style(s));
+    for (of_four, (families, styles)) in families.iter().zip(&styles).enumerate() {
         for (family, style) in families
             .iter()
             .flat_map(|f| styles.iter().map(move |s| (f, s)))
         {
-            full.push(match style.as_str() {
-                "regular" | "roman" | "normal" | "book" | "medium" | "w3" => family.clone(),
-                s => format!("{family}{s}"),
-            });
+            // One of many weights can be the regular one of its four, but the
+            // family's own name is not for it.
+            let light = of_four == 1 && weighted && of_any_size.contains(family);
+            if !plain_style(style) {
+                full.push(format!("{family}{style}"));
+            } else if !light {
+                full.push(family.clone());
+            }
         }
     }
     full.sort();
@@ -340,8 +351,8 @@ pub(super) fn cjk(collection: Collection, serif: bool, bold: bool) -> Option<Arc
     let (sans_names, serif_names): (&[&str], &[&str]) = match collection {
         C::Japan1 => (
             &[
-                "hiraginosans",
                 "hiraginosansw3",
+                "hiraginosans",
                 "hiraginokakugothicpronw3",
                 "hiraginokakugothicpron",
                 "notosanscjkjp",
@@ -368,8 +379,8 @@ pub(super) fn cjk(collection: Collection, serif: bool, bold: bool) -> Option<Arc
         C::Gb1 => (
             &[
                 "pingfangsc",
-                "hiraginosansgb",
                 "hiraginosansgbw3",
+                "hiraginosansgb",
                 "heitisc",
                 "heitisclight",
                 "stheiti",
