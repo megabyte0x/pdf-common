@@ -47,10 +47,6 @@ fn main() -> ExitCode {
     let options = RenderOptions {
         time_limit: Some(Duration::from_secs(limit.unwrap_or(36))),
         refine: Some(REFINE_FOR),
-        threads: std::env::var("PDFC_THREADS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0),
         ..RenderOptions::default()
     };
     let mut code = ExitCode::SUCCESS;

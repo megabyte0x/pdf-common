@@ -416,7 +416,7 @@ impl Press<'_, '_> {
         // page of millions of shapes small batches would keep them busy with
         // waking up. So the first ones are small, and later ones larger.
         self.ahead > 0
-            && work > (self.sent * crate::sync::knob(9, BATCH_WORK_STEP)).min(crate::sync::knob(8, BATCH_WORK_ENOUGH))
+            && work > (self.sent * BATCH_WORK_STEP).min(BATCH_WORK_ENOUGH)
             && self.stage.idle.load(Ordering::Relaxed) >= self.ahead
     }
 
@@ -504,7 +504,6 @@ impl Press<'_, '_> {
 
 fn threads_of(options: &RenderOptions) -> usize {
     match options.threads {
-        0 if crate::sync::knob(0, 0) > 0 => crate::sync::knob(0, 0),
         0 => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
         n => n,
     }
@@ -765,7 +764,7 @@ impl Document {
                 hired: hire(),
                 open: Vec::new(),
                 sent: 0,
-                ahead: if threads > 1 { crate::sync::knob(10, BATCHES_AHEAD) } else { 0 },
+                ahead: if threads > 1 { BATCHES_AHEAD } else { 0 },
             };
             let shared = &mut shared;
             // The reader paints as well when nobody else does.
@@ -775,7 +774,7 @@ impl Document {
                 return std::panic::catch_unwind(read).unwrap_or(false);
             }
             let reader = start("read").spawn_scoped(s, read);
-            for _ in 1..crate::sync::knob(4, threads) {
+            for _ in 1..threads {
                 let _ = start("paint").spawn_scoped(s, || stage.serve(&mut hire().painter));
             }
             reader.is_ok_and(|reader| reader.join().unwrap_or(false))

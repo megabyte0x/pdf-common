@@ -2,10 +2,11 @@
 set -u
 sw_vers | tr '\n' ' '; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
 R=$PWD; ARENA=$R/target/pdf-arena/arena; PY=$R/target/pdf-arena/venv/bin/python; L=$R/target/pdf-arena/readers
-[ -d $ARENA/medir ] || { git init -q $ARENA; git -C $ARENA fetch -q --depth 1 https://github.com/devruso-php-caca/pdf-arena.git d3f74f60f3a176f4cf82412c42544994e88bfb4b; git -C $ARENA -c advice.detachedHead=false checkout -q FETCH_HEAD; }
+REV=3e543aaf
+[ "$(cat $ARENA/.rev 2>/dev/null)" = $REV ] || { mkdir -p $ARENA; git init -q $ARENA; git -C $ARENA fetch -q --depth 1 https://github.com/devruso-php-caca/pdf-arena.git 3e543aaf1645747d1cec504ecb688acbaf247a24; git -C $ARENA -c advice.detachedHead=false checkout -q -f FETCH_HEAD; echo $REV > $ARENA/.rev; }
 cp crates/pdfc-arena/entry/pdf-common.json $ARENA/medir/contrincantes/
 [ -x $PY ] || python3 -m venv target/pdf-arena/venv
-$PY -m pip install -q numpy pypdfium2 2>&1 | tail -1
+$PY -m pip install -q numpy pypdfium2 fonttools 2>&1 | tail -1
 BIN=$ARENA/lectores/bin; AD=$ARENA/medir/adaptadores; mkdir -p $BIN $L; cd $L
 [ -f mupdf/build/release/libmupdf.a ] || { git clone -q --depth 1 --branch 1.28.7 --recurse-submodules --shallow-submodules https://github.com/ArtifexSoftware/mupdf.git; make -C mupdf -j3 build=release libs >/tmp/mu.log 2>&1 || tail -5 /tmp/mu.log; }
 cc -O2 -I $AD -I mupdf/include $AD/mupdf.c mupdf/build/release/libmupdf.a mupdf/build/release/libmupdf-third.a -lm -o $BIN/mupdf

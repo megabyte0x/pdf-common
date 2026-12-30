@@ -29,7 +29,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 /// Forms, patterns, glyph procedures and masks inside one another.
-const NESTING_DEPTH_MAX: u32 = 200;
+const NESTING_DEPTH_MAX: u32 = 1000;
+/// Places looked at for the end of an inline image with fax data.
+const FAX_TRIES_MAX: u32 = 64;
 /// Saved graphics states.
 const STATES_MAX: usize = 1 << 20;
 /// Bytes of one content stream.
@@ -100,6 +102,8 @@ struct State {
     leading: f64,
     rise: f64,
     mode: i64,
+    // Whether the letters of a text object are painted as one shape.
+    knockout: bool,
     // The looks made from this state, for fills and strokes: batch and index.
     looks: [Option<(u64, u32)>; 2],
 }
@@ -107,6 +111,12 @@ struct State {
 impl State {
     const fn touch(&mut self) {
         self.looks = [None; 2];
+    }
+
+    // Whether it shows where the letters of a text object lie over each other,
+    // and they are to be painted as one shape.
+    fn joins_letters(&self) -> bool {
+        self.knockout && (self.fill_alpha < 1.0 || self.blend != Blend::Normal)
     }
 
     // Whether shapes and text depend on nothing that is made only once for
@@ -169,6 +179,8 @@ pub(crate) struct Interp<'a, 'b> {
     tm: Matrix,
     tlm: Matrix,
     text_clip: Vec<(Arc<Path>, Matrix)>,
+    // Within a text object, where its items start: batch and index.
+    text_from: Option<(u64, usize)>,
     // Marked content that is hidden: how deep it began, and the depth now.
     marks: Vec<bool>,
     hidden: u32,
@@ -188,6 +200,9 @@ pub(crate) struct Interp<'a, 'b> {
     steps: u32,
     pub(crate) stopped: bool,
     chars: Vec<Char>,
+    // The resources looked at last, and what they put in the place of gray,
+    // RGB and CMYK.
+    stand_ins: (Res, [Option<Arc<Space>>; 3]),
 }
 
 fn bits(m: &Matrix) -> [u64; 6] {
@@ -334,6 +349,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                 leading: 0.0,
                 rise: 0.0,
                 mode: 0,
+                knockout: true,
                 looks: [None; 2],
             },
             saved: Vec::new(),
@@ -345,6 +361,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             tm: Matrix::IDENTITY,
             tlm: Matrix::IDENTITY,
             text_clip: Vec::new(),
+            text_from: None,
             marks: Vec::new(),
             hidden: 0,
             depth,
@@ -357,6 +374,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             steps: 0,
             stopped: false,
             chars: Vec::new(),
+            stand_ins: Default::default(),
         }
     }
 
@@ -478,7 +496,7 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     fn run_large(&mut self, streams: Vec<Arc<Stream>>, res: &Res) {
-        let apart = crate::sync::knob(1, usize::from(self.shared.threads >= APART_THREADS_MIN)) == 1;
+        let apart = self.shared.threads >= APART_THREADS_MIN;
         let feed = Feed::new(streams, apart);
         let setting = Setting {
             doc: self.doc.clone(),
@@ -508,12 +526,12 @@ impl<'a, 'b> Interp<'a, 'b> {
             let (feed, doc) = (&feed, &setting.doc);
             // A few decode faster than all others together read, and the fewer
             // there are, the less each has to guess.
-            let split = crate::sync::knob(2, if apart { threads.div_ceil(3) } else { 1 });
+            let split = if apart { threads.div_ceil(3) } else { 1 };
             for _ in 0..feed.decoders() {
                 let decode = move || feed.decode(doc, CONTENT_BYTES_MAX, split);
                 decoders += usize::from(start("decode").spawn_scoped(s, decode).is_ok());
             }
-            for _ in 1..crate::sync::knob(3, threads) {
+            for _ in 1..threads {
                 let _ = start("lex").spawn_scoped(s, || feed.serve(&mut runner()));
             }
             if decoders > 0 {
@@ -915,13 +933,13 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
             b"i" | b"ri" => {}
             // Colors.
-            b"g" | b"G" => self.device(Space::Gray, tail(1), word[0] == b'G'),
-            b"rg" | b"RG" => self.device(Space::Rgb, tail(3), word[0] == b'R'),
-            b"k" | b"K" => self.device(Space::Cmyk, tail(4), word[0] == b'K'),
+            b"g" | b"G" => self.device(Space::Gray, tail(1), res, word[0] == b'G'),
+            b"rg" | b"RG" => self.device(Space::Rgb, tail(3), res, word[0] == b'R'),
+            b"k" | b"K" => self.device(Space::Cmyk, tail(4), res, word[0] == b'K'),
             b"cs" | b"CS" => {
                 if let Some(name) = o.last()
                     && !self.uncolored
-                    && !self.same_space(name, word[0] == b'C')
+                    && !self.same_space(name, res, word[0] == b'C')
                     && let Some(space) = Space::load(&self.doc, name, res.as_deref())
                 {
                     let c = space.initial();
@@ -950,6 +968,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             b"BT" => {
                 self.tm = Matrix::IDENTITY;
                 self.tlm = Matrix::IDENTITY;
+                self.text_from = Some((self.batch_id, self.batch.items.len()));
             }
             b"ET" => self.end_text(),
             b"Tc" => self.set(n, |s, v| s.char_space = v),
@@ -1072,6 +1091,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             || batch.dots.len() > BATCH_POINTS_MAX
             || work > BATCH_WORK_MIN
                 && self.guessed == 0
+                && !(self.text_from.is_some() && self.state.joins_letters())
                 && matches!(&self.output, Output::Press(p) if p.hungry(work))
         {
             self.flush(false);
@@ -1117,11 +1137,37 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
     }
 
-    fn device(&mut self, space: Space, n: Option<&[f64]>, stroke: bool) {
+    /// What the resources put in the place of the device spaces. Most pages
+    /// have nothing of the kind, and set millions of colors.
+    fn stand_ins(&mut self, res: &Res) -> &[Option<Arc<Space>>; 3] {
+        let same = match (&self.stand_ins.0, res) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if !same {
+            let load = |name: &[u8]| Space::stand_in(&self.doc, name, res.as_deref());
+            let spaces = [&b"DeviceGray"[..], b"DeviceRGB", b"DeviceCMYK"].map(load);
+            self.stand_ins = (res.clone(), spaces);
+        }
+        &self.stand_ins.1
+    }
+
+    fn device(&mut self, space: Space, n: Option<&[f64]>, res: &Res, stroke: bool) {
         if self.uncolored {
             return;
         }
         if let Some(n) = n {
+            let which = n.len() / 2;
+            if let Some(space) = &self.stand_ins(res)[which] {
+                let ink = Ink {
+                    rgb: space.rgb(n),
+                    none: space.paints_nothing(),
+                    space: space.clone(),
+                    pattern: None,
+                };
+                self.set_ink(ink, stroke);
+                return;
+            }
             let rgb = space.rgb(n);
             let old = if stroke {
                 &mut self.state.stroke
@@ -1151,7 +1197,10 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     // Sets the first color of the space the ink has already, if it is named.
-    fn same_space(&mut self, name: &Obj, stroke: bool) -> bool {
+    fn same_space(&mut self, name: &Obj, res: &Res, stroke: bool) -> bool {
+        if self.stand_ins(res).iter().any(Option::is_some) {
+            return false;
+        }
         let ink = if stroke {
             &mut self.state.stroke
         } else {
@@ -1259,6 +1308,11 @@ impl<'a, 'b> Interp<'a, 'b> {
                     };
                     self.state.blend = mode.unwrap_or_default();
                 }
+                b"TK" => {
+                    if let Obj::Bool(on) = v {
+                        self.state.knockout = on;
+                    }
+                }
                 b"SMask" => {
                     self.state.mask = match v.dict() {
                         Some(m) => self.soft_mask(&m.clone(), res),
@@ -1283,6 +1337,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let form = form.stream()?;
         let luminosity = doc.get(d, b"S").name() != Some(b"Alpha");
         let mut backdrop = BLACK;
+        let mut inks = false;
         if luminosity {
             let group = doc.get(&form.dict, b"Group");
             let space = group
@@ -1298,9 +1353,8 @@ impl<'a, 'b> Interp<'a, 'b> {
                         _ => Space::Rgb.rgb(&c),
                     },
                 };
-            } else if matches!(space.as_deref(), Some(Space::Cmyk)) {
-                // No ink at all, as other viewers take it.
-                backdrop = [1.0; 3];
+            } else {
+                inks = matches!(space.as_deref(), Some(Space::Cmyk));
             }
         }
         let transfer = Function::load(&doc, &doc.get(d, b"TR")).map(|f| {
@@ -1320,6 +1374,18 @@ impl<'a, 'b> Interp<'a, 'b> {
         sub.base = base;
         sub.form(form, res, false);
         let list = sub.finish()?;
+        let mut items = list.batches.iter().flat_map(|b| &b.items);
+        if inks
+            && items.all(|i| match &i.shape {
+                Shape::Push(_) | Shape::Pop => true,
+                Shape::Copies(c) => c.at.is_empty(),
+                _ => false,
+            })
+        {
+            // A mask of inks with nothing on it covers nothing in other
+            // viewers, though it should cover everything.
+            backdrop = [1.0; 3];
+        }
         let m = Arc::new(SoftMask {
             id: fresh_id(),
             list: Arc::new(list),
@@ -2089,7 +2155,26 @@ impl<'a, 'b> Interp<'a, 'b> {
     fn image(&mut self, img: Arc<Image>) {
         let m = self.state.ctm;
         let snapped = image::Placed::snapped(&m, img.is_precise());
-        let b = snapped.unwrap_or_else(|| m.bounds([0.0, 0.0, 1.0, 1.0]));
+        let place = m.bounds([0.0, 0.0, 1.0, 1.0]);
+        let b = snapped.unwrap_or(place);
+        // A clip along the image's own edge would undo its filling whole
+        // pixels, and show a seam between the parts of a picture.
+        let clip = self.state.clip.rect;
+        for k in 0..4 {
+            if (clip[k] - place[k]).abs() < 0.01 {
+                self.state.clip.rect[k] = if k < 2 {
+                    clip[k].min(b[k])
+                } else {
+                    clip[k].max(b[k])
+                };
+            }
+        }
+        self.image_in(img, snapped, b);
+        self.state.clip.rect = clip;
+    }
+
+    fn image_in(&mut self, img: Arc<Image>, snapped: Option<[f64; 4]>, b: [f64; 4]) {
+        let m = self.state.ctm;
         let Some(bounds) = self.seen(b) else {
             return;
         };
@@ -2173,6 +2258,10 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     fn end_text(&mut self) {
+        if self.state.joins_letters() {
+            self.join_letters();
+        }
+        self.text_from = None;
         if !self.text_clip.is_empty() {
             let glyphs = std::mem::take(&mut self.text_clip);
             let mut b = EMPTY;
@@ -2183,6 +2272,96 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
             self.state.touch();
             self.add_clip(ClipShape::Glyphs(glyphs), b);
+        }
+    }
+
+    // Makes one shape of the text object's letters where they lie over each
+    // other, since what shows through them does so once.
+    fn join_letters(&mut self) {
+        /// Letters joined at most.
+        const LETTERS_MAX: usize = 1 << 12;
+        let Some((id, first)) = self.text_from else {
+            return;
+        };
+        if id != self.batch_id {
+            return;
+        }
+        let Batch {
+            items,
+            glyphs,
+            matrices,
+            verbs,
+            pts,
+            ..
+        } = &mut self.batch;
+        let mut from = first;
+        while from < items.len() {
+            let look = items[from].look;
+            let alike = |i: &Item| i.look == look && matches!(i.shape, Shape::Glyphs { .. });
+            let n = items[from..].iter().take_while(|i| alike(i)).count();
+            if n == 0 {
+                from += 1;
+                continue;
+            }
+            let (v0, p0) = (verbs.len(), pts.len());
+            let mut bounds = items[from].bounds;
+            let (mut last, mut count) = (EMPTY, 0);
+            // Letters of fonts that turn the other way would cancel out.
+            let (mut over, mut turns) = (false, [false; 2]);
+            'run: for item in &items[from..from + n] {
+                let Shape::Glyphs { range, matrix } = item.shape else {
+                    break;
+                };
+                let b = item.bounds;
+                bounds = [
+                    bounds[0].min(b[0]),
+                    bounds[1].min(b[1]),
+                    bounds[2].max(b[2]),
+                    bounds[3].max(b[3]),
+                ];
+                let m = matrices[matrix as usize];
+                for g in &glyphs[range[0] as usize..range[1] as usize] {
+                    count += 1;
+                    if count > LETTERS_MAX {
+                        break 'run;
+                    }
+                    let area = g.outline.twice_area() * m.det();
+                    if area == 0.0 {
+                        continue;
+                    }
+                    turns[usize::from(area < 0.0)] = true;
+                    let at = m.then(&Matrix::translate(g.x, g.y));
+                    let here = at.bounds(g.outline.bounds());
+                    over |= !is_empty(intersect(last, here));
+                    last = here;
+                    verbs.extend_from_slice(&g.outline.verbs);
+                    pts.extend(g.outline.pts.iter().map(|p| at.apply(*p)));
+                }
+            }
+            if !over || turns == [true; 2] || count > LETTERS_MAX {
+                verbs.truncate(v0);
+                pts.truncate(p0);
+                from += n;
+                continue;
+            }
+            matrices.push(Matrix::IDENTITY);
+            let geom = Geom {
+                verbs: [v0 as u32, verbs.len() as u32],
+                pts: [p0 as u32, pts.len() as u32],
+                matrix: matrices.len() as u32 - 1,
+            };
+            let shape = Shape::Fill {
+                geom,
+                even_odd: false,
+                edges: OnceLock::new(),
+            };
+            let joined = Item {
+                bounds,
+                look,
+                shape,
+            };
+            items.splice(from..from + n, [joined]);
+            from += 1;
         }
     }
 
@@ -2231,6 +2410,8 @@ impl<'a, 'b> Interp<'a, 'b> {
                 at = Matrix::translate(-c.origin[0], -c.origin[1]).then(&at);
             }
             if let Some(t3) = &font.type3 {
+                // By the standard no mode hides these glyphs; viewers hide
+                // them all the same, and documents count on it.
                 if self.hidden == 0 && mode != 3 {
                     // Its glyphs may show text without setting a font.
                     self.state.font = Some(font.clone());
@@ -2553,6 +2734,11 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
             _ => return,
         };
+        if let Some(oc) = form.dict.raw(b"OC")
+            && !self.layers.shown(&doc, oc)
+        {
+            return;
+        }
         let Some(r) = doc.nums(&doc.get(a, b"Rect"), 4).filter(|v| v.len() == 4) else {
             return;
         };
@@ -2636,6 +2822,24 @@ fn inline_length(doc: &Document, d: &Dict, rest: &[u8], res: Option<&Dict>) -> (
             return (n, end);
         }
     }
+    // The data says itself where it ends.
+    let parms = match doc.get2(d, b"DecodeParms", b"DP") {
+        Obj::Arr(a) => a.first().map_or(Obj::Null, |o| doc.resolve(o)),
+        o => o,
+    };
+    if let Some(name) = first.name()
+        && let Some(n) = filter::coded_length(doc, name, parms.dict(), rest)
+    {
+        // Behind Flate data comes a checksum, or nothing.
+        let sum = matches!(name, b"FlateDecode" | b"Fl").then_some(n + 4);
+        for n in sum.into_iter().chain([n]) {
+            if n <= rest.len()
+                && let Some(end) = after(n)
+            {
+                return (n, end);
+            }
+        }
+    }
     let closer: Option<&[u8]> = match first.name() {
         Some(b"ASCII85Decode" | b"A85") => Some(b"~>"),
         Some(b"ASCIIHexDecode" | b"AHx") => Some(b">"),
@@ -2649,7 +2853,12 @@ fn inline_length(doc: &Document, d: &Dict, rest: &[u8], res: Option<&Dict>) -> (
     }
     // Look for the keyword on its own, followed by something that reads as
     // content rather than data.
-    let mut from = 0;
+    let int = |a: &[u8], b: &[u8]| doc.get2(d, a, b).int().unwrap_or(0).max(0) as usize;
+    let size = [int(b"Width", b"W"), int(b"Height", b"H")];
+    let fax = matches!(first.name(), Some(b"CCITTFaxDecode" | b"CCF"))
+        && size.iter().all(|v| (1..=1 << 16).contains(v));
+    let (mut from, mut found) = (0, None);
+    let mut tries = 0;
     while let Some(p) = crate::doc::find(rest, b"EI", from) {
         from = p + 1;
         let before = p == 0 || crate::lex::is_space(rest[p - 1]);
@@ -2662,8 +2871,17 @@ fn inline_length(doc: &Document, d: &Dict, rest: &[u8], res: Option<&Dict>) -> (
             .iter()
             .all(|b| matches!(b, 9 | 10 | 12 | 13 | 32..=126 | 0))
         {
-            return (p.saturating_sub(usize::from(p > 0)), p + 2);
+            let at = (p.saturating_sub(usize::from(p > 0)), p + 2);
+            // Fax data can hold the keyword too, but then rows are missing.
+            if !fax || image::fax(doc, &rest[..at.0], parms.dict(), size, true).is_some() {
+                return at;
+            }
+            found = found.or(Some(at));
+            tries += 1;
+            if tries == FAX_TRIES_MAX {
+                break;
+            }
         }
     }
-    (rest.len(), rest.len())
+    found.unwrap_or((rest.len(), rest.len()))
 }

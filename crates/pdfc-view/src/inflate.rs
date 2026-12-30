@@ -125,6 +125,8 @@ pub(crate) struct Inflate<'a> {
     lit: Vec<u32>,
     dist: Vec<u32>,
     zlib: bool,
+    // The last block came to its end.
+    ended: bool,
 }
 
 impl<'a> Inflate<'a> {
@@ -143,7 +145,15 @@ impl<'a> Inflate<'a> {
             lit: Vec::new(),
             dist: Vec::new(),
             zlib,
+            ended: false,
         }
+    }
+
+    /// Bytes taken from below that come after the data, once it has ended as
+    /// it should.
+    pub(crate) fn left(&self) -> Option<usize> {
+        self.ended
+            .then(|| self.input.len() - self.ip + (self.n / 8) as usize)
     }
 
     // Makes sure at least 512 input bytes are at hand, unless they ran out.
@@ -218,6 +228,7 @@ impl<'a> Inflate<'a> {
     fn block(&mut self) -> Option<()> {
         if self.last {
             self.state = State::Done;
+            self.ended = true;
             return Some(());
         }
         self.last = self.take(1)? == 1;

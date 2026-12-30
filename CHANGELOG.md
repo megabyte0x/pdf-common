@@ -42,6 +42,7 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 ### Fixed
 
 - `pdfc-view` paints no form or Type 3 glyph inside itself. Damaged files that do this could take half a minute.
+- `pdfc-view` opens AES-256 files whose owner password is empty, as other viewers do: such a file is open to anyone. Version 0.1.0 wrote files like that; see 0.1.1.
 - A stream that names its own crypt filter is encrypted the way a reader decrypts it. Before, its content came back unreadable from `save_encrypted`.
 - ICC profiles whose tables do not start at a multiple of four bytes are read. Twelve profiles in our real files are like that.
 - `viewer::read_viewer_preferences` reads preferences that are stored as references.

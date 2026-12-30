@@ -285,10 +285,13 @@ impl Composite {
         }
         // The CIDs are the glyphs of a font we do not have. Those of most
         // TrueType fonts start in the order of the Macintosh.
-        let g = self.mapped(glyph).unwrap_or(glyph) as usize;
+        let g = self.mapped(glyph).unwrap_or(glyph);
+        if let Some(found) = s.by_number(g) {
+            return Some(found);
+        }
         s.by_name(
             MAC_GLYPHS
-                .get(g)
+                .get(g as usize)
                 .filter(|n| !n.starts_with('.'))?
                 .as_bytes(),
         )

@@ -262,9 +262,9 @@ impl Feed {
     // Adds decoded bytes to what is left of a group, and hands over the
     // pieces that are full.
     fn add(&self, group: usize, rest: &mut Vec<u8>, bytes: &[u8]) {
-        for part in bytes.chunks(crate::sync::knob(5, PIECE_BYTES) / 4) {
+        for part in bytes.chunks(PIECE_BYTES / 4) {
             rest.extend_from_slice(part);
-            if rest.len() >= crate::sync::knob(5, PIECE_BYTES)
+            if rest.len() >= PIECE_BYTES
                 && let Some(at) = cut(rest)
             {
                 let mut new = self.buffer();
@@ -286,7 +286,7 @@ impl Feed {
             && group
                 .checked_sub(state.done)
                 .and_then(|i| state.groups.get(i))
-                .is_some_and(|q| q.slots.len() >= crate::sync::knob(6, PIECES_MAX))
+                .is_some_and(|q| q.slots.len() >= PIECES_MAX)
         {
             state = wait(&self.room, state);
         }
@@ -406,7 +406,7 @@ impl Feed {
                     return Next::Nothing;
                 }
             } else if let Some(q) = state.groups.front_mut() {
-                if waiting < crate::sync::knob(7, ERRANDS_MAX) && matches!(q.slots.front(), Some(Slot::Read(_))) {
+                if waiting < ERRANDS_MAX && matches!(q.slots.front(), Some(Slot::Read(_))) {
                     let slot = q.slots.pop_front();
                     q.gone += 1;
                     drop(state);

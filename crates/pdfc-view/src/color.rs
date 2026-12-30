@@ -178,6 +178,25 @@ impl Space {
         Some(&KNOWN[i])
     }
 
+    /// What the resources put in the place of a device space, if they do.
+    pub(crate) fn stand_in(
+        doc: &Document,
+        name: &[u8],
+        resources: Option<&Dict>,
+    ) -> Option<Arc<Self>> {
+        let (key, comps): (&[u8], _) = match name {
+            b"DeviceGray" => (b"DefaultGray", 1),
+            b"DeviceRGB" => (b"DefaultRGB", 3),
+            b"DeviceCMYK" => (b"DefaultCMYK", 4),
+            _ => return None,
+        };
+        let spaces = doc.get(resources?, b"ColorSpace");
+        let named = spaces.dict()?.raw(key)?;
+        // Without the resources: it may be made from the device space.
+        Self::load_at(doc, named, None, 0)
+            .filter(|s| s.comps() == comps && !matches!(**s, Self::Pattern(_)))
+    }
+
     fn load_at(doc: &Document, o: &Obj, resources: Option<&Dict>, depth: u32) -> Option<Arc<Self>> {
         if depth > NESTING_DEPTH_MAX {
             return None;
@@ -185,7 +204,7 @@ impl Space {
         let o = doc.resolve(o);
         if let Some(name) = o.name() {
             if let Some(s) = Self::device(name) {
-                return Some(s.clone());
+                return Self::stand_in(doc, name, resources).or_else(|| Some(s.clone()));
             }
             let spaces = doc.get(resources?, b"ColorSpace");
             let named = spaces.dict()?.raw(name)?;
@@ -284,14 +303,16 @@ impl Space {
         resources: Option<&Dict>,
         depth: u32,
     ) -> Option<Arc<Self>> {
-        let short = match doc.resolve(o).name() {
-            Some(b"G") => Self::Gray,
-            Some(b"RGB") => Self::Rgb,
-            Some(b"CMYK") => Self::Cmyk,
+        let short: &[u8] = match doc.resolve(o).name() {
+            Some(b"G") => b"DeviceGray",
+            Some(b"RGB") => b"DeviceRGB",
+            Some(b"CMYK") => b"DeviceCMYK",
             _ => return Self::load_at(doc, o, resources, depth),
         };
         // Resources may define the same names for themselves.
-        Self::load_at(doc, o, resources, depth).or_else(|| Some(Arc::new(short)))
+        Self::load_at(doc, o, resources, depth)
+            .or_else(|| Self::stand_in(doc, short, resources))
+            .or_else(|| Self::device(short).cloned())
     }
 
     fn icc(doc: &Document, o: &Obj, resources: Option<&Dict>, depth: u32) -> Option<Arc<Self>> {
