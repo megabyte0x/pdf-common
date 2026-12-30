@@ -44,9 +44,10 @@ INDEX_TIMEOUT_SECONDS = 30
 INDEX_FETCH_ATTEMPTS_MAX = 4
 USER_AGENT = "pdf-common-publish-script (https://github.com/megabyte0x/pdf-common)"
 
-# crates.io lets a burst of uploads through, then asks for a pause: about ten
-# minutes for each crate it has never seen, about a minute for a new version
-# of one it knows. The waits below sit just above those.
+# crates.io lets a burst of uploads through, then asks for a pause, a longer
+# one for a crate it has never seen (about ten minutes at 0.1.0) than for a
+# new version of one it knows. On a pause the script waits this long and
+# tries again; a wait that was too short only costs another round.
 WAIT_NEW_CRATE_SECONDS = 610
 WAIT_NEW_VERSION_SECONDS = 65
 # After an upload the index can lag for a moment; wait before asking again.
