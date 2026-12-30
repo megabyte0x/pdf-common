@@ -816,7 +816,7 @@ impl Painter {
                 if let Some(lost) = layer.lost.get_mut(bytes.clone())
                     && let Some(out) = layer.direct.as_deref_mut()
                 {
-                    blend::exact_rgb(&mut out[bytes], lost, &cov, c, 1.0);
+                    drops.exact(&mut out[bytes], lost, cov[0]);
                 } else if let Some(out) = layer.direct.as_deref_mut() {
                     drops.on(&mut out[bytes], cov[0], coat);
                 }

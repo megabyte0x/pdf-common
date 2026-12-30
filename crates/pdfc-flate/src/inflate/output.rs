@@ -36,7 +36,7 @@ pub(super) const PART_BUFFER_BYTES: usize = 256 << 10;
 /// checksum reads it from the L1 cache.
 const STORED_PIECE_BYTES: usize = 16 << 10;
 
-// `copy_match` moves the first 64 bytes of a far match unconditionally and
+// `copy_match` moves the first 32 bytes of a far match unconditionally and
 // a minimal match is three bytes long, so the slack must cover the rest.
 const _: () = assert!(SLACK_BYTES >= 64);
 const _: () = assert!(CAPACITY_MIN <= CAPACITY_INITIAL_MAX);
@@ -375,20 +375,20 @@ pub(super) fn copy_match(buf: &mut [u8], pos: usize, dist: usize, len: usize) ->
     let end = pos + len;
     if dist >= 16 {
         // Every 16-byte read ends at or before the write position, so it
-        // only sees finished output. Writes may spill up to 63 bytes past
+        // only sees finished output. Writes may spill up to 31 bytes past
         // `end`, into slack that later writes overwrite. Most matches are
-        // at most 64 bytes long and take exactly four moves with no
+        // at most 32 bytes long and take exactly two moves with no
         // data-dependent branch.
         let src = pos - dist;
-        // One range check covers all four moves: `window` is `dist + 64`
+        // One range check covers both moves: `window` is `dist + 32`
         // bytes long.
-        let window = &mut buf[src..pos + 64];
-        for k in 0..4 {
+        let window = &mut buf[src..pos + 32];
+        for k in 0..2 {
             let word = load16(window, 16 * k);
             window[dist + 16 * k..dist + 16 * k + 16].copy_from_slice(&word);
         }
-        if len > 64 {
-            copy_long(buf, src + 64, pos + 64, end);
+        if len > 32 {
+            copy_long(buf, src + 32, pos + 32, end);
         }
     } else if dist >= 8 {
         let mut src = pos - dist;
