@@ -30,6 +30,18 @@ pub(crate) trait BlockSink {
     }
 }
 
+/// Takes the coefficients of a block that are not zero, and its DC one.
+pub(crate) trait Terms {
+    fn put(&mut self, position: u8, value: i16);
+}
+
+impl Terms for [i16; 64] {
+    #[inline(always)]
+    fn put(&mut self, position: u8, value: i16) {
+        self[usize::from(position)] = value;
+    }
+}
+
 /// Why a block could not be decoded.
 #[derive(Debug)]
 pub(crate) struct BadCode;
@@ -39,20 +51,20 @@ pub(crate) struct BadCode;
 /// coefficients are read but not stored, several at a time with `skip`
 /// (the [`SkipTable`] of `ac`) where it is given.
 #[inline(always)]
-pub(crate) fn decode_block<const DC_ONLY: bool>(
+pub(crate) fn decode_block<const DC_ONLY: bool, T: Terms>(
     entropy: &mut Entropy<'_>,
     dc: &HuffmanTable,
     ac: &HuffmanTable,
     skip: Option<&SkipTable>,
     predictor: usize,
-    block: &mut [i16; 64],
+    block: &mut T,
 ) -> Result<Support, BadCode> {
     let reader = &mut entropy.reader;
     reader.refill();
     let difference = dc_difference(dc, reader).ok_or(BadCode)?;
     let value = entropy.predictors[predictor].wrapping_add(difference);
     entropy.predictors[predictor] = value;
-    block[0] = value as i16;
+    block.put(0, value as i16);
     let mut k = 1usize;
     let mut last = 0usize;
     // Each pass moves `k` forward or leaves the loop.
@@ -86,7 +98,7 @@ pub(crate) fn decode_block<const DC_ONLY: bool>(
                 continue;
             }
             let position = *ZIGZAG_TRANSPOSED.get(k).ok_or(BadCode)?;
-            block[usize::from(position)] = (fast >> 16) as i16;
+            block.put(position, (fast >> 16) as i16);
             last = k;
             k += 1;
             continue;
@@ -109,7 +121,7 @@ pub(crate) fn decode_block<const DC_ONLY: bool>(
             continue;
         }
         let position = *ZIGZAG_TRANSPOSED.get(k).ok_or(BadCode)?;
-        block[usize::from(position)] = extend(reader.bits(size), size) as i16;
+        block.put(position, extend(reader.bits(size), size) as i16);
         last = k;
         k += 1;
     }
@@ -144,7 +156,7 @@ const FAST_RUN_MASK: i32 = 0xFF00;
 
 /// Zeroes the coefficients `support` says may be non-zero.
 #[inline(always)]
-fn clear(block: &mut [i16; 64], support: Support) {
+pub(crate) fn clear(block: &mut [i16; 64], support: Support) {
     match support {
         Support::Dc => block[0] = 0,
         // Transposed rows u < 4, lanes v < 4.
@@ -205,7 +217,8 @@ fn decode_units<S: BlockSink, const DC_ONLY: bool>(
             for ux in 0..units_x {
                 let mut support = Support::Dc;
                 if entropy.begin_unit()? {
-                    if let Ok(found) = decode_block::<DC_ONLY>(entropy, dc, ac, skip, 0, &mut block)
+                    if let Ok(found) =
+                        decode_block::<DC_ONLY, _>(entropy, dc, ac, skip, 0, &mut block)
                     {
                         support = found;
                         entropy.end_unit()?;
@@ -293,7 +306,7 @@ fn decode_unit<S: BlockSink, const DC_ONLY: bool>(
             for bx in 0..h {
                 let mut support = Support::Dc;
                 if decode {
-                    if let Ok(found) = decode_block::<DC_ONLY>(
+                    if let Ok(found) = decode_block::<DC_ONLY, _>(
                         entropy,
                         dc,
                         ac,
@@ -363,8 +376,8 @@ mod tests {
             let mut without = Entropy::new(&data, 0, 0, false);
             let (mut a, mut b) = ([0i16; 64], [0i16; 64]);
             for block in 0..2000 {
-                let x = decode_block::<true>(&mut with, &dc, &ac, Some(&skip), 0, &mut a);
-                let y = decode_block::<true>(&mut without, &dc, &ac, None, 0, &mut b);
+                let x = decode_block::<true, _>(&mut with, &dc, &ac, Some(&skip), 0, &mut a);
+                let y = decode_block::<true, _>(&mut without, &dc, &ac, None, 0, &mut b);
                 assert_eq!(x.is_ok(), y.is_ok(), "round {round}, block {block}");
                 if x.is_err() {
                     break;
