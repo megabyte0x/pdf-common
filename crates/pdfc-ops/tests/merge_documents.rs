@@ -1284,6 +1284,17 @@ fn tagged() -> Draft {
     document
 }
 
+/// A document of one page with `size` bytes of page contents.
+fn with_noise(size: usize) -> Vec<u8> {
+    let mut document = draft("large", 1);
+    let noise = Stream::new(Dictionary::new(), vec![b'x'; size]);
+    let noise = document.add(noise);
+    let page = document.pages[0];
+    let page = document.doc.get_dictionary_mut(page).unwrap();
+    page.set("Contents", noise);
+    document.bytes()
+}
+
 /// Input sets that take every path of the merge.
 fn input_sets() -> Vec<Vec<Vec<u8>>> {
     let (full, tags) = (everything().bytes(), tagged().bytes());
@@ -1296,6 +1307,8 @@ fn input_sets() -> Vec<Vec<Vec<u8>>> {
         vec![damaged.clone(), plain.clone(), damaged.clone()],
         vec![full.clone(), plain.clone(), full.clone()],
         vec![tags.clone(), tags.clone()],
+        // Too large to stay parsed from the look at it to its copy.
+        vec![plain, with_noise(17 << 20), full.clone()],
         vec![tags, damaged, full, classic],
     ]
 }
@@ -1338,13 +1351,7 @@ fn every_way_of_merging_gives_the_same_file() {
 #[test]
 fn inputs_are_fetched_in_order_and_at_most_twice() {
     // Beyond what is kept between the two passes.
-    let mut large = draft("large", 1);
-    let noise = Stream::new(Dictionary::new(), vec![b'x'; 3 << 20]);
-    let noise = large.add(noise);
-    let page = large.pages[0];
-    let page = large.doc.get_dictionary_mut(page).unwrap();
-    page.set("Private", noise);
-    let large = large.bytes();
+    let large = with_noise(3 << 20);
     let mut asked = Vec::new();
     let fetch = |input: usize| {
         asked.push(input);

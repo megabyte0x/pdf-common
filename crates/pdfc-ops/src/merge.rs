@@ -68,7 +68,8 @@
 //!
 //! ## Memory
 //! Inputs are loaded, copied and written out one after another, so a merge
-//! holds the parsed objects of one input at a time, however many there are.
+//! holds the parsed objects of one input at a time (and of the first few
+//! small ones, to save time), however many there are.
 //! What it keeps to the end is small: names, form fields, tags of page
 //! content, and the position of every object in the result.
 //!
@@ -321,7 +322,7 @@ pub fn merge_pdfs_to<W: Write>(
     let source = InMemory {
         inputs,
         options: *options,
-        parsed: Kept::up_to(DAMAGED_BYTES_KEPT_MAX),
+        parsed: Kept::up_to(PARSED_BYTES_KEPT_MAX),
     };
     merge_loaded(inputs.len(), source, target)
 }
@@ -394,9 +395,10 @@ pub fn merge_files<P: AsRef<Path>, W: Write>(
 /// saves reading small inputs twice.
 const FETCHED_BYTES_KEPT_MAX: usize = 4 << 20;
 
-/// Damaged inputs, which cannot be looked at without parsing all of them,
-/// stay parsed until their copy while they are together at most this long.
-const DAMAGED_BYTES_KEPT_MAX: usize = 4 << 20;
+/// Inputs in memory are parsed once and stay so until their copy while
+/// they are together at most this long. Small merges save the look at each
+/// input before it is loaded; larger ones hold one parsed input at a time.
+const PARSED_BYTES_KEPT_MAX: usize = 16 << 20;
 
 /// What the facts of an input are read from (see [`InputFacts`]).
 const FACT_PATHS: [&[&[u8]]; 4] = [
@@ -472,14 +474,16 @@ trait Inputs {
 struct InMemory<'a, 'i> {
     inputs: &'i [&'a [u8]],
     options: MergeOptions,
-    /// Damaged inputs that are parsed already.
+    /// Inputs that are parsed already.
     parsed: Kept<(Document<'a>, LoadNotes)>,
 }
 
 impl Inputs for InMemory<'_, '_> {
     fn facts(&mut self, input: usize) -> Result<InputFacts, MergeError> {
         let bytes = self.inputs[input];
-        if let Some(facts) = InputFacts::peek(bytes) {
+        if !self.parsed.has_room(bytes.len())
+            && let Some(facts) = InputFacts::peek(bytes)
+        {
             return Ok(facts);
         }
         let mut notes = LoadNotes::new();
@@ -560,6 +564,10 @@ impl<T> Kept<T> {
             values: VecDeque::new(),
             bytes_left: bytes,
         }
+    }
+
+    const fn has_room(&self, bytes: usize) -> bool {
+        bytes <= self.bytes_left
     }
 
     /// Keeps the value of `input`, which is `bytes` long, if there is room.
