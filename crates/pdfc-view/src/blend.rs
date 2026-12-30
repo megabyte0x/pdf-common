@@ -144,9 +144,12 @@ pub(crate) fn floor_byte(v: f32) -> u8 {
 /// Pixels looked at together for being all covered or all bare.
 const RUN: usize = 16;
 
-/// One color over a row of bytes, by coverage.
 /// Gives every pixel one color.
 pub(crate) fn fill_rgb(dst: &mut [u8], color: [u8; 3]) {
+    if color[0] == color[1] && color[1] == color[2] {
+        dst.fill(color[0]);
+        return;
+    }
     let mut full = [0u8; RUN * 3];
     for p in full.chunks_exact_mut(3) {
         p.copy_from_slice(&color);
@@ -156,15 +159,38 @@ pub(crate) fn fill_rgb(dst: &mut [u8], color: [u8; 3]) {
     }
 }
 
+/// Where the rounding of a coat starts, below 1: multiples of a fraction that
+/// spreads them evenly.
+#[inline]
+fn start_of(coat: u32) -> f32 {
+    const STEP: u32 = 3_242_174_889;
+    const PART: f32 = 1.0 / (1u32 << 24) as f32;
+    (coat.wrapping_mul(STEP) >> 8) as f32 * PART
+}
+
 /// One color over a row of bytes, by coverage. Coats that hardly change a
 /// byte are rounded up or down by `coat`, which goes on from one to the next:
-/// always rounded alike, any number of them would change nothing.
-pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32, coat: u32) {
+/// always rounded alike, any number of them would change nothing. Returns
+/// whether more than the ends of a long row let through what lies below.
+pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32, coat: u32) -> bool {
+    /// The ends of a row, in runs of pixels.
+    const ENDS: u32 = 2;
     const PIXEL: f32 = 0.618_034;
-    const COAT: f64 = 0.754_877_666;
+    /// What a run adds to where the row starts.
+    const NOISES: [f32; RUN * 3] = {
+        let mut v = [0.0; RUN * 3];
+        let mut i = 1;
+        while i < RUN {
+            let next = v[i * 3 - 1] + PIXEL;
+            let next = if next >= 1.0 { next - 1.0 } else { next };
+            (v[i * 3], v[i * 3 + 1], v[i * 3 + 2]) = (next, next, next);
+            i += 1;
+        }
+        v
+    };
     let c = c.map(|v| v.clamp(0.0, 1.0) * 255.0);
     let bytes = c.map(|v| (v + 0.5) as u8);
-    let start = (f64::from(coat) * COAT).fract() as f32;
+    let start = start_of(coat);
     #[inline]
     fn mix(d: u8, c: f32, k: f32, noise: f32) -> u8 {
         let v = f32::from(d);
@@ -173,19 +199,21 @@ pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32, coat: u
         floor_byte((v + by + round).min(255.0))
     }
     let noise = |i: usize| (start + i as f32 * PIXEL).fract();
+    let mut thin = 0;
     if cov.len() < RUN {
         for (i, (d, a)) in dst.chunks_exact_mut(3).zip(cov).enumerate() {
             let k = a * alpha;
             if k >= 1.0 {
                 d.copy_from_slice(&bytes);
             } else if k > 0.0 {
+                thin += 1;
                 let n = noise(i);
                 for (d, c) in d.iter_mut().zip(c) {
                     *d = mix(*d, c, k, n);
                 }
             }
         }
-        return;
+        return thin > 0;
     }
     let mut full = [0u8; RUN * 3];
     for p in full.chunks_exact_mut(3) {
@@ -195,10 +223,7 @@ pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32, coat: u
     for p in each.chunks_exact_mut(3) {
         p.copy_from_slice(&c);
     }
-    let mut noises = [0f32; RUN * 3];
-    for (i, p) in noises.chunks_exact_mut(3).enumerate() {
-        p.fill(noise(i));
-    }
+    let mut noises = None;
     for (d, a) in dst.chunks_mut(RUN * 3).zip(cov.chunks(RUN)) {
         let (lo, hi) = a
             .iter()
@@ -210,6 +235,13 @@ pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32, coat: u
             d.copy_from_slice(&full[..d.len()]);
             continue;
         }
+        thin += 1;
+        let noises = noises.get_or_insert_with(|| {
+            NOISES.map(|v| {
+                let v = v + start;
+                if v >= 1.0 { v - 1.0 } else { v }
+            })
+        });
         let mut k = [0f32; RUN * 3];
         for (k, a) in k.chunks_exact_mut(3).zip(a) {
             k.fill(a * alpha);
@@ -224,20 +256,62 @@ pub(crate) fn solid_rgb(dst: &mut [u8], cov: &[f32], c: Rgb, alpha: f32, coat: u
             }
         }
     }
+    thin > ENDS
 }
 
 /// One color over a row of bytes, by coverage. What rounding takes from a
 /// byte is kept in `lost`, in parts of 256, for the next coat.
 pub(crate) fn exact_rgb(dst: &mut [u8], lost: &mut [i8], cov: &[f32], c: Rgb, alpha: f32) {
-    let c = parts_of(c);
-    for ((d, l), a) in dst
-        .chunks_exact_mut(3)
-        .zip(lost.chunks_exact_mut(3))
-        .zip(cov)
-    {
-        let k = (a * alpha).min(1.0);
-        if k > 0.0 {
-            exact(d, l, k, c);
+    let parts = parts_of(c);
+    // Long runs of pixels are often all bare or all covered.
+    let (mut full, mut rest) = ([0u8; RUN * 3], [0i8; RUN * 3]);
+    let mut each = [0f32; RUN * 3];
+    if cov.len() >= RUN {
+        for ((d, l), e) in full
+            .chunks_exact_mut(3)
+            .zip(rest.chunks_exact_mut(3))
+            .zip(each.chunks_exact_mut(3))
+        {
+            exact(d, l, 1.0, parts);
+            e.copy_from_slice(&parts[..3]);
+        }
+    }
+    let runs = dst.chunks_mut(RUN * 3).zip(lost.chunks_mut(RUN * 3));
+    for ((d, l), a) in runs.zip(cov.chunks(RUN)) {
+        let (Ok(d), Ok(l), Ok(a)) = (
+            <&mut [u8; RUN * 3]>::try_from(&mut *d),
+            <&mut [i8; RUN * 3]>::try_from(&mut *l),
+            <&[f32; RUN]>::try_from(a),
+        ) else {
+            for ((d, l), a) in d.chunks_exact_mut(3).zip(l.chunks_exact_mut(3)).zip(a) {
+                let k = (a * alpha).min(1.0);
+                if k > 0.0 {
+                    exact(d, l, k, parts);
+                }
+            }
+            continue;
+        };
+        let (mut lo, mut hi) = (1.0f32, 0.0f32);
+        for &v in a {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        if hi <= 0.0 {
+            continue;
+        }
+        if lo * alpha >= 1.0 {
+            (*d, *l) = (full, rest);
+            continue;
+        }
+        let mut k = [0f32; RUN * 3];
+        for (k, a) in k.chunks_exact_mut(3).zip(a) {
+            k.fill((a * alpha).min(1.0));
+        }
+        for i in 0..RUN * 3 {
+            let old = ((i32::from(d[i]) << 8) + i32::from(l[i])) as f32;
+            let v = (old + (each[i] - old) * k[i] + 0.5) as i32;
+            d[i] = ((v + 128) >> 8) as u8;
+            l[i] = v as u8 as i8;
         }
     }
 }
@@ -378,9 +452,8 @@ impl Drops {
     }
 
     pub(crate) fn on(&self, d: &mut [u8], k: f32, coat: u32) {
-        const COAT: f64 = 0.754_877_666;
         let k = k.min(1.0);
-        let noise = (f64::from(coat) * COAT).fract() as f32;
+        let noise = start_of(coat);
         for (d, c) in d.iter_mut().zip(self.c) {
             let v = f32::from(*d);
             let by = (c - v) * k;

@@ -7,6 +7,8 @@ use crate::path::Path;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+/// What every `head` table holds at byte 12.
+const HEAD_MAGIC: u32 = 0x5f0f_3cf5;
 /// Entries of a table directory.
 const TABLES_MAX: usize = 256;
 /// Subtables of a `cmap`.
@@ -111,6 +113,12 @@ impl TrueType {
             find(b"CFF ", 0),
             find(b"cmap", 0),
         );
+        // Where a byte was lost on the way, the tables behind it are not where
+        // the file says, and the outlines can be cut anywhere.
+        let magic = |head: &Blob| u32_at(head.bytes(), 12) == Some(HEAD_MAGIC);
+        if !magic(&head) && magic(&find(b"head", 1)) {
+            return None;
+        }
         // Without `glyf` every glyph is blank, as some invisible fonts are.
         let blank = glyf.is_empty() && !(head.is_empty() && maxp.is_empty());
         if cff.is_empty() && loca.is_empty() && !blank {

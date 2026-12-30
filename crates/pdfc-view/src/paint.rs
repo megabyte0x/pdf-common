@@ -20,9 +20,9 @@ use std::time::Instant;
 const PLANES_MAX: usize = 32;
 /// Shapes with a shorter side, in pixels, are not worth a closer look.
 const MEETING_SIDE_MIN: i32 = 8;
-/// Rows painted in a band before what rounding takes is kept: up to there it
-/// does not show.
-const COATS_ROUNDED_MAX: u32 = 128;
+/// Rows painted thinly in a band before what rounding takes is kept: up to
+/// there it does not show.
+const COATS_ROUNDED_MAX: u32 = 1024;
 /// Boxes of a band remembered as painted.
 const COVERED_MAX: usize = 1 << 12;
 /// Entries of buffers kept from page to page.
@@ -80,6 +80,8 @@ pub(crate) struct Layer<'o> {
     pending: Vec<Option<(i32, i32, Rgb)>>,
     // Rows painted so far.
     coats: u32,
+    /// How many of them let much of what lies below through.
+    thin: u32,
     // What rounding took from each byte of paper, in parts of 256. Where
     // coats lie on coats by the thousand, it adds up.
     lost: Vec<i8>,
@@ -130,6 +132,7 @@ impl<'o> Layer<'o> {
             look: None,
             pending: Vec::new(),
             coats: 0,
+            thin: 0,
             lost: Vec::new(),
             covered: Vec::new(),
             under: None,
@@ -204,13 +207,14 @@ impl<'o> Layer<'o> {
             return;
         };
         let bytes = at * 3..(at + cov.len()) * 3;
-        if self.lost.is_empty() && self.coats > COATS_ROUNDED_MAX {
+        if self.lost.is_empty() && self.thin > COATS_ROUNDED_MAX {
             self.lost.resize(out.len(), 0);
         }
         if let Some(lost) = self.lost.get_mut(bytes.clone()) {
             blend::exact_rgb(&mut out[bytes], lost, cov, color, alpha);
         } else {
-            blend::solid_rgb(&mut out[bytes], cov, color, alpha, self.coats);
+            let thin = blend::solid_rgb(&mut out[bytes], cov, color, alpha, self.coats);
+            self.thin += u32::from(thin);
         }
     }
 
@@ -598,8 +602,9 @@ impl Painter {
     /// edges or when the time is up. `sampled` asks only whether the middle
     /// of a pixel is inside a shape.
     pub(crate) fn begin(&mut self, enough: u64, limit: Option<Instant>, sampled: bool) {
-        self.enough = enough;
+        self.enough = enough.max(1);
         self.limit = limit;
+        self.raster.limit = limit;
         self.raster.sampled = sampled;
         self.work = 0;
         self.met.count = 0;
@@ -686,8 +691,12 @@ impl Painter {
             return false;
         };
         let b = item.bounds;
-        let layer = matches!(item.shape, Shape::Push(_) | Shape::Pop);
-        self.work += 1 + ((b[2] - b[0]).max(0) as usize >> 6) + if layer { 64 } else { 0 };
+        let parts = match &item.shape {
+            Shape::Push(_) | Shape::Pop => 64,
+            Shape::Glyphs { range, .. } | Shape::Dots(range) => (range[1] - range[0]) as usize >> 4,
+            _ => 0,
+        };
+        self.work += 1 + ((b[2] - b[0]).max(0) as usize >> 6) + parts;
         if self.work > 256 {
             self.work = 0;
             if Instant::now() > limit {
@@ -711,7 +720,13 @@ impl Painter {
             let i = i as usize;
             let item = &batch.items[i];
             if self.met.count > self.enough || self.late(item) {
-                break;
+                if self.raster.sampled || self.enough > 0 {
+                    // Nobody will look at it.
+                    break;
+                }
+                if !matches!(item.shape, Shape::Push(_) | Shape::Pop) {
+                    continue;
+                }
             }
             let specks = small.get(i / SMALL_ITEMS).and_then(|s| {
                 let s = s.get_or_init(|| self.small(batch, i / SMALL_ITEMS));
@@ -747,6 +762,12 @@ impl Painter {
     fn list(&mut self, list: &List, layers: &mut Vec<Layer<'_>>) {
         for b in &list.batches {
             for item in &b.items {
+                // Groups still end where they should.
+                if (self.enough == 0 || self.late(item))
+                    && !matches!(item.shape, Shape::Push(_) | Shape::Pop)
+                {
+                    continue;
+                }
                 self.item(b, item, None, layers);
             }
         }
@@ -811,6 +832,7 @@ impl Painter {
                 }
                 let at = layer.at(x, y);
                 layer.coats = layer.coats.wrapping_add(1);
+                layer.thin += 1;
                 let coat = layer.coats;
                 let bytes = at * 3..at * 3 + 3;
                 if let Some(lost) = layer.lost.get_mut(bytes.clone())
@@ -1119,7 +1141,8 @@ impl Painter {
                 k.get_or_init(|| {
                     let mut s = Sink::new(margin(bounds));
                     trace(&mut s, g, [0.0; 2]);
-                    let mut kept = Kept::new(s.edges, s.specks, [bounds[1], bounds[3]]);
+                    let mut kept =
+                        Kept::new(s.edges, s.specks, [bounds[1], bounds[3]], verbs.len());
                     kept.pieces = s.pieces;
                     kept
                 });
@@ -1856,7 +1879,12 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
         let end = [r.cov.len() as u32; 2];
         for f in r.full.iter().chain([&end]) {
             let (a, b) = (f[0] as usize, f[1] as usize);
-            l.coat(at + from, &r.cov[from..a], *c, 1.0);
+            if from < a {
+                // Beside what is covered whole there are only ends.
+                let thin = l.thin;
+                l.coat(at + from, &r.cov[from..a], *c, 1.0);
+                l.thin = thin;
+            }
             l.fill(at + a, b - a, *c);
             from = b;
         }

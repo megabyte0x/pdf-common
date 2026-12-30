@@ -6,7 +6,10 @@
 //! covers. Rows with hundreds of vertices are cut evenly instead, and rows
 //! with thousands of edges are counted on a fine grid.
 use crate::edges::{Edge, Speck};
+use std::time::Instant;
 
+/// With more edges than this the clock is looked at in every row.
+const EDGES_TIMED_MIN: usize = 1 << 16;
 /// Rows with more distinct vertices than this are cut evenly.
 const CUTS_MAX: usize = 24;
 /// Even cuts of a busy row.
@@ -17,6 +20,8 @@ const GRID_CUTS: usize = 64;
 const GRID_EDGES_MIN: usize = 1500;
 /// Grid columns per pixel.
 const GRID: usize = 256;
+/// With this many edges in a row fewer lines have to do.
+const GRID_EDGES_MANY: usize = 1 << 20;
 /// Rows with up to this many edges may be simple.
 const PLAIN_EDGES_MAX: usize = 128;
 /// Slices are halved at crossings down to this height.
@@ -66,6 +71,8 @@ pub(crate) struct Raster {
     pub(crate) plain: bool,
     /// Ask only whether the middle of a pixel is inside.
     pub(crate) sampled: bool,
+    /// When to stop, even within a shape that has very many edges.
+    pub(crate) limit: Option<Instant>,
     // Specks of the rows being filled.
     specks: Vec<f32>,
 }
@@ -318,7 +325,17 @@ impl Raster {
         self.live.clear();
         self.pending.clear();
         let fx = x0 as f32;
+        let limit = self.limit.filter(|_| total > EDGES_TIMED_MIN);
+        let mut begun = limit.map(|_| Instant::now());
         for r in 0..rows {
+            if let (Some(limit), Some(last)) = (limit, &mut begun) {
+                // The next row will take as long as this one.
+                let now = Instant::now();
+                if now + (now - *last) > limit {
+                    return;
+                }
+                *last = now;
+            }
             let top = (y0 + r as i32) as f32;
             let bottom = top + 1.0;
             self.pending.extend(
@@ -772,7 +789,15 @@ impl Raster {
         self.used.resize(cols / 64 + 1, 0);
         self.steps.clear();
         self.steps.resize(w + 2, 0);
-        let cuts = self.cuts(GRID_CUTS);
+        let edges = self.live.len() + self.pending.len();
+        let mut all = self.live.iter().chain(&self.pending);
+        let cuts = if all.all(|e| e.slope == 0.0 && e.top <= top && e.bottom >= top + 1.0) {
+            1 // every line through the row is the same
+        } else if edges < GRID_EDGES_MANY {
+            self.cuts(GRID_CUTS)
+        } else {
+            self.cuts(GRID_CUTS / 8)
+        };
         let h = 1.0 / cuts as f32;
         for k in 0..cuts {
             let y = top + (k as f32 + 0.5) * h;

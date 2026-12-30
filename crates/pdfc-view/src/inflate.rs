@@ -108,6 +108,8 @@ enum State {
     Block,
     Stored(usize),
     Codes,
+    // After the last block, or where the data makes no sense.
+    Ended,
     Done,
 }
 
@@ -144,6 +146,13 @@ impl<'a> Inflate<'a> {
             dist: Vec::new(),
             zlib,
         }
+    }
+
+    /// Bytes taken from below that come after the data, once it has ended as
+    /// it should.
+    pub(crate) fn left(&self) -> Option<usize> {
+        matches!(self.state, State::Ended)
+            .then(|| self.input.len() - self.ip + (self.n / 8) as usize)
     }
 
     // Makes sure at least 512 input bytes are at hand, unless they ran out.
@@ -217,7 +226,7 @@ impl<'a> Inflate<'a> {
 
     fn block(&mut self) -> Option<()> {
         if self.last {
-            self.state = State::Done;
+            self.state = State::Ended;
             return Some(());
         }
         self.last = self.take(1)? == 1;
@@ -423,7 +432,7 @@ impl Source for Inflate<'_> {
         }
         while self.op < WINDOW + CHUNK {
             let ok = match self.state {
-                State::Done => break,
+                State::Ended | State::Done => break,
                 State::Header => {
                     self.header();
                     Some(())

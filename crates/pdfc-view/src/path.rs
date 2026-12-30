@@ -177,7 +177,8 @@ pub(crate) struct Dot {
 }
 
 impl Path {
-    pub(crate) fn dot(&self) -> Dot {
+    /// Twice the area inside, below zero when it turns the other way.
+    pub(crate) fn twice_area(&self) -> f64 {
         let mut p = self.pts.iter().copied();
         let mut next = || p.next().unwrap_or_default();
         let (mut twice, mut start, mut cur) = (0.0, [0.0; 2], [0.0; 2]);
@@ -212,9 +213,12 @@ impl Path {
             }
         }
         line(cur, start);
+        twice
+    }
+    pub(crate) fn dot(&self) -> Dot {
         let b = self.bounds();
         Dot {
-            area: twice.abs() / 2.0,
+            area: self.twice_area().abs() / 2.0,
             at: [f64::midpoint(b[0], b[2]), f64::midpoint(b[1], b[3])],
         }
     }
