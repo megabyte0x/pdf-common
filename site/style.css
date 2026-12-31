@@ -125,7 +125,7 @@ section { padding-top: clamp(88px, 11vw, 152px); }
 
 /* ---------- the opening: one sheet, cut ---------- */
 .hero { padding: 0 0 8px; }
-.ruler { position: relative; display: flex; width: 34cm; height: 16px; margin: 0 0 clamp(20px, 3.4vh, 40px); margin-left: max(24px, 50% - 16.5cm); padding: 0; list-style: none; overflow: hidden; color: var(--mat-ink-2); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.ruler { position: relative; display: flex; max-width: 34cm; height: 16px; margin: 0 0 clamp(20px, 3.4vh, 40px); margin-left: max(24px, 50% - 16.5cm); padding: 0; list-style: none; overflow: hidden; color: var(--mat-ink-2); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
 .ruler li { flex: 0 0 1cm; padding-left: 4px; border-left: 1px solid var(--mat-edge); }
 .cut {
   --gap: 12px;
@@ -523,9 +523,11 @@ dialog::backdrop { background: rgba(5, 28, 22, 0.66); }
 .doc-body li::marker { color: var(--ink-2); }
 .doc-body li + li { margin-top: 6px; }
 .doc-body code { padding: 0.1em 0.32em; border-radius: 3px; background: var(--paper-2); font-size: 0.86em; }
-.doc-body pre { position: relative; margin: 20px 0 24px; padding: 18px 20px; border-radius: 4px; background: var(--paper-2); overflow-x: auto; line-height: 1.55; }
+.doc-body .code { position: relative; margin: 20px 0 24px; }
+.doc-body pre { margin: 0; padding: 18px 20px; border-radius: 4px; background: var(--paper-2); overflow-x: auto; line-height: 1.55; }
 .doc-body pre code { padding: 0; background: none; font-size: 14.5px; }
-.doc-body pre .btn { position: absolute; top: 8px; right: 8px; padding: 6px 12px; min-width: 0; font-size: 14.5px; }
+.doc-body pre.one { padding-right: 96px; white-space: pre-wrap; }
+.doc-body .code .btn { position: absolute; top: 8px; right: 8px; padding: 6px 12px; min-width: 0; font-size: 14.5px; }
 .doc-body img { max-width: 100%; height: auto; padding: 12px; border-radius: 3px; background: #fff; }
 .doc-body blockquote { margin: 20px 0; padding: 14px 20px; border-radius: 4px; background: var(--paper-2); }
 .doc-body blockquote p:last-child { margin: 0; }
@@ -533,6 +535,7 @@ dialog::backdrop { background: rgba(5, 28, 22, 0.66); }
 .doc-table { margin: 20px 0 24px; overflow-x: auto; }
 .doc-table table { width: 100%; border-collapse: collapse; font-size: 16px; line-height: 1.45; font-variant-numeric: tabular-nums; }
 .doc-table th, .doc-table td { min-width: 90px; padding: 10px 16px 10px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--rule); }
+.doc-table a code, .doc-table td:first-child code { white-space: nowrap; }
 .doc-table th { font-weight: 700; border-bottom-color: var(--rule-hi); }
 .doc-source { margin-top: 56px; font-size: 16px; }
 
@@ -584,11 +587,14 @@ dialog::backdrop { background: rgba(5, 28, 22, 0.66); }
 @media (max-width: 700px) {
   .chart-axis, .row { grid-template-columns: minmax(0, 1fr) 72px; }
   .chart-axis div { grid-column: 1; }
+  .chart-axis i:first-child { display: none; }
   .row { padding: 7px 0; border-top: 1px solid var(--rule); }
   .row .label { grid-column: 1 / -1; padding: 0 0 2px; }
   .row .track { min-height: 18px; }
 }
 @media (max-width: 600px) {
+  .doc-body pre:not(.one) { padding-top: 54px; }
+  .doc-table td:nth-child(2) { min-width: 170px; }
   .swarm-plot text { font-size: 20px; }
   body { font-size: 16.5px; background-position: 0 72px, 16px 0, 0 72px, 16px 0; }
   .wrap { width: calc(100% - 32px); }

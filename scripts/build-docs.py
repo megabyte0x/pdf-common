@@ -212,7 +212,11 @@ SCRIPT = """// Theme switch, copy buttons, the small-screen menu and the reading
         setTimeout(() => { copy.textContent = "Copy"; }, 1400);
       } catch (_) {}
     });
-    code.parentElement.prepend(copy);
+    const pre = code.parentElement, box = document.createElement("div");
+    box.className = "code";
+    pre.classList.toggle("one", !code.textContent.trimEnd().includes("\n"));
+    pre.replaceWith(box);
+    box.append(pre, copy);
   });
 
   // Mark the section being read in the list on the right.
