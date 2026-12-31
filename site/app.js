@@ -147,9 +147,9 @@
     const won = n((v) => v > 1);
     const crates = [...new Set(rows.map((r) => r.crate))].map((c) => [c, median(rows.filter((r) => r.crate === c).map((r) => r.ratio))]);
     const [weak, at] = crates.sort((a, b) => a[1] - b[1])[0];
-    $("#num-lead").textContent =
+    $("#num-lead").innerHTML =
       `pdfc was faster in ${won} of ${rows.length} races, and at least ${GOAL} times as fast in ${met} of them. ` +
-      `It was slower in ${n((v) => v < 1)}. Its weakest part is ${weak}, at ${x2(at)} the speed of ${D.crates[weak].replaces}.`;
+      `It was slower in ${n((v) => v < 1)}. Its weakest part is <span class="nb">${esc(weak)}</span>, at ${x2(at)} the speed of ${D.crates[weak].replaces}.`;
     $("#platform").textContent = `Measured on an ${D.meta.short}, in December 2026.`;
   }
   const legend = [["", "Faster by 1.5\u00d7 or more"], ["mid", "A little faster"], ["fail", "Slower"]]
@@ -191,7 +191,7 @@
     });
 
     const ticks = narrow
-      ? [[0.5, "half"], [1, "same speed"], [3, "3\u00d7"], [10, "10\u00d7"], [60, "60\u00d7+"]]
+      ? [[1, "same speed"], [3, "3\u00d7"], [10, "10\u00d7"], [60, "60\u00d7+"]]
       : [[0.25, "a quarter"], [0.5, "half as fast"], [1, "same speed"], [1.5, "1.5\u00d7"], [3, "3\u00d7 as fast"], [10, "10\u00d7"], [30, "30\u00d7"], [60, "60\u00d7 or more"]];
     let s = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="All ${rows.length} races, from slower on the left to faster on the right">`;
     ticks.forEach(([t, name]) => {

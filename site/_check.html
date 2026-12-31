@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><meta name="robots" content="noindex"><link rel="stylesheet" href="style.css"><body style="margin:0;background-size:auto"><div id="o" style="display:flex;flex-wrap:wrap;gap:12px;padding:12px"></div>
+<!doctype html><meta charset="utf-8"><meta name="robots" content="noindex"><link rel="stylesheet" href="style.css"><body style="margin:0;background-size:auto"><div id="o" aria-hidden="true" style="display:flex;flex-wrap:wrap;gap:12px;padding:12px"></div>
 <script>
 const q=new URLSearchParams(location.search),o=document.getElementById("o");document.documentElement.dataset.theme=q.get("t")||"light";
 if(q.get("m")==="scenes"){fetch("index.html").then(r=>r.text()).then(t=>{const d=new DOMParser().parseFromString(t,"text/html");const w=+(q.get("w")||460);

@@ -589,6 +589,7 @@ dialog::backdrop { background: rgba(5, 28, 22, 0.66); }
   .row .track { min-height: 18px; }
 }
 @media (max-width: 600px) {
+  .swarm-plot text { font-size: 20px; }
   body { font-size: 16.5px; background-position: 0 72px, 16px 0, 0 72px, 16px 0; }
   .wrap { width: calc(100% - 32px); }
   .cut { width: calc(100% - 32px); --gap: 9px; }
