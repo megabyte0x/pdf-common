@@ -823,6 +823,15 @@ fn an_image_is_stretched_to_the_pixels_it_fills() {
 }
 
 #[test]
+fn what_two_clips_cut_meets_without_a_seam() {
+    // The same black square twice, cut within a row of pixels.
+    let content = "q 0 0 100 50.4 re W n 0 0 100 100 re f Q \
+                   q 0 50.4 100 49.6 re W n 0 0 100 100 re f Q";
+    let image = plain("", content, &[]);
+    assert!(image.rgb.iter().all(|v| *v == 0));
+}
+
+#[test]
 fn the_default_spaces_stand_for_the_device_ones() {
     // Red by its numbers, and green by what the default space makes of it.
     let resources = "/ColorSpace << /DefaultRGB [/DeviceN [/a /b /c] /DeviceRGB 5 0 R] >>";
