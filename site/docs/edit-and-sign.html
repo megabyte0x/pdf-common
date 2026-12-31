@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edit, merge and sign — pdf-common docs</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem("pdfc-theme");
+    const theme = saved === "dark" || saved === "light"
+      ? saved
+      : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  } catch (_) {}
+})();
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body class="docs">
+<!-- Made by scripts/build-docs.py from docs/EDITING.md. Edit that file, not this one. -->
+<nav class="topbar" aria-label="Primary">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="../index.html"><span class="brand-sq" aria-hidden="true"></span><span>PDF-COMMON</span></a>
+    <div class="nav-links">
+      <a href="../index.html#install">INSTALL</a>
+      <a href="../index.html#races">RACES</a>
+      <a class="keep" href="index.html" aria-current="page">DOCS</a>
+      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
+      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
+    </div>
+  </div>
+</nav>
+<div class="wrap doc-layout">
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="edit-and-sign.html" aria-current="page">Edit, merge and sign</a></li><li><a href="reading.html">Read and draw pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li><li><a href="accessibility.html">Accessible PDF</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <main class="doc-body">
+<h1 id="edit-merge-and-sign">Edit, merge and sign</h1>
+<p>Everything here works on whole files in memory, except <code>merge_files</code>. Pages are counted from 0. The samples use two groups:</p>
+<pre><code class="language-sh">cargo add pdfc --features pdf,signatures
+</code></pre>
+<h2 id="merge-many-files">Merge many files</h2>
+<p><code>merge_files</code> reads one file at a time and writes the result as it goes. Merging 589 files (290 MB) peaked at 72 MB of memory. The same merge took 1.2 GB in 0.1.1.</p>
+<pre><code class="language-rust">use pdfc::ops::merge::{MergeOptions, merge_files};
+use std::{fs::File, io::{BufWriter, Write}};
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let mut out = BufWriter::new(File::create(&quot;merged.pdf&quot;)?);
+    merge_files(&amp;[&quot;a.pdf&quot;, &quot;b.pdf&quot;, &quot;c.pdf&quot;], &amp;MergeOptions::default(), &amp;mut out)?;
+    out.flush()?;
+    Ok(())
+}
+</code></pre>
+<p>If a merge fails, delete the file it was writing. For a few small files, <code>merge_pdfs</code> takes and returns bytes.</p>
+<p>Merging keeps bookmarks, links, form fields, attachments, layers and tags. Signed files are refused, because merging breaks their signatures. <code>MergeOptions::signatures</code> can drop the signatures instead.</p>
+<h2 id="turn-the-pages-you-pick">Turn the pages you pick</h2>
+<pre><code class="language-rust">use pdfc::ops::{Turn, pages::edit_bytes, rotate_pages};
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let scan = std::fs::read(&quot;scan.pdf&quot;)?;
+    // Turn the second and fourth page a quarter turn clockwise.
+    let fixed = edit_bytes(&amp;scan, |doc| rotate_pages(doc, Some(&amp;[1, 3]), Turn::By(90)))?;
+    std::fs::write(&quot;fixed.pdf&quot;, fixed)?;
+    Ok(())
+}
+</code></pre>
+<p><code>Turn::To(0)</code> sets a page upright, however it was turned before. <code>None</code> in place of the list turns every page.</p>
+<h2 id="lay-one-pdf-over-another">Lay one PDF over another</h2>
+<p>Page 1 goes on page 1, page 2 on page 2, and so on.</p>
+<pre><code class="language-rust">use pdfc::ops::{OverlayOptions, WhenShort, doc, overlay_pages, pages::edit_bytes};
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let (letter, paper) = (std::fs::read(&quot;letter.pdf&quot;)?, std::fs::read(&quot;letterhead.pdf&quot;)?);
+    let paper = doc::open(&amp;paper)?;
+    let mut options = OverlayOptions::default();
+    options.stamp.placement.underneath = true;
+    options.when_short = WhenShort::RepeatLast;
+    let out = edit_bytes(&amp;letter, |doc| overlay_pages(doc, &amp;paper, &amp;options))?;
+    std::fs::write(&quot;out.pdf&quot;, out)?;
+    Ok(())
+}
+</code></pre>
+<p><code>overlay_pairs</code> takes any pairs of pages you list. Links, notes and form fields of the overlaid pages are not carried over.</p>
+<h2 id="sign-where-people-can-see-it">Sign where people can see it</h2>
+<p>pdf-common never holds your private key. It prepares the file and hands you the bytes to sign, so the key can stay in software, on a token or with a service.</p>
+<pre><code class="language-rust">use pdfc::sign::SignError;
+use pdfc::sign::encode::SignerIdentity;
+use pdfc::sign::signing::{SigningOptions, sign_visible};
+use pdfc::sign::visible::{Look, Place, Visible, description};
+
+fn sign(
+    file: &amp;[u8],
+    now: i64, // seconds since 1970
+    me: &amp;SignerIdentity&lt;'_&gt;,
+    my_key: &amp;mut dyn FnMut(&amp;[u8]) -&gt; Result&lt;Vec&lt;u8&gt;, SignError&gt;,
+) -&gt; Result&lt;Vec&lt;u8&gt;, SignError&gt; {
+    let options = SigningOptions {
+        signer_name: Some(&quot;Maya Stone&quot;),
+        reason: Some(&quot;Approved&quot;),
+        time: Some(now),
+        ..SigningOptions::default()
+    };
+    let lines = description(&amp;options);
+    let visible = Visible {
+        // The first page: left, bottom, right and top, in points.
+        place: Some(Place { page: 0, rect: [60., 60., 260., 120.] }),
+        look: Look::Text(&amp;lines),
+        tooltip: None,
+    };
+    sign_visible(file, &amp;options, &amp;visible, me, my_key, None)
+}
+</code></pre>
+<p><code>Look::Page</code> shows a page of another PDF instead, such as a drawn signature. <code>signing::sign</code> signs without showing anything. <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/PDF20.md#verifying-signatures">PDF 2.0 in pdf-common</a> has the details, and how to verify a signature.</p>
+<h2 id="lock-a-file-for-one-person">Lock a file for one person</h2>
+<p><code>doc::save_encrypted</code> locks a file with a password. <code>doc::save_encrypted_for</code> locks it for the holder of a certificate, so there is no password to share. See <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/PDF20.md#encryption-for-certificates">encryption for certificates</a>.</p>
+<h2 id="remove-the-author-and-title">Remove the author and title</h2>
+<p>Since 0.2.0, merged and split files keep the title, author and other information of their source. That can be personal data. To take it out:</p>
+<pre><code class="language-rust">use pdfc::ops::{metadata, pages::edit_bytes};
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let merged = std::fs::read(&quot;merged.pdf&quot;)?;
+    let clean = edit_bytes(&amp;merged, |doc| {
+        metadata::clear_info(doc);
+        metadata::remove_xmp(doc)
+    })?;
+    std::fs::write(&quot;clean.pdf&quot;, clean)?;
+    Ok(())
+}
+</code></pre>
+
+<p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/EDITING.md">Edit this page on GitHub</a></p>
+  </main>
+  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#merge-many-files">Merge many files</a></li><li><a href="#turn-the-pages-you-pick">Turn the pages you pick</a></li><li><a href="#lay-one-pdf-over-another">Lay one PDF over another</a></li><li><a href="#sign-where-people-can-see-it">Sign where people can see it</a></li><li><a href="#lock-a-file-for-one-person">Lock a file for one person</a></li><li><a href="#remove-the-author-and-title">Remove the author and title</a></li></ul></nav>
+</div>
+<script src="docs.js"></script>
+</body>
+</html>

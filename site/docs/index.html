@@ -34,10 +34,10 @@
   </div>
 </nav>
 <div class="wrap doc-layout">
-  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html" aria-current="page">Get started</a></li></ul><p>Guides</p><ul><li><a href="reading.html">Read PDF pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html" aria-current="page">Get started</a></li></ul><p>Guides</p><ul><li><a href="edit-and-sign.html">Edit, merge and sign</a></li><li><a href="reading.html">Read and draw pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li><li><a href="accessibility.html">Accessible PDF</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
   <main class="doc-body">
 <h1 id="get-started">Get started</h1>
-<p>pdf-common is a set of Rust libraries for opening, reading, building and shrinking PDFs. They use no outside code, and you install only the parts you need. You need Rust 1.88 or later.</p>
+<p>pdf-common is a set of Rust libraries for opening, reading, drawing, building, signing and shrinking PDFs. They use no outside code, and you install only the parts you need. You need Rust 1.88 or later.</p>
 <h2 id="install">Install</h2>
 <p>Pick one or more groups. Nothing is on by default.</p>
 <pre><code class="language-sh">cargo add pdfc --features pdf,read
@@ -53,7 +53,7 @@
 <tbody>
 <tr>
 <td><code>pdf</code></td>
-<td>Open, repair, decrypt, merge, split, edit and save PDFs</td>
+<td>Open, repair, decrypt, merge, split, rotate, stamp, overlay and save PDFs, and fill in forms</td>
 <td><a href="https://docs.rs/pdfc-core"><code>pdfc-core</code></a>, <a href="https://docs.rs/pdfc-crypto"><code>pdfc-crypto</code></a>, <a href="https://docs.rs/pdfc-ops"><code>pdfc-ops</code></a></td>
 </tr>
 <tr>
@@ -63,8 +63,23 @@
 </tr>
 <tr>
 <td><code>create</code></td>
-<td>Build new PDFs with text, drawings, images and fonts</td>
+<td>Build new PDFs with text, drawings, images and fonts, tagged for screen readers if you like</td>
 <td><a href="https://docs.rs/pdfc-build"><code>pdfc-build</code></a></td>
+</tr>
+<tr>
+<td><code>accessibility</code></td>
+<td>Read a PDF's tags, check it against PDF/UA, and tag a file that has none</td>
+<td><a href="https://docs.rs/pdfc-core"><code>pdfc-core</code></a>, <a href="https://docs.rs/pdfc-ua"><code>pdfc-ua</code></a></td>
+</tr>
+<tr>
+<td><code>signatures</code></td>
+<td>Verify the digital signatures and timestamps of a PDF, and sign with a key that stays with you</td>
+<td><a href="https://docs.rs/pdfc-core"><code>pdfc-core</code></a>, <a href="https://docs.rs/pdfc-sign"><code>pdfc-sign</code></a></td>
+</tr>
+<tr>
+<td><code>check</code></td>
+<td>Check a PDF against the object model of PDF 2.0</td>
+<td><a href="https://docs.rs/pdfc-core"><code>pdfc-core</code></a>, <a href="https://docs.rs/pdfc-check"><code>pdfc-check</code></a></td>
 </tr>
 <tr>
 <td><code>compress</code></td>
@@ -93,8 +108,13 @@
 </tr>
 <tr>
 <td><code>archives</code></td>
-<td>DEFLATE, zlib and ZIP</td>
-<td><a href="https://docs.rs/pdfc-flate"><code>pdfc-flate</code></a>, <a href="https://docs.rs/pdfc-zip"><code>pdfc-zip</code></a></td>
+<td>DEFLATE, zlib, Brotli and ZIP</td>
+<td><a href="https://docs.rs/pdfc-flate"><code>pdfc-flate</code></a>, <a href="https://docs.rs/pdfc-brotli"><code>pdfc-brotli</code></a>, <a href="https://docs.rs/pdfc-zip"><code>pdfc-zip</code></a></td>
+</tr>
+<tr>
+<td><code>brotli</code></td>
+<td>PDF streams compressed with Brotli, an extension to PDF 2.0 (adds to <code>pdf</code> and <code>read</code>)</td>
+<td><a href="https://docs.rs/pdfc-brotli"><code>pdfc-brotli</code></a></td>
 </tr>
 <tr>
 <td><code>web</code></td>
@@ -105,6 +125,9 @@
 </table></div>
 <p>Each crate also installs by itself. If you only need PNG images, for example:</p>
 <pre><code class="language-sh">cargo add pdfc-png
+</code></pre>
+<p><code>pdfc-view</code> is in no group. It <a href="reading.html#draw-pages">draws any page the way a viewer does</a>, damaged files included:</p>
+<pre><code class="language-sh">cargo add pdfc-view
 </code></pre>
 <h2 id="your-first-program">Your first program</h2>
 <p>This merges two files, saves the result and prints the text on its first page. It uses the <code>pdf</code> and <code>read</code> groups.</p>
@@ -123,14 +146,29 @@ fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
 }
 </code></pre>
 <p>Inside <code>pdfc</code>, each module is one crate without its <code>pdfc-</code> prefix: <code>pdfc::text</code> is <code>pdfc-text</code>.</p>
+<p><code>merge_pdfs</code> works in memory. To merge many or large files, read them one at a time and write the result as it is made:</p>
+<pre><code class="language-rust">use pdfc::ops::merge::{MergeOptions, merge_files};
+use std::{fs::File, io::{BufWriter, Write}};
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let mut out = BufWriter::new(File::create(&quot;merged.pdf&quot;)?);
+    merge_files(&amp;[&quot;a.pdf&quot;, &quot;b.pdf&quot;, &quot;c.pdf&quot;], &amp;MergeOptions::default(), &amp;mut out)?;
+    out.flush()?;
+    Ok(())
+}
+</code></pre>
+<p>If the merge fails, delete the file it was writing: it isn't a complete PDF.</p>
 <h2 id="where-to-go-next">Where to go next</h2>
 <ul>
-<li><a href="reading.html">Read PDF pages</a>: text, bookmarks and page images, and what isn't supported yet.</li>
+<li><a href="edit-and-sign.html">Edit, merge and sign</a>: merge with little memory, turn pages, overlay, sign and remove personal data.</li>
+<li><a href="reading.html">Read and draw pages</a>: text, bookmarks and page images, and what isn't supported yet.</li>
 <li><a href="create-and-convert.html">Create, compress and convert</a>: new PDFs, smaller PDFs, PDF/A, and Office files to PDF.</li>
+<li><a href="accessibility.html">Accessible PDF</a>: files that work with screen readers, and checks against PDF/UA.</li>
+<li><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/PDF20.md">PDF 2.0 in pdf-common</a>: how much of the standard is covered, signatures and encryption.</li>
 <li><a href="library-map.html">Library map</a>: which library each crate stands in for, and how far it goes.</li>
 <li><a href="benchmarks.html">Benchmarks, in plain words</a>: how the speed claims are measured.</li>
 </ul>
-<p>Every function is described on docs.rs, one site per crate. Start with <a href="https://docs.rs/pdfc-core">pdfc-core</a>, <a href="https://docs.rs/pdfc-ops">pdfc-ops</a> or <a href="https://docs.rs/pdfc-text">pdfc-text</a>.</p>
+<p>Every function is described on docs.rs, one site per crate. Start with <a href="https://docs.rs/pdfc-core">pdfc-core</a>, <a href="https://docs.rs/pdfc-ops">pdfc-ops</a> or <a href="https://docs.rs/pdfc-text">pdfc-text</a>. The <a href="https://github.com/megabyte0x/pdf-common/blob/main/CHANGELOG.md">changelog</a> lists what each version changed.</p>
 
 <p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/GETTING-STARTED.md">Edit this page on GitHub</a></p>
   </main>

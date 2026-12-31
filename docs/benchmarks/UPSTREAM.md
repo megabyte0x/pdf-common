@@ -19,8 +19,8 @@ All numbers here come from the Intel Xeon machine described in [RESULTS-x86.md](
 | pdfc-core | qpdf 12.4.3 `performance_check` script, on our four load fixtures | Whole-process times are dominated by start-up and swing about 2× between runs, so they aren't used as a claim. qpdf's default corpus isn't one of the repo's named fixtures and wasn't downloaded. |
 | pdfc-ocr | Tesseract 5.5.5's documented 36-page recognition timing (`benchmark/lstm/README.md`) | 1.9–2.5× faster, with the same error rate on the pages that have ground truth. Depends on AVX-512 VNNI on this chip. |
 | pdfc-ccitt | fax's corpus benchmark (its `bench/unified-corpus` branch, 42 real scans), ported to fax 0.3.0 | 1.58× in total; 5 of the 42 scans are under 1.5×, all tiny or nearly blank pages. |
-| pdfc-jpx | hayro's `jpx_decode_bench` rule on its 208 conformance streams | We decode 23 of them (the rest use features we don't support yet). On those 23: 2.21× in total, 1 stream under 1.5×. |
-| pdfc-jbig2 | none: hayro removed its JBIG2 benchmark before 0.5.0 | On the 192 test streams that ship with hayro-jbig2, 61 decode in both decoders and **we are slower on 60 of them (0.67× in total).** No general JBIG2 speed claim should be made. |
+| pdfc-jpx | hayro's `jpx_decode_bench` rule on its 208 conformance streams | We decode 23 of them (the rest use features that `decode`, the strict decoder, refuses; `decode_image`, added in 0.1.1, was not timed). On those 23: 2.21× in total, 1 stream under 1.5×. |
+| pdfc-jbig2 | none: hayro removed its JBIG2 benchmark before 0.5.0 | On the 192 test streams that ship with hayro-jbig2, 61 decode in both decoders and **we are slower on 60 of them (0.67× in total).** This is the strict decoder; `decode_image`, added in 0.1.1, was not timed. No general JBIG2 speed claim should be made. |
 | pdfc-content, pdfc-render | PDFium `safetynet` / `pdfium_test` | Not run: it needs PDFium's build tools (gn, depot_tools) and its test corpus host refused the download. The replay harness is written and waiting for the corpus. |
 
 ## What this means for public claims

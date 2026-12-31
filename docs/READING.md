@@ -1,20 +1,85 @@
-# Reading PDF pages
+# Read and draw PDF pages
 
-Load or decrypt the document once with `pdfc_core::Document`. Page numbers start at one.
-All APIs operate on the supplied document in memory. No system font lookup, network requests or external processes run in the libraries.
+Pages are counted from 1 here.
+
+## Text and bookmarks
+
+This needs the `read` group: `cargo add pdfc --features read`.
 
 ```rust
-let page = pdfc_content::Page::new(&doc, 1)?;
-let glyphs = pdfc_text::extract_page(&doc, 1)?;
-let text = pdfc_text::extract_text(&doc, 1)?;
-let bookmarks = pdfc_text::outlines(&doc)?;
-let image = pdfc_render::render_with_fonts(
-    &doc, 1, 2.0, &[(b"Helvetica", arial_bytes)], pdfc_raster::Color::WHITE,
-)?;
-let rgba = image.to_rgba8();
+use pdfc::{core::Document, text};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read("report.pdf")?;
+    let doc = Document::load(&bytes)?;
+    println!("{}", text::extract_text(&doc, 1)?);
+    for entry in text::outlines(&doc)? {
+        println!("{}{}", "  ".repeat(entry.depth.into()), entry.title);
+    }
+    Ok(())
+}
 ```
 
-## Coverage
+`extract_page` gives every letter with its place on the page. `text_content` gives pieces of text with their places, and carries on where a letter has no Unicode value.
+
+## Draw pages
+
+Two crates turn pages into images. Pick by what should happen when a file is damaged or uses something unusual.
+
+| | `pdfc-view` | `pdfc-render` |
+| --- | --- | --- |
+| **Use it for** | Showing any PDF, like a viewer does | Files you know, where a wrong page is worse than an error |
+| **When something can't be read** | Draws the rest of the page | Returns an error |
+| **Fonts the file leaves out** | Uses installed fonts, then its own | Uses only the fonts you supply |
+| **Threads** | All cores | One |
+| **Install** | `cargo add pdfc-view` | In the `read` group |
+
+This draws every page at 144 DPI and saves each as a PPM image:
+
+```rust
+use pdfc_view::{Document, RenderOptions};
+use std::sync::Arc;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let doc = Arc::new(Document::open_file("report.pdf")?);
+    let pages: Vec<usize> = (1..=doc.page_count()).collect();
+    // 2 pixels per point is 144 DPI.
+    doc.render_pages(&pages, 2.0, &RenderOptions::default(), |number, image| match image {
+        Ok(image) => {
+            let mut file = format!("P6 {} {} 255\n", image.width, image.height).into_bytes();
+            file.extend(&image.rgb);
+            if let Err(error) = std::fs::write(format!("page-{number}.ppm"), file) {
+                eprintln!("page {number}: {error}");
+            }
+        }
+        Err(error) => eprintln!("page {number}: {error}"),
+    });
+    Ok(())
+}
+```
+
+- **One page:** `Document::render` draws a page at the width and height you give.
+- **Files from strangers:** set `RenderOptions::time_limit`. Without it, a page made to be slow can take minutes. `render_in_time` tells you whether the limit cut a page short.
+- **The same picture on every machine:** call `pdfc_view::allow_system_fonts(false)`, so that only the built-in fonts are used.
+- **Passwords:** `pdfc-view` opens only files that need none. Decrypt others first with `pdfc_ops::doc::open_with_password`.
+
+Version 0.2.0 draws 1,757 pages of 613 real files in 7.4 s, where 0.1.1 took 17.8 s (one core, Linux, `pdfc-view`). A typical file takes 21% less time. Scans and heavy pages gain the most, and a few files got slower.
+
+With `pdfc-render`, you supply the fonts that a file leaves out:
+
+```rust
+use pdfc::{core::Document, raster::Color, render};
+
+fn first_page(pdf: &[u8], arial: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let doc = Document::load(pdf)?;
+    let image = render::render_with_fonts(&doc, 1, 2.0, &[(b"Helvetica", arial)], Color::WHITE)?;
+    Ok(image.to_rgba8())
+}
+```
+
+## What `pdfc-text` and `pdfc-render` cover
+
+This list and the limits below are about the strict crates: `pdfc-content`, `pdfc-text` and `pdfc-render`. They look up no system fonts, use no network and start no other program. `pdfc-view` reads much more, such as every kind of JBIG2 and JPEG 2000 image.
 
 - `Page::walk` processes content arrays as one stream. It resolves inherited resources, scopes q/Q and cm, visits inline and external images, and executes nested Form XObjects with local resources and matrices. The renderer applies form bounding boxes. A visitor can receive events before a later error. Discard partial results on error.
 - `pdfc_text::interpret` sends graphics events and glyphs to one sink. Glyph matrices map em coordinates to unrotated PDF user space, with the baseline origin in e and f. Advances include spacing. The interpreter handles text matrices, leading, rise, horizontal scaling, character and word spacing, both quote operators and TJ adjustments. Extraction includes invisible text and follows content order by default. Line breaks and spaces are geometric estimates. `extract_text_with` and `text_content` can apply ActualText replacements. `text_content` returns positioned items and can order upright lines from top to bottom. Extraction does not perform column analysis, bidi reordering, OCR or tagged reading order. It rejects optional content.

@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Accessible PDF: PDF/UA and PDF 2.0 — pdf-common docs</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem("pdfc-theme");
+    const theme = saved === "dark" || saved === "light"
+      ? saved
+      : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  } catch (_) {}
+})();
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body class="docs">
+<!-- Made by scripts/build-docs.py from docs/ACCESSIBILITY.md. Edit that file, not this one. -->
+<nav class="topbar" aria-label="Primary">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="../index.html"><span class="brand-sq" aria-hidden="true"></span><span>PDF-COMMON</span></a>
+    <div class="nav-links">
+      <a href="../index.html#install">INSTALL</a>
+      <a href="../index.html#races">RACES</a>
+      <a class="keep" href="index.html" aria-current="page">DOCS</a>
+      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
+      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
+    </div>
+  </div>
+</nav>
+<div class="wrap doc-layout">
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="edit-and-sign.html">Edit, merge and sign</a></li><li><a href="reading.html">Read and draw pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li><li><a href="accessibility.html" aria-current="page">Accessible PDF</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <main class="doc-body">
+<h1 id="accessible-pdf-pdfua-and-pdf-20">Accessible PDF: PDF/UA and PDF 2.0</h1>
+<p>An accessible PDF carries a second, hidden description of its pages: which text is a heading, which cells head a table, what a picture shows, and in which order to read it all. Screen readers, reflowing viewers and braille displays use that description, called <em>tags</em>. PDF/UA is the ISO standard for getting it right.</p>
+<ul>
+<li><strong>PDF/UA-1</strong> (ISO 14289-1) builds on PDF 1.7. Most tools and laws mean this one.</li>
+<li><strong>PDF/UA-2</strong> (ISO 14289-2:2024) builds on PDF 2.0.</li>
+</ul>
+<p>pdf-common can create tagged files, tag files that have no tags, keep the tags through merging and page extraction, and check a file against either part.</p>
+<p><strong>No software can declare a PDF accessible.</strong> The Matterhorn Protocol, the PDF Association's checklist for PDF/UA-1, has 136 failure conditions. 87 can be tested by software and 47 need a person: does the description fit the picture, is the reading order right? (The other two have no specific test.) <code>pdfc_ua::HUMAN_CHECKS</code> lists what is left for a person.</p>
+<h2 id="create">Create</h2>
+<pre><code class="language-rust">use pdfc_build::{Artifact, Builder, Role, UaPart};
+
+fn report(font: &amp;[u8]) -&gt; pdfc_build::Result&lt;Vec&lt;u8&gt;&gt; {
+    let mut pdf = Builder::new();
+    let document = pdf.start_tagging(UaPart::Ua1, &quot;Yearly report&quot;, &quot;en&quot;)?;
+    let page = pdf.add_page(595., 842.)?;
+    let face = pdf.embed_font(font, &quot;Yearly report 1&quot;)?;
+
+    let heading = pdf.tag(document, Role::Heading { level: 1, title: &quot;Yearly report&quot; })?;
+    pdf.select_tag(heading)?;
+    pdf.text(page, &amp;face, 18., [60., 760.], [0.; 3], &quot;Yearly report&quot;)?;
+
+    pdf.select_artifact(Artifact::Footer)?;
+    pdf.text(page, &amp;face, 9., [60., 40.], [0.; 3], &quot;1&quot;)?;
+    pdf.save()
+}
+</code></pre>
+<p>Everything drawn after <code>select_tag</code> belongs to that tag. Page numbers and decoration go to an artifact, which screen readers skip. Drawing without choosing one of the two is an error, so nothing is left untagged by accident. The standard 14 fonts are refused, because PDF/UA wants embedded fonts.</p>
+<p>There are tags for parts, sections, headings, paragraphs, quotes, code, lists, tables, captions, links, footnotes, figures and formulas. Headings become bookmarks. Lists only take list items, table rows only cells, and figures must have a description. <code>html_to_tagged_pdf</code> does all this for the HTML that <code>html_to_pdf</code> accepts.</p>
+<h3 id="form-fields-and-annotations">Form fields and annotations</h3>
+<p><code>Builder::field</code> puts a form field on a page and into the tag it belongs to:</p>
+<pre><code class="language-rust">use pdfc_build::{Builder, Field, FieldKind, Font, Result, Role, Tag};
+
+fn ask_for_name(pdf: &amp;mut Builder, document: Tag, page: usize, face: &amp;Font) -&gt; Result&lt;()&gt; {
+    let tag = pdf.tag(document, Role::Form)?;
+    let field = Field {
+        name: &quot;name&quot;,
+        description: &quot;Your full name&quot;,
+        kind: FieldKind::Text { value: &quot;&quot;, multiline: false, length_max: None },
+        required: true,
+        read_only: false,
+    };
+    pdf.field(page, tag, [60., 700., 200., 18.], (face, 11.), &amp;field)
+}
+</code></pre>
+<ul>
+<li><strong>Fields:</strong> text on one line or several, check boxes, radio buttons, menus and lists, and empty signature fields. Each needs a description, which screen readers say in place of the name.</li>
+<li><strong>Annotations:</strong> <code>Builder::annotate</code> adds comments, highlights, underlines, strikeouts and attached files, each with a description.</li>
+<li><strong>Looks:</strong> every field and annotation is drawn with the document's own embedded fonts, so viewers don't have to substitute any.</li>
+</ul>
+<p>Not available: embedded or copied pages, and tagging a file opened with <code>Builder::load</code> (use <a href="#tag-a-file-that-has-no-tags"><code>pdfc_ua::tagging</code></a> for that). A builder that never calls <code>start_tagging</code> writes the same bytes as before.</p>
+<h2 id="tag-a-file-that-has-no-tags">Tag a file that has no tags</h2>
+<p><code>pdfc_ua::tagging</code> reads a finished PDF, proposes tags for it, and writes them once you have gone over them. The pages look as before.</p>
+<pre><code class="language-rust">use pdfc_core::Document;
+use pdfc_ua::Standard;
+use pdfc_ua::tagging::{BlockKind, TagPlan, claim};
+
+fn tag(pdf: &amp;[u8]) -&gt; Result&lt;Vec&lt;u8&gt;, Box&lt;dyn std::error::Error&gt;&gt; {
+    let mut document = Document::load(pdf)?;
+    let mut plan = TagPlan::propose(&amp;document)?;
+    plan.title = &quot;Yearly report&quot;.into();
+    plan.language = &quot;en&quot;.into();
+    for block in &amp;mut plan.blocks {
+        if let BlockKind::Figure { alt } = &amp;mut block.kind {
+            *alt = &quot;Sales rose from 3 to 5 million&quot;.into();
+        }
+    }
+    assert!(plan.open_questions().is_empty());
+    plan.apply(&amp;mut document, Standard::Ua1)?;
+    let report = claim(&amp;mut document, Standard::Ua1)?;
+    println!(&quot;{} rules are still broken&quot;, report.findings.len());
+    Ok(document.save())
+}
+</code></pre>
+<ol>
+<li><code>TagPlan::propose</code> lists the parts of the document in reading order, each with its text, its place and what it was taken for. <strong>It guesses, so a person has to look it over:</strong> change a block's <code>kind</code>, reorder blocks, join two, or remove one to make it decoration.</li>
+<li><code>open_questions</code> names what software can't know: descriptions of figures and form fields, and the title and language when the document doesn't say.</li>
+<li><code>apply</code> writes the tags, and <code>claim</code> checks the result. Only when no rule is broken does the document say that it follows PDF/UA.</li>
+</ol>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Found by itself</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Headings</td>
+<td>Size, bold type, and the document's bookmarks</td>
+</tr>
+<tr>
+<td>Paragraphs, columns, lists in lists</td>
+<td>Distance, indentation, bullets and numbers</td>
+</tr>
+<tr>
+<td>Tables</td>
+<td>The lines between their cells, with merged cells. A table without lines comes out as paragraphs</td>
+</tr>
+<tr>
+<td>Tables of contents</td>
+<td>Page numbers at the end of the lines</td>
+</tr>
+<tr>
+<td>Figures</td>
+<td>Images, and drawings with curves or slanted lines</td>
+</tr>
+<tr>
+<td>Decoration</td>
+<td>Page numbers, running heads, rules, backgrounds, and logos on many pages</td>
+</tr>
+<tr>
+<td>Links, form fields, comments</td>
+<td>Their place, with the text they cover or stand beside</td>
+</tr>
+</tbody>
+</table></div>
+<p>Tagging doesn't add what was never there. Scans need text recognition first, and a file whose fonts are not embedded or give no Unicode values can't follow PDF/UA. Files that are signed, encrypted or already tagged are refused.</p>
+<p><strong>Tried on 681 real files</strong> from Python and Ubuntu packages, manuals, papers, forms and damaged samples among them:</p>
+<ul>
+<li>571 were tagged. 76 had tags already, 26 were signed or encrypted, and 8 were too damaged to read.</li>
+<li>Every page of the 571 rendered pixel for pixel as before in MuPDF, except two files that MuPDF can't open and, for PDF/UA-2 only, one form whose fields are now drawn as the file has them.</li>
+<li>With placeholder answers to the open questions, 286 pass our PDF/UA-1 check and 301 the one for PDF/UA-2. veraPDF agrees on all but four each, most of which it can't open.</li>
+<li>The others lack things that tags can't add. The most frequent are fonts that are not embedded (151 files) and characters without a Unicode value (115 files).</li>
+</ul>
+<p>A manual of 537 pages with 24,492 blocks takes 0.29 s to read, 0.23 s to tag and 0.18 s to check.</p>
+<h2 id="merge-split-and-extract">Merge, split and extract</h2>
+<p><code>pdfc-ops</code> keeps the tags, bookmarks, named destinations and languages of tagged files when it merges, splits or extracts pages. Nothing needs to be switched on. When only some of the pages are taken, elements without content left are dropped, bookmarks and named destinations to other pages go, and links to them lead nowhere.</p>
+<ul>
+<li>Merging tagged with untagged files keeps the tags, but the result doesn't pretend to be tagged throughout: <code>/Marked</code> is <code>false</code>, there is no PDF/UA claim, and <code>merge_pdfs_with</code> names the untagged inputs in its notes.</li>
+<li>A merged file claims PDF/UA only when every input does, for the same part. A part never claims it, because a part of a document can break rules that the whole keeps, such as the order of heading levels. Run <code>check</code> on it.</li>
+<li>Blank table cells and other elements without content stay with the content before them in the same row or element.</li>
+<li>A page taken more than once has tags in its first copy only, so the result has <code>/Marked false</code>.</li>
+<li>When the structure tree can't be followed, <code>PageExtractor</code>, <code>extract_pages</code> and <code>split_ranges</code> give an error. The other split functions leave the tags out.</li>
+</ul>
+<h2 id="check">Check</h2>
+<pre><code class="language-rust">use pdfc_core::Document;
+use pdfc_ua::{Standard, check};
+
+fn problems(pdf: &amp;[u8]) -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let document = Document::load(pdf)?;
+    let report = check(&amp;document, Standard::Ua1);
+    for finding in &amp;report.findings {
+        let code = finding.rule.code(report.standard).unwrap_or(&quot;&quot;);
+        println!(&quot;{code}: {} ({} times)&quot;, finding.rule.summary(), finding.count);
+    }
+    for skipped in &amp;report.skipped {
+        println!(&quot;not checked: {}&quot;, skipped.reason);
+    }
+    Ok(())
+}
+</code></pre>
+<p>A code such as <code>7.1-3</code> is the clause of the standard and the number of the test in veraPDF, so results can be compared line by line. <code>Rule::checkpoint</code> gives the Matterhorn checkpoint.</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Checked</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Document</td>
+<td>Version, title and its display, language, tagging flags, PDF/UA identifier, encryption permissions, bookmarks, dynamic forms, embedded files</td>
+</tr>
+<tr>
+<td>Structure</td>
+<td>Standard types and role maps, namespaces, nesting of elements, heading levels, tables with their headers and spans, lists, notes, figures and formulas with descriptions, languages</td>
+</tr>
+<tr>
+<td>Content</td>
+<td>Every piece tagged or an artifact, marks matching the structure tree, languages of marked text</td>
+</tr>
+<tr>
+<td>Fonts</td>
+<td>Embedded programs (TrueType, OpenType, CFF, Type 1), widths, glyphs that exist, encodings, CMaps, Unicode values. Also the fonts used in annotations, tiling patterns and Type 3 glyphs</td>
+</tr>
+<tr>
+<td>Annotations</td>
+<td>Tags, descriptions, tab order, links and where they lead, form fields, flags, rich text against plain text, attached files, media clips</td>
+</tr>
+</tbody>
+</table></div>
+<p>Reported as skipped, so the report doesn't pass: the few predefined Chinese, Japanese and Korean CMaps that <code>pdfc-text</code> has no table for, such as <code>GBpc-EUC-H</code>, and anything beyond a <a href="limits.html">resource limit</a>.</p>
+<p>Not checked and not reported, both for PDF/UA-2 only:</p>
+<ul>
+<li>private-use characters in text strings other than those of the structure, bookmarks and page content;</li>
+<li>whether a picture in the appearance of a signature has a description.</li>
+</ul>
+<h3 id="compared-with-verapdf">Compared with veraPDF</h3>
+<p><a href="https://verapdf.org">veraPDF</a> is the open validator the PDF Association supports. It served as an independent reference and is not part of any crate.</p>
+<ul>
+<li>756 small documents, most with one mistake, for both parts: the same rules are reported for 726. The other 30 differ on purpose, each with its reason, in <code>crates/pdfc-ua/tests/verapdf.rs</code>.</li>
+<li>17 files made by Typst, WeasyPrint and LibreOffice, held against both parts: no difference.</li>
+<li>571 real files after <a href="#tag-a-file-that-has-no-tags">tagging them</a>: both tools could read 555 of them in full, and the same rules are reported for all but 8.</li>
+<li>76 real files that came with tags: both tools could read 71 in full, and the same rules are reported for 64 (PDF/UA-1) and 63 (PDF/UA-2).</li>
+<li>1,615 parts split from those two groups: the same rules are reported for all but 17. Parts of files that pass break no new rule except the order of heading levels and, for PDF/UA-2, links that led to other pages.</li>
+<li>Files created by pdf-common, and merges of files that pass, pass veraPDF for the part they claim.</li>
+</ul>
+<p>To repeat the comparison after changing the documents:</p>
+<pre><code class="language-sh">cd crates/pdfc-bench/helpers/accessibility
+mvn dependency:copy-dependencies -DoutputDirectory=/tmp/ua-lib
+mkdir /tmp/ua-cases
+PDFC_UA_CASES=/tmp/ua-cases cargo test -p pdfc-ua --test verapdf
+java -cp '/tmp/ua-lib/*' Verdicts.java /tmp/ua-cases &gt; ../../../pdfc-ua/tests/verapdf-expected.txt
+</code></pre>
+<h2 id="pdf-20">PDF 2.0</h2>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Today</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Open files that say 2.0, in the header or the catalog</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>AES-256 encryption (revision 6)</td>
+<td>Read and write, with passwords prepared (SASLprep) in <code>pdfc-ops</code></td>
+</tr>
+<tr>
+<td>UTF-8 text strings</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Structure namespaces and structure destinations</td>
+<td>Created, kept when merging, and checked</td>
+</tr>
+<tr>
+<td>Containment rules for tags (ISO/TS 32005)</td>
+<td>Checked</td>
+</tr>
+<tr>
+<td>Black point compensation, page-level output intents</td>
+<td>Used by <code>pdfc-render</code>, output intents on request</td>
+</tr>
+<tr>
+<td>Spectral data</td>
+<td>Read and write as data</td>
+</tr>
+<tr>
+<td>Associated files, document parts, rich media, geospatial data</td>
+<td>Read and write as data in <code>pdfc-ops</code>. Merging keeps associated files and document parts, and splitting keeps document parts. 3D models and media are not drawn or played</td>
+</tr>
+<tr>
+<td>Digital signatures, AES-GCM and integrity protection (ISO/TS 32003 and 32004)</td>
+<td>Yes; see <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/PDF20.md">PDF 2.0 in pdf-common</a> for what each covers</td>
+</tr>
+</tbody>
+</table></div>
+<p>New files are PDF 1.7 unless you ask for 2.0 with <code>Builder::pdf20</code> or write PDF/UA-2. <code>pdfc_ops::pdf20::upgrade</code> turns an existing document into PDF 2.0. Merging and splitting keep the version.</p>
+<h2 id="speed">Speed</h2>
+<p>Untagged files take the same path as before. The 46 existing jobs that touch the changed crates (loading, merging, splitting, creating, fonts, reading and drawing) ran in seven rounds, old and new code in turns: the average is unchanged (1.00×), and every job is within 3% either way.</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Job</th>
+<th style="text-align:right">pdf-common</th>
+<th style="text-align:right">Target</th>
+<th style="text-align:right">Speedup</th>
+<th>For comparison</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Create a tagged report, 1 page</td>
+<td style="text-align:right">0.57 ms</td>
+<td style="text-align:right">krilla 0.79 ms</td>
+<td style="text-align:right">1.4×</td>
+<td>iText 4.36 ms (7.6×)</td>
+</tr>
+<tr>
+<td>Create a tagged report, 20 pages</td>
+<td style="text-align:right">3.99 ms</td>
+<td style="text-align:right">krilla 8.13 ms</td>
+<td style="text-align:right">2.0×</td>
+<td>iText 68.4 ms (17×)</td>
+</tr>
+<tr>
+<td>Create a tagged report, 200 pages</td>
+<td style="text-align:right">38.4 ms</td>
+<td style="text-align:right">krilla 78.3 ms</td>
+<td style="text-align:right">2.0×</td>
+<td>iText 800 ms (21×)</td>
+</tr>
+<tr>
+<td>Merge 2 tagged files of 20 pages</td>
+<td style="text-align:right">6.61 ms</td>
+<td style="text-align:right">PDFBox 16.7 ms</td>
+<td style="text-align:right">2.5×</td>
+<td>iText 9.39 ms (1.4×); qpdf, tags lost 3.51 ms (0.53×)</td>
+</tr>
+<tr>
+<td>Merge 20 tagged files of 20 pages</td>
+<td style="text-align:right">78.0 ms</td>
+<td style="text-align:right">PDFBox 182 ms</td>
+<td style="text-align:right">2.3×</td>
+<td>iText 109 ms (1.4×); qpdf, tags lost 40.8 ms (0.52×)</td>
+</tr>
+<tr>
+<td>Extract 100 of 200 tagged pages</td>
+<td style="text-align:right">28.1 ms</td>
+<td style="text-align:right">PDFBox 86.3 ms</td>
+<td style="text-align:right">3.1×</td>
+<td>iText 31.9 ms (1.1×)</td>
+</tr>
+<tr>
+<td>Split 20 tagged pages into single files</td>
+<td style="text-align:right">5.12 ms</td>
+<td style="text-align:right">PDFBox 12.5 ms</td>
+<td style="text-align:right">2.4×</td>
+<td>iText 5.7 and 9.9 ms in two runs</td>
+</tr>
+<tr>
+<td>Split 200 tagged pages into single files</td>
+<td style="text-align:right">64.2 ms</td>
+<td style="text-align:right">PDFBox 398 ms</td>
+<td style="text-align:right">6.2×</td>
+<td>iText 133 ms (2.1×)</td>
+</tr>
+<tr>
+<td>Check for PDF/UA-1, 20 pages</td>
+<td style="text-align:right">3.55 ms</td>
+<td style="text-align:right">veraPDF 127 ms</td>
+<td style="text-align:right">35.7×</td>
+<td>pdfua, 12 rules 39.7 ms (11×)</td>
+</tr>
+<tr>
+<td>Check for PDF/UA-1, 200 pages</td>
+<td style="text-align:right">34.7 ms</td>
+<td style="text-align:right">veraPDF 1,394 ms</td>
+<td style="text-align:right">40.2×</td>
+<td>pdfua, 12 rules 418 ms (12×)</td>
+</tr>
+<tr>
+<td>Check krilla's file for PDF/UA-1, 20 pages</td>
+<td style="text-align:right">3.98 ms</td>
+<td style="text-align:right">veraPDF 138 ms</td>
+<td style="text-align:right">34.6×</td>
+<td>pdfua, 12 rules 56.2 ms (14×)</td>
+</tr>
+<tr>
+<td>Check for PDF/UA-2, 20 pages</td>
+<td style="text-align:right">3.71 ms</td>
+<td style="text-align:right">veraPDF 154 ms</td>
+<td style="text-align:right">41.4×</td>
+<td></td>
+</tr>
+<tr>
+<td>Open and read the structure tree, 200 pages</td>
+<td style="text-align:right">11.0 ms</td>
+<td style="text-align:right">PDFBox 42.5 ms</td>
+<td style="text-align:right">3.9×</td>
+<td></td>
+</tr>
+</tbody>
+</table></div>
+<p>Speedup is the other tool's time divided by ours, and below 1× means it is faster than pdf-common.</p>
+<ul>
+<li><strong>Slower than qpdf:</strong> qpdf merges the same files in about half the time, but its result has no tags left, so it isn't accessible any more.</li>
+<li><strong>Below the 1.5× goal:</strong> the one-page report. About 0.4 of its 0.57 ms doesn't depend on the number of pages, such as embedding the font.</li>
+<li><strong>What tags cost:</strong> the same report without tags takes 0.44, 1.7 and 12.9 ms, so tagging makes creation 1.3 to 3 times slower. The 200 pages hold 12,601 elements. The file grows from 127 KB to 381 KB; krilla's is 1.7 MB.</li>
+<li><strong>WebAssembly size:</strong> <code>pdfc-wasm</code> merges tagged files too, so the module grew from 566 to 769 KB (183 to 239 KB with gzip) when this was added.</li>
+<li><strong>What a check compares:</strong> pdfc-ua covers the rules <a href="#check">described above</a>, and veraPDF covers all rules of its profile. The files in the table pass both.</li>
+</ul>
+<p>Method: Intel Xeon (AVX-512), 4 vCPUs in a cloud VM, 15 GB RAM, Ubuntu 24.04, Rust 1.100.1, OpenJDK 21.0.13, Python 3.13, on 2026-12-29. Times are the mean of two full runs' medians; the PDF/UA-2 row is one run. The runs agreed within 5%, except iText's extraction at 11% and PDFBox's splitting of 200 pages at 12%. Java and Python tools ran in warm processes that timed themselves, Java after eight seconds of warm-up. Reports made by pdf-common and krilla hold the same pages, structure and text, which <code>accessibility_parity.rs</code> tests. Every reference result had to keep the tags, except qpdf's. iText also lays out the text itself, so its creation times include more work.</p>
+<pre><code class="language-sh">mvn -f crates/pdfc-bench/helpers/accessibility/pom.xml dependency:copy-dependencies -DoutputDirectory=/tmp/ua-lib
+python3 -m pip install -r crates/pdfc-bench/requirements.txt
+PDFC_BENCH_JAVA_LIBS=/tmp/ua-lib cargo bench -p pdfc-bench --bench accessibility
+</code></pre>
+
+<p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/ACCESSIBILITY.md">Edit this page on GitHub</a></p>
+  </main>
+  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#create">Create</a></li><li><a href="#tag-a-file-that-has-no-tags">Tag a file that has no tags</a></li><li><a href="#merge-split-and-extract">Merge, split and extract</a></li><li><a href="#check">Check</a></li><li><a href="#pdf-20">PDF 2.0</a></li><li><a href="#speed">Speed</a></li></ul></nav>
+</div>
+<script src="docs.js"></script>
+</body>
+</html>

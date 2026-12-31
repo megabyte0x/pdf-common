@@ -34,7 +34,7 @@
   </div>
 </nav>
 <div class="wrap doc-layout">
-  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="reading.html">Read PDF pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li></ul><p>Reference</p><ul><li><a href="library-map.html" aria-current="page">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="edit-and-sign.html">Edit, merge and sign</a></li><li><a href="reading.html">Read and draw pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li><li><a href="accessibility.html">Accessible PDF</a></li></ul><p>Reference</p><ul><li><a href="library-map.html" aria-current="page">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
   <main class="doc-body">
 <h1 id="library-map">Library map</h1>
 <p>The libraries pdf-common rebuilds, what each crate covers, and where each one stands. &quot;Covers&quot; lists the parts of each library a PDF toolchain typically calls; pdf-common rebuilds those parts, not each library's full surface.</p>
@@ -65,9 +65,16 @@
 <td>Done</td>
 </tr>
 <tr>
+<td>brotli, brotli-decompressor</td>
+<td>BSD-3-Clause/MIT</td>
+<td>BrotliDecode streams (PDF 2.0 extension), WOFF2</td>
+<td><code>pdfc-brotli</code></td>
+<td>Done; the encoder is near zlib level 6 in size, not near quality 11</td>
+</tr>
+<tr>
 <td>aes, cbc, ecb, md-5, sha2 (and RC4)</td>
 <td>MIT/Apache-2.0</td>
-<td>Standard Security Handler</td>
+<td>Password encryption, AES-GCM, hashes, and checking RSA, ECDSA and EdDSA signatures</td>
 <td><code>pdfc-crypto</code></td>
 <td>Done</td>
 </tr>
@@ -90,7 +97,7 @@
 <td>MIT/Apache-2.0</td>
 <td>WHATWG codecs, PDF strings and glyph names</td>
 <td><code>pdfc-encoding</code>, <code>pdfc-core</code></td>
-<td>Streaming conversion implemented. No fixed-buffer API or R6 SASLprep</td>
+<td>Streaming conversion, and SASLprep for AES-256 passwords. No fixed-buffer API</td>
 </tr>
 <tr>
 <td>wasm-bindgen, js-sys</td>
@@ -125,7 +132,7 @@
 <td>BSD-3-Clause</td>
 <td>Paths, images, gradients, clipping, blend modes and transparency groups</td>
 <td><code>pdfc-raster</code></td>
-<td>Drawing only. Page interpretation and rendering use <code>pdfc-content</code> and <code>pdfc-render</code></td>
+<td>Drawing only. Pages are drawn by <code>pdfc-render</code>, which uses it, and by <code>pdfc-view</code>, which has its own</td>
 </tr>
 </tbody>
 </table></div>
@@ -147,17 +154,17 @@
 <tr>
 <td>ITU T.88</td>
 <td><code>pdfc-jbig2</code></td>
-<td>JBIG2Decode, generic and text regions with MMR, arithmetic and limited Huffman coding</td>
+<td>JBIG2Decode: all region types with MMR, arithmetic and Huffman coding for viewers, and a strict subset</td>
 </tr>
 <tr>
 <td>ITU T.800</td>
 <td><code>pdfc-jpx</code></td>
-<td>JPXDecode, single-tile 8-bit grayscale and RGB subset</td>
+<td>JPXDecode, all of Part 1 through <code>decode_image</code>; strict single-tile 8-bit grayscale and RGB subset through <code>decode</code></td>
 </tr>
 <tr>
 <td>PDF color spaces and ICC</td>
 <td><code>pdfc-color</code></td>
-<td>Image samples, strokes and fills in <code>pdfc-render</code></td>
+<td>Images, strokes and fills in <code>pdfc-render</code> and <code>pdfc-view</code></td>
 </tr>
 <tr>
 <td>OpenType layout</td>
@@ -282,36 +289,71 @@
 <td>pdf.js</td>
 <td>Apache-2.0</td>
 <td>Rendering pages, text extraction, outlines</td>
-<td><code>pdfc-content</code>, <code>pdfc-text</code>, <code>pdfc-render</code></td>
+<td><code>pdfc-view</code>, <code>pdfc-content</code>, <code>pdfc-text</code>, <code>pdfc-render</code></td>
 <td><a href="reading.html">Reading candidates and gaps</a></td>
 </tr>
 <tr>
 <td>PDFium</td>
 <td>BSD-3-Clause</td>
 <td>Viewing and editing</td>
-<td><code>pdfc-render</code></td>
-<td>Page rendering candidate, editing outside scope</td>
+<td><code>pdfc-view</code>, <code>pdfc-render</code></td>
+<td><code>pdfc-view</code> draws pages. Page editing and form filling are in <code>pdfc-ops</code>. There is no editor to click in</td>
 </tr>
 <tr>
 <td>coherentpdf</td>
 <td>AGPL-3.0-or-later</td>
-<td>Page editing, splitting, merging, imposition and stamps</td>
+<td>Page editing, splitting, merging, turning, imposition, stamps and overlays</td>
 <td><code>pdfc-ops</code></td>
-<td>Also supports bookmarks, labels, attachments and metadata. Encryption on save in <code>pdfc-core</code></td>
+<td>Also supports bookmarks, labels, attachments and metadata. Encryption on save with <code>pdfc_ops::doc::save_encrypted</code></td>
 </tr>
 <tr>
 <td>PyMuPDF</td>
 <td>AGPL-3.0-only</td>
 <td>Page boxes, redaction, image and font inventory</td>
 <td><code>pdfc-ops</code></td>
-<td>Redaction covers vector paths and shadings visually without removing them. Full text extraction and conversion pending</td>
+<td>Redaction covers vector paths and shadings visually without removing them. Text extraction is in <code>pdfc-text</code>, without vertical text. Pages become images with <code>pdfc-view</code> or <code>pdfc-render</code>. PDFs are not converted to other document formats</td>
 </tr>
 <tr>
 <td>Ghostscript</td>
 <td>AGPL-3.0-only</td>
 <td>Compression, PDF/A, rasterising</td>
 <td><code>pdfc-compress</code></td>
-<td>Stream recompression, JPEG downsampling, font subsetting and a <a href="create-and-convert.html">closed PDF/A subset</a>. Rasterising is in <code>pdfc-render</code></td>
+<td>Stream recompression, JPEG downsampling, font subsetting and a <a href="create-and-convert.html">closed PDF/A subset</a>. Rasterising is in <code>pdfc-view</code> and <code>pdfc-render</code></td>
+</tr>
+<tr>
+<td>veraPDF</td>
+<td>GPL-3.0 or MPL-2.0</td>
+<td>PDF/UA-1 and PDF/UA-2 validation</td>
+<td><code>pdfc-ua</code></td>
+<td><a href="accessibility.html">Covered rules and gaps</a>. No PDF/A profiles. <code>pdfc_ua::tagging</code> adds tags, but nothing else is repaired</td>
+</tr>
+<tr>
+<td>Arlington PDF Model checker</td>
+<td>Apache-2.0</td>
+<td>Checking the objects of a file against the model of PDF</td>
+<td><code>pdfc-check</code></td>
+<td><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/PDF20.md#checking-a-file-against-the-model">What is checked and what is not</a>. The model's data is carried; its checker is not used. Rules the model states with functions this crate does not implement are counted, not judged</td>
+</tr>
+<tr>
+<td>pyHanko, OpenSSL</td>
+<td>MIT, Apache-2.0</td>
+<td>Verifying and making signatures</td>
+<td><code>pdfc-sign</code></td>
+<td><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/PDF20.md#verifying-signatures">Verifies signatures and timestamps, and signs, visibly or not</a>. The key stays with the caller</td>
+</tr>
+<tr>
+<td>PDFBox, iText</td>
+<td>Apache-2.0, AGPL-3.0</td>
+<td>Merging and splitting tagged files</td>
+<td><code>pdfc-ops</code></td>
+<td>Tags, bookmarks and named destinations are kept. <code>merge_files</code> holds one input in memory at a time</td>
+</tr>
+<tr>
+<td>krilla</td>
+<td>MIT or Apache-2.0</td>
+<td>Creating tagged PDF/UA files</td>
+<td><code>pdfc-build</code></td>
+<td><a href="accessibility.html">Tags for text, lists, tables, links, notes, figures, form fields and annotations</a></td>
 </tr>
 <tr>
 <td>Tesseract</td>
