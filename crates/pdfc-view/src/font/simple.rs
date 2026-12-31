@@ -184,10 +184,15 @@ impl Simple {
             match self.source {
                 Source::Embedded(_) => w,
                 // The standard fonts have advances of whole thousandths.
-                Source::Substitute(ref s) => self
-                    .name_of(s, code)
-                    .and_then(|n| s.standard_width(n))
-                    .unwrap_or((w * 1000.0).round() / 1000.0),
+                Source::Substitute(ref s) => {
+                    let name = self.name_of(s, code);
+                    // Nothing is as wide in them as a space.
+                    let nothing = name == Some(b".notdef");
+                    let space = nothing.then(|| s.by_name(b"space")).flatten();
+                    let w = space.and_then(|(p, g)| p.advance(g)).unwrap_or(w);
+                    name.and_then(|n| s.standard_width(n))
+                        .unwrap_or((w * 1000.0).round() / 1000.0)
+                }
             }
         })
     }
