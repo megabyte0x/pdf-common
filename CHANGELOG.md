@@ -4,8 +4,14 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 
 ## Unreleased
 
+### Fixed
+
+- **Merged forms: scripts follow renamed fields.** When two files have a field `Name`, a merge renames the later one to `Name-2`. The scripts, buttons and signature locks of that file now use the new name too, also where a script puts the name together while it runs. Functions that both files define get separate names, so each file's scripts keep working on its own fields. `MergeNoteKind::ScriptsNotFollowed` counts scripts that may still use an old name.
+- A merge also sees that two fields have the same name when the files write it in different encodings.
+
 ### Changed
 
+- Where a file writes full names such as `quiz.1.a` on its top-level fields, a merge now renames them at the beginning, to `quiz-2.1.a` instead of `quiz.1.a-2`, so that scripts still find `quiz.1`.
 - `pdfc-view` draws some heavy pages more exactly when `RenderOptions::refine` is set. Small pattern tiles that are turned or lie inside other tiles are looked up at many more places, and pixels where several shapes meet are drawn again with 81 samples on pages that take over a second.
 - With `RenderOptions::refine`, small curves no longer come out a little too small, thin lines that lie on themselves count once, faint colors on top of each other add up to the right color, and blend modes such as Difference are right at the edges of shapes. Pages whose drawing depends on such modes get more samples in the time there is.
 - `pdfc-view` counts the rows of shapes with thousands of edges four times as finely across and twice as finely down, in the same time or a little more.

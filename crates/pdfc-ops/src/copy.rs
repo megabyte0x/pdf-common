@@ -432,9 +432,20 @@ impl<'a> OutputBuilder<'a> {
                 &mut queue,
             )?;
         }
+        // The document's own scripts.
+        let mut lasting: HashSet<ObjectId> = HashSet::new();
         if let Some((source, uses)) = &mut level {
             for event in source.events() {
-                collect_named_uses(document, event, uses, &mut pending);
+                collect_named_uses(document, event, uses, false, &mut pending);
+            }
+            for script in source.scripts() {
+                match script {
+                    Object::Reference(id) => lasting.insert(*id),
+                    direct => {
+                        collect_named_uses(document, direct, uses, true, &mut pending);
+                        true
+                    }
+                };
             }
         }
         // Each id is queued at most once (on its first insertion into
@@ -447,7 +458,8 @@ impl<'a> OutputBuilder<'a> {
                 crate::merge::validate_supported_object(document, object, &mut pending)?;
             }
             if let Some((_, uses)) = &mut level {
-                collect_named_uses(document, object, uses, &mut pending);
+                let lasting = lasting.contains(&old_id);
+                collect_named_uses(document, object, uses, lasting, &mut pending);
             }
             referenced.clear();
             let skip_parent = selected_set.contains(&old_id);
