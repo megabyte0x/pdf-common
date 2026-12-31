@@ -4,7 +4,7 @@ ROOT = os.getcwd(); ARENA = os.path.join(ROOT, 'target/pdf-arena/arena')
 sys.path[:0] = [ARENA + '/medir', ARENA]; os.chdir(ARENA)
 import numpy as np
 import arena, reales, internet, sorpresa, types
-SEED = 647351059; READERS = ["pdf-common"]
+SEED = 666272190; READERS = ["pdf-common"]
 t0 = time.time()
 def say(*a): print('[%d s]' % (time.time() - t0), *a, flush=True)
 def png(a):
@@ -36,7 +36,7 @@ WHERE = {}
 def run(*a):
     r = subprocess.run([sys.executable, *a], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     say(' '.join(a)); print('\n'.join([l for l in r.stdout.splitlines() if ' bien ' not in l or '%' in l][-60:]), flush=True)
-only = os.environ.get('ONLY', 'surprise').split()
+only = os.environ.get("ONLY", "features surprise").split()
 if 'features' in only:
     run('conforme.py', 'todos', '--semilla', str(SEED)); run('medir/conformidad.py', 'medir', '--lectores', *READERS)
 if 'text' in only:

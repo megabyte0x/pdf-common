@@ -2,8 +2,8 @@
 set -u
 sw_vers | tr '\n' ' '; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
 R=$PWD; ARENA=$R/target/pdf-arena/arena; PY=$R/target/pdf-arena/venv/bin/python; L=$R/target/pdf-arena/readers
-REV=61c43e93
-[ "$(cat $ARENA/.rev 2>/dev/null)" = $REV ] || { mkdir -p $ARENA; git init -q $ARENA; git -C $ARENA fetch -q --depth 1 https://github.com/devruso-php-caca/pdf-arena.git 61c43e9381bb5d3ab3f8aaf1ccc2bca68414f14b; git -C $ARENA -c advice.detachedHead=false checkout -q -f FETCH_HEAD; echo $REV > $ARENA/.rev; }
+REV=a0710804
+[ "$(cat $ARENA/.rev 2>/dev/null)" = $REV ] || { mkdir -p $ARENA; git init -q $ARENA; git -C $ARENA fetch -q --depth 1 https://github.com/devruso-php-caca/pdf-arena.git a07108045f646ad2e27b12925d6091b0f975098b; git -C $ARENA -c advice.detachedHead=false checkout -q -f FETCH_HEAD; echo $REV > $ARENA/.rev; }
 cp crates/pdfc-arena/entry/pdf-common.json $ARENA/medir/contrincantes/
 [ -x $PY ] || python3 -m venv target/pdf-arena/venv
 $PY -m pip install -q numpy pypdfium2 fonttools pillow 2>&1 | tail -1
