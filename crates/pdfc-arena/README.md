@@ -22,6 +22,6 @@ leaves out.
 
 ## The entry
 
-`entry/` holds what a pull request to the arena would add: `pdf-common.json` goes in `medir/contrincantes/`, and
-`arena.patch` changes `medir/arena.py`. It has not been submitted. It pins a commit
-of `main`; move the pin to measure newer code.
+The arena's repository already has pdf-common. Its `medir/arena.py` names the commit of this repository that it builds
+(`PDF_COMMON_COMMIT`) and describes the reader, in Spanish. A pull request there that changes the two has newer code
+measured.

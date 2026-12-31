@@ -30,6 +30,19 @@ const TEXTURE_SIDE_MAX: f64 = 2048.0;
 const STRIP_ROWS: i32 = 32;
 /// Side of the texture a mean color is taken from.
 const AVERAGE_SIDE: i32 = 64;
+/// The same for a mean that many samples are to have.
+const FINE_AVERAGE_SIDE: i32 = 256;
+/// Where samples are taken, cells up to this many of them wide, and not
+/// longer than that, are looked up in a texture.
+const SAMPLED_CELL_MAX: f64 = 48.0;
+const SAMPLED_LENGTH_MAX: f64 = 256.0;
+/// Texels of it from one sample to the next, and the fewest and most along a
+/// side.
+const CLOSER: f64 = 64.0;
+const LOOKED_UP_SIDES: [f64; 2] = [256.0, 1024.0];
+/// Texels of all such textures of a page. When there are no more, others are
+/// as coarse as where nothing is sampled.
+pub(crate) const LOOKED_UP_MAX: usize = 1 << 24;
 /// Copies over more pixels than this are not kept whole.
 const KEPT_PIXELS_MAX: i64 = 1 << 24;
 /// Strips a painter keeps to itself.
@@ -41,7 +54,7 @@ const NESTED_ITEMS_MAX: u64 = 1 << 12;
 /// Cells painted for one strip.
 const STRIP_CELLS_MAX: i64 = 4_000_000;
 
-pub(crate) type Key = (usize, [u64; 6], [u32; 4], Box4);
+pub(crate) type Key = (usize, [u64; 6], u64, [u32; 4], Box4);
 type AverageKey = (usize, [u32; 4]);
 
 /// Patterns already made ready.
@@ -73,8 +86,11 @@ pub(crate) struct Tile {
     pub(crate) bbox: [f64; 4],
     step: [f64; 2],
     pub(crate) uncolored: bool,
-    /// Pixels are asked whether they are inside, not how much.
-    pub(crate) sampled: bool,
+    /// Samples along each side of a pixel of the page, where pixels are asked
+    /// whether they are inside, not how much; 0 where they are not.
+    pub(crate) fine: u32,
+    /// Pixels here to one of those samples, within what is sampled itself.
+    pub(crate) dense: f64,
 }
 
 pub(crate) struct Plan {
@@ -102,7 +118,8 @@ impl Tile {
         doc: &Document,
         s: &Arc<Stream>,
         matrix: Matrix,
-        sampled: bool,
+        fine: u32,
+        dense: f64,
     ) -> Option<Self> {
         let d = &s.dict;
         let b = doc.nums(&doc.get(d, b"BBox"), 4).filter(|b| b.len() == 4)?;
@@ -130,7 +147,8 @@ impl Tile {
             bbox,
             step,
             uncolored: doc.int(d, b"PaintType") == Some(2),
-            sampled,
+            fine,
+            dense,
         })
     }
 
@@ -138,6 +156,7 @@ impl Tile {
         (
             Arc::as_ptr(&self.stream) as usize,
             self.matrix.0.map(f64::to_bits),
+            self.dense.to_bits(),
             color_bits(color),
             view,
         )
@@ -187,6 +206,16 @@ impl Tile {
                 ];
             }
             cell_view = meet(cell_view, u);
+        }
+        if self.fine > 0 {
+            // Samples are not shared by cells that meet in them, so any
+            // number of copies may be painted.
+            let (short, long) = (a.min(b) / self.dense, a.max(b) / self.dense);
+            return Plan {
+                average: long <= AVERAGE_CELL_MAX * f64::from(self.fine),
+                texture: short <= SAMPLED_CELL_MAX && long <= SAMPLED_LENGTH_MAX,
+                cell_view,
+            };
         }
         Plan {
             average: a.max(b) <= AVERAGE_CELL_MAX,
@@ -259,10 +288,28 @@ impl Tile {
     }
 
     pub(crate) fn square(&self) -> Sheet {
-        self.sheet([AVERAGE_SIDE; 2])
+        let side = if self.fine > 0 {
+            FINE_AVERAGE_SIDE
+        } else {
+            AVERAGE_SIDE
+        };
+        self.sheet([side; 2])
     }
 
-    pub(crate) fn texture(&self, _view: Box4) -> Sheet {
+    /// Takes texels of its own from `left`, unless there are too few.
+    pub(crate) fn texture(&self, left: &mut usize) -> Sheet {
+        if self.fine > 0 {
+            // Samples are looked up in it, so its own are much closer.
+            let size = self.sides().map(|s| {
+                let n = s.max(s / self.dense * CLOSER);
+                (n.clamp(LOOKED_UP_SIDES[0], LOOKED_UP_SIDES[1]) as u32).next_power_of_two()
+            });
+            let texels = size[0] as usize * size[1] as usize;
+            if let Some(rest) = left.checked_sub(texels) {
+                *left = rest;
+                return self.sheet(size.map(|n| n as i32));
+            }
+        }
         let size = self.sides().map(|s| {
             // An even number, since many cells have an edge at their half.
             let n = (s * SAMPLES as f64 * 0.5).ceil() * 2.0;
@@ -273,6 +320,13 @@ impl Tile {
             n
         });
         self.sheet(size)
+    }
+
+    /// Texels of a sheet to a sample.
+    pub(crate) fn density(&self, at: &Sheet) -> f64 {
+        let sides = self.sides();
+        let n = |k: usize| f64::from(at.size[k]) / sides[k];
+        self.dense * n(0).max(n(1))
     }
 
     /// The cell painted wherever it shows.
@@ -347,8 +401,8 @@ impl Sheet {
         painter.canvas([0, 0, w, h], list, &at)
     }
 
-    pub(crate) fn average(&self, list: &List, tile: &Tile) -> Px {
-        let px = self.paint(list, &mut Painter::default().sampling(tile.sampled));
+    pub(crate) fn average(&self, list: &List) -> Px {
+        let px = self.paint(list, &mut Painter::default());
         let mut sum = [0.0f64; 4];
         for p in &px {
             for (s, v) in sum.iter_mut().zip(p) {
@@ -362,7 +416,7 @@ impl Sheet {
         // From pixels to texels, once the texture has its final size.
         let sides = tile.sides();
         let mut halvings = [0; 2];
-        for k in 0..2 {
+        for k in (0..2).filter(|_| tile.fine == 0) {
             let wanted = sides[k] * SAMPLES as f64;
             while f64::from(self.size[k] >> (halvings[k] + 1)) >= wanted
                 && self.size[k] >> halvings[k] & 1 == 0
@@ -385,7 +439,7 @@ impl Sheet {
             sheet: self,
             list,
             to,
-            sampled: tile.sampled,
+            sampled: tile.fine > 0,
             texels: OnceLock::new(),
             opaque: OnceLock::new(),
             id: fresh_id(),
@@ -511,6 +565,30 @@ impl Textured {
         }
     }
 
+    // The texel that the middle of each pixel is in.
+    fn look_up(&self, [x, y]: [i32; 2], cov: &[f32], out: &mut [Px], shift: [f64; 2]) {
+        const ONE: f64 = (1u64 << 32) as f64;
+        let texels = self.texels();
+        let p = self
+            .to
+            .apply([f64::from(x) + 0.5 - shift[0], f64::from(y) + 0.5 - shift[1]]);
+        // Where in the cell, in parts of its sides: these wrap by themselves.
+        let part = |v: f64, n: i32| (wrap(v / f64::from(n), 1.0) * ONE * ONE) as u128 as u64;
+        let mut u = part(p[0], self.size[0]);
+        let mut v = part(p[1], self.size[1]);
+        let du = part(self.to.0[0], self.size[0]);
+        let dv = part(self.to.0[1], self.size[1]);
+        let [w, h] = self.size.map(|v| v as u64);
+        for (o, c) in out.iter_mut().zip(cov) {
+            if *c > 0.0 {
+                let (i, j) = (((u >> 32) * w) >> 32, ((v >> 32) * h) >> 32);
+                *o = texels[(j * w + i) as usize];
+            }
+            u = u.wrapping_add(du);
+            v = v.wrapping_add(dv);
+        }
+    }
+
     fn texels(&self) -> &[Px] {
         self.texels.get_or_init(|| self.paint())
     }
@@ -534,7 +612,7 @@ impl Shade for Textured {
     }
 
     fn bytes(&self, x: i32, y: i32, out: &mut [u8], scratch: &mut ShadeScratch) -> bool {
-        if !self.upright() || !self.opaque() {
+        if self.sampled || !self.upright() || !self.opaque() {
             return false;
         }
         let n = out.len() / 3;
@@ -547,6 +625,10 @@ impl Shade for Textured {
     }
 
     fn row(&self, x: i32, y: i32, cov: &[f32], out: &mut [Px], scratch: &mut ShadeScratch) {
+        if self.sampled {
+            self.look_up([x, y], cov, out, scratch.shift);
+            return;
+        }
         if self.upright() {
             self.along([x, y], out.len(), scratch, |i, p| out[i] = p);
             return;
@@ -612,19 +694,67 @@ pub(crate) struct Copied {
 impl Copied {
     fn strip(&self, k: usize, painter: &mut Painter) -> Vec<Px> {
         let y0 = self.view[1] + k as i32 * STRIP_ROWS;
-        let b = [
-            self.view[0],
-            y0,
-            self.view[2],
-            (y0 + STRIP_ROWS).min(self.view[3]),
+        let y1 = (y0 + STRIP_ROWS).min(self.view[3]);
+        self.part([self.view[0], y0, self.view[2], y1], [0.0; 2], painter)
+    }
+
+    // What the cells leave in a box, all of them moved by `by`.
+    fn part(&self, b: Box4, by: [f64; 2], painter: &mut Painter) -> Vec<Px> {
+        let within = [
+            f64::from(b[0]) - by[0],
+            f64::from(b[1]) - by[1],
+            f64::from(b[2]) - by[0],
+            f64::from(b[3]) - by[1],
         ];
         let at: Vec<[f64; 2]> = self
             .tile
-            .cells(b.map(f64::from), STRIP_CELLS_MAX)
+            .cells(within, STRIP_CELLS_MAX)
             .into_iter()
-            .map(|[i, j]| self.tile.offset(i, j))
+            .map(|[i, j]| {
+                let o = self.tile.offset(i, j);
+                [o[0] + by[0], o[1] + by[1]]
+            })
             .collect();
         painter.canvas(b, &self.list, &at)
+    }
+
+    fn painter(&self) -> Box<Painter> {
+        Box::new(Painter::default().sampling(self.tile.fine > 0))
+    }
+
+    // A row where the cells are not a whole number of pixels from where they
+    // were laid out.
+    fn moved_row(&self, at: [i32; 2], out: &mut [Px], scratch: &mut ShadeScratch) {
+        let [x, y] = at;
+        let by = scratch.shift;
+        let found = |p: &(u64, [f64; 2], Box4, Vec<Px>)| {
+            p.0 == self.id
+                && p.1 == by
+                && (p.2[1]..p.2[3]).contains(&y)
+                && p.2[0] <= x
+                && x + out.len() as i32 <= p.2[2]
+        };
+        if !scratch.parts.iter().any(found) {
+            let w = scratch.wanted;
+            let b = [
+                w[0].min(x),
+                y,
+                w[2].max(x + out.len() as i32),
+                (y + STRIP_ROWS).min(w[3].max(y + 1)),
+            ];
+            let mut p = scratch.painter.take().unwrap_or_else(|| self.painter());
+            let part = self.part(b, by, &mut p);
+            scratch.painter = Some(p);
+            if scratch.parts.len() >= STRIPS_MAX {
+                scratch.parts.remove(0);
+            }
+            scratch.parts.push((self.id, by, b, part));
+        }
+        if let Some((_, _, b, part)) = scratch.parts.iter().find(|p| found(p)) {
+            let w = (b[2] - b[0]) as usize;
+            let from = (y - b[1]) as usize * w + (x - b[0]) as usize;
+            out.copy_from_slice(&part[from..from + out.len()]);
+        }
     }
 }
 
@@ -661,15 +791,20 @@ impl Shade for Copied {
 
     fn row(&self, x: i32, y: i32, _: &[f32], out: &mut [Px], scratch: &mut ShadeScratch) {
         let v = self.view;
-        let x = x - scratch.shift[0].round() as i32;
-        let y = y - scratch.shift[1].round() as i32;
+        let whole = scratch.shift.map(f64::round);
+        let near = |k: usize| (scratch.shift[k] - whole[k]).abs() < 1e-3;
+        if self.tile.fine > 0 && !(near(0) && near(1)) {
+            self.moved_row([x, y], out, scratch);
+            return;
+        }
+        let x = x - whole[0] as i32;
+        let y = y - whole[1] as i32;
         if hollow(v) || y < v[1] || y >= v[3] {
             return;
         }
         let k = ((y - v[1]) / STRIP_ROWS) as usize;
         let mut paint = || {
-            let new = || Box::new(Painter::default().sampling(self.tile.sampled));
-            let mut p = scratch.painter.take().unwrap_or_else(new);
+            let mut p = scratch.painter.take().unwrap_or_else(|| self.painter());
             let s = self.strip(k, &mut p);
             scratch.painter = Some(p);
             s

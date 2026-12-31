@@ -6,8 +6,9 @@ use crate::layers::Layers;
 use crate::list::{BAND_ROWS, Batch, Box4, Shape};
 use crate::obj::Obj;
 use crate::paint::{Layer, Painter, SMALL_ITEMS, Small};
-use crate::path::{Back, Matrix};
+use crate::path::{Back, Matrix, Path};
 use crate::sync::lock;
+use crate::tile::LOOKED_UP_MAX;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -28,6 +29,11 @@ const FINER_TIMES: f64 = 5.0;
 const SHIFTS_MAX: usize = 5;
 /// More time than the last drawing took that another one may need.
 const SPARE: f64 = 1.1;
+/// Pages that were drawn sooner are not worth a second look at places where
+/// shapes meet.
+const MEND_AFTER: Duration = Duration::from_secs(1);
+/// That may take up to this many times as long as the page took.
+const MEND_TIMES: u32 = 2;
 /// Threads that paint.
 const THREADS_MAX: usize = 64;
 /// Batches read before the first of them is painted.
@@ -96,6 +102,8 @@ fn scaled(page: &Page, size: [u32; 2], fine: f64) -> [f64; 2] {
 /// A page drawn once.
 struct Pass {
     rgb: Vec<u8>,
+    // For each band, which pixels several shapes cover in part.
+    marks: Vec<Vec<u8>>,
     // Pixels in which shapes may meet, counted as often as they do.
     meetings: u64,
     // There are patterns inside of patterns smaller than pixels.
@@ -107,7 +115,7 @@ struct Pass {
 
 /// How a page is drawn once.
 #[derive(Clone, Copy)]
-struct Size {
+struct Size<'a> {
     pixels: [u32; 2],
     // Samples along each side of a pixel.
     fine: u32,
@@ -115,6 +123,8 @@ struct Size {
     shift: [f64; 2],
     // With one thread, it is the one that asks.
     here: bool,
+    // The part of it to draw, as rectangles in samples.
+    only: Option<&'a Path>,
 }
 
 /// Adds to each pixel's `sums` the `fine` by `fine` samples made for it.
@@ -155,6 +165,8 @@ struct Band<'b> {
     batches: usize,
     // Threads that wait for that.
     waiting: u32,
+    // Which pixels several shapes cover in part: see `Painter::marks`.
+    marks: Vec<u8>,
 }
 
 /// A batch on its way to the page.
@@ -234,6 +246,7 @@ impl<'b> Stage<'b> {
                         out: Some(out),
                         batches: 0,
                         waiting: 0,
+                        marks: Vec::new(),
                     };
                     (Mutex::new(band), Condvar::new())
                 })
@@ -356,9 +369,12 @@ impl<'b> Stage<'b> {
         {
             return;
         }
-        let Band { layers, out, .. } = band;
+        let Band {
+            layers, out, marks, ..
+        } = band;
         let b = self.box_of(k);
         painter.enter(b);
+        std::mem::swap(painter.marks(), marks);
         if layers.is_empty()
             && let Some(out) = out.take()
         {
@@ -367,6 +383,7 @@ impl<'b> Stage<'b> {
         if !self.late.load(Ordering::Relaxed) {
             painter.batch(&job.batch, items, &job.small, layers);
         }
+        std::mem::swap(painter.marks(), marks);
         if job.last {
             while layers.len() > 1 {
                 painter.pop(layers);
@@ -635,6 +652,7 @@ impl Document {
             fine: 1,
             shift: [0.0; 2],
             here,
+            only: None,
         };
         let mut first = {
             // A page that is mostly edges need not be finished before it is
@@ -653,6 +671,22 @@ impl Document {
             && begun.elapsed() < more
         {
             finer = self.refine(page, &mut rgb, [width, height], begun, options);
+        } else if options
+            .refine
+            .is_some_and(|more| begun.elapsed() < more / 2)
+            && first.complete
+            && begun.elapsed() > MEND_AFTER
+        {
+            let until = Instant::now() + begun.elapsed() * MEND_TIMES;
+            let until = until.min(begun + options.refine.unwrap_or_default());
+            self.mend(
+                page,
+                &mut rgb,
+                &first.marks,
+                [width, height],
+                until,
+                options,
+            );
         }
         let late = !first.complete && options.time_limit.is_some_and(|t| begun.elapsed() > t);
         if !first.useful && !finer && !late {
@@ -665,6 +699,80 @@ impl Document {
         }
         image.rgb = rgb;
         Ok(complete)
+    }
+
+    // Draws the pixels again in which the edges of several shapes meet, with
+    // many samples: the shares that the shapes cover do not tell how much of
+    // one hides another, and where two only touch, what is below would show.
+    fn mend(
+        self: &Arc<Self>,
+        page: &Page,
+        rgb: &mut [u8],
+        marks: &[Vec<u8>],
+        pixels: [u32; 2],
+        until: Instant,
+        options: &RenderOptions,
+    ) {
+        // An odd number, so that one is in the middle.
+        let fine = 9;
+        if pixels[0].max(pixels[1]) > SIDE_MAX / fine {
+            return;
+        }
+        let w = pixels[0] as usize;
+        let mut runs = Vec::new();
+        for (band, marks) in marks.iter().enumerate() {
+            for (row, marks) in marks.chunks_exact(w).enumerate() {
+                let y = band * BAND_ROWS as usize + row;
+                let mut x = 0;
+                for run in marks.chunk_by(|a, b| *a & 2 == *b & 2) {
+                    if run[0] & 2 != 0 {
+                        runs.push([y, x, x + run.len()]);
+                    }
+                    x += run.len();
+                }
+            }
+        }
+        if runs.is_empty() {
+            return;
+        }
+        let mut only = Path::default();
+        let k = f64::from(fine);
+        for [y, a, b] in &runs {
+            only.rect(*a as f64 * k, *y as f64 * k, (b - a) as f64 * k, k);
+        }
+        let size = Size {
+            pixels,
+            fine,
+            shift: [0.0; 2],
+            here: false,
+            only: Some(&only),
+        };
+        let samples = self.pass(page, size, Some(until), u64::MAX, options, Vec::new());
+        if !samples.complete {
+            return;
+        }
+        let fine = fine as usize;
+        let count = (fine * fine) as u32;
+        for [y, a, b] in runs {
+            for x in a..b {
+                let mut sum = [0u32; 3];
+                for row in samples
+                    .rgb
+                    .chunks_exact(w * fine * 3)
+                    .skip(y * fine)
+                    .take(fine)
+                {
+                    for p in row[x * fine * 3..][..fine * 3].chunks_exact(3) {
+                        for (s, v) in sum.iter_mut().zip(p) {
+                            *s += u32::from(*v);
+                        }
+                    }
+                }
+                for (o, s) in rgb[(y * w + x) * 3..][..3].iter_mut().zip(sum) {
+                    *o = ((s + count / 2) / count) as u8;
+                }
+            }
+        }
     }
 
     // Draws the page again with many samples in each pixel, as many as there
@@ -690,6 +798,7 @@ impl Document {
                 fine,
                 shift,
                 here: false,
+                only: None,
             };
             let samples = self.pass(page, size, Some(until), u64::MAX, options, Vec::new());
             if !samples.complete {
@@ -749,7 +858,7 @@ impl Document {
     fn pass(
         self: &Arc<Self>,
         page: &Page,
-        size: Size,
+        size: Size<'_>,
         limit: Option<Instant>,
         enough: u64,
         options: &RenderOptions,
@@ -774,6 +883,9 @@ impl Document {
             let grace = options.time_limit.map_or(Duration::ZERO, |t| t / 16);
             let end = limit.map(|l| if fine > 1 { l } else { l + grace });
             painter.begin(enough / 4, end, fine > 1);
+            if size.only.is_some() {
+                painter.mend(fine);
+            }
             Hired {
                 painter,
                 home: &self.painters,
@@ -783,6 +895,7 @@ impl Document {
         shared.deadline = limit;
         shared.threads = threads;
         shared.fine = if fine > 1 { fine } else { 0 };
+        shared.texels_left = LOOKED_UP_MAX;
         let complete = std::thread::scope(|s| {
             let _closer = Closer(&stage);
             let press = Press {
@@ -807,9 +920,20 @@ impl Document {
         });
         let complete = complete && !stage.late.load(Ordering::Relaxed);
         let meetings = shared.meetings + stage.partly.load(Ordering::Relaxed);
+        let marks = stage
+            .bands
+            .iter()
+            .map(|b| std::mem::take(&mut lock(&b.0).marks));
+        // A mesh of colors would be painted again as a whole, for a few pixels.
+        let marks = if enough < u64::MAX / 4 && !shared.meshes {
+            marks.collect()
+        } else {
+            Vec::new()
+        };
         drop(stage);
         Pass {
             rgb,
+            marks,
             meetings,
             patterns: shared.patterns,
             useful: meetings <= enough,
@@ -821,7 +945,7 @@ impl Document {
     fn draw(
         self: &Arc<Self>,
         page: &Page,
-        size: Size,
+        size: Size<'_>,
         options: &RenderOptions,
         press: Press<'_, '_>,
         shared: &mut Shared,
@@ -861,6 +985,9 @@ impl Document {
             view.map(f64::from),
             0,
         );
+        if let Some(only) = size.only {
+            run.only(only.clone());
+        }
         run.back = Some(Back {
             page: b,
             rotate: page.rotate,
@@ -883,5 +1010,71 @@ impl Document {
         let complete = !run.stopped;
         let _ = run.finish();
         complete
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    // Two shapes share a slanted border that no pixel follows. Covered one
+    // after the other they leave a light line, which mending takes away.
+    #[test]
+    fn mending_closes_a_seam() {
+        let content = "0 g 10 10 m 90 10 l 90 90 l f 10 10 m 90 90 l 10 90 l f\n\
+                       0 g 0 0 5.5 5.5 re f 20 0 m 30.3 0 l 30.3 5 l 20 5 l f";
+        let content = content.replace("90 90 l", "90 83 l");
+        let file = format!(
+            "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+             2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+             3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>\nendobj\n\
+             4 0 obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n\
+             trailer\n<< /Size 5 /Root 1 0 R >>\n%%EOF\n",
+            content.len()
+        );
+        let doc = Arc::new(Document::open(file.into_bytes()).unwrap());
+        let page = doc.page(1).unwrap();
+        let options = RenderOptions {
+            threads: 1,
+            refine: Some(Duration::from_secs(60)),
+            ..RenderOptions::default()
+        };
+        let pixels = [100, 100];
+        let size = Size {
+            pixels,
+            fine: 1,
+            shift: [0.0; 2],
+            here: false,
+            only: None,
+        };
+        // Marks are only made where meetings are counted.
+        let enough = 1 << 30;
+        let drawn = doc.pass(&page, size, None, enough, &options, Vec::new());
+        let at = |rgb: &[u8], x: usize, y: usize| rgb[((99 - y) * 100 + x) * 3];
+        // The border goes from (10, 10) to (90, 83).
+        let border = |x: usize| 10 + (x - 10) * 73 / 80;
+        let lightest = |rgb: &[u8]| (15..85).map(|x| at(rgb, x, border(x))).max();
+        assert!(lightest(&drawn.rgb) > Some(40));
+        let mut mended = drawn.rgb.clone();
+        let until = Instant::now() + Duration::from_secs(60);
+        doc.mend(&page, &mut mended, &drawn.marks, pixels, until, &options);
+        // Where a shape covers next to nothing of a pixel, it is left alone.
+        assert!(lightest(&mended) < Some(8));
+        // A pixel that one shape covers in part stays as it was.
+        for (x, y) in [(5, 5), (30, 2), (50, 95), (60, 2)] {
+            assert_eq!(at(&mended, x, y), at(&drawn.rgb, x, y));
+        }
+        // Out of time, all of it does.
+        let mut late = drawn.rgb.clone();
+        doc.mend(
+            &page,
+            &mut late,
+            &drawn.marks,
+            pixels,
+            Instant::now(),
+            &options,
+        );
+        assert_eq!(late, drawn.rgb);
     }
 }

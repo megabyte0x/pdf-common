@@ -71,6 +71,8 @@ pub(crate) struct Raster {
     pub(crate) plain: bool,
     /// Ask only whether the middle of a pixel is inside.
     pub(crate) sampled: bool,
+    /// Even where shapes are thin.
+    pub(crate) always: bool,
     /// When to stop, even within a shape that has very many edges.
     pub(crate) limit: Option<Instant>,
     // Specks of the rows being filled.
@@ -459,7 +461,7 @@ impl Raster {
         if inside(wind, even_odd) && from < w {
             self.spans.push([x0 + from as i32, x0 + w as i32]);
         }
-        if thin > thick {
+        if thin > thick && !self.always {
             // As it was: those that begin in this row wait again.
             let (ended, pending) = (&mut self.ended, &mut self.pending);
             pending.append(ended);

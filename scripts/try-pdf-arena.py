@@ -42,9 +42,8 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(ROOT, "target", "pdf-arena")
 ARENA = os.path.join(WORK, "arena")
-ENTRY = os.path.join(ROOT, "crates", "pdfc-arena", "entry")
 ARENA_URL = "https://github.com/devruso-php-caca/pdf-arena.git"
-ARENA_COMMIT = "02d1fa5a3d427e0da9ddcd521c8616f534a41b03"
+ARENA_COMMIT = "b152feb72e88c549d0dc53b6110d38fafd835b8f"
 READER = "pdf-common"
 # Files of a few megabytes at most, in about the order of their cost.
 QUICK = ["babel", "oraculo", "firmamento", "enigma", "guiones", "ovillo", "cebolla", "fractal"]
@@ -102,7 +101,6 @@ def set_up(python):
         run(["git", "init", "-q", ARENA])
         run(["git", "-C", ARENA, "fetch", "-q", "--depth", "1", ARENA_URL, ARENA_COMMIT])
         run(["git", "-C", ARENA, "-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"])
-        run(["git", "-C", ARENA, "apply", os.path.join(ENTRY, "arena.patch")])
         # Spotlight leaves folders named *.noindex alone; indexing the test files would disturb the times.
         for folder in ("out", "lectores"):
             os.makedirs(os.path.join(ARENA, folder + ".noindex"))
@@ -111,7 +109,6 @@ def set_up(python):
             os.rename(kept, real)
         with open(at, "w") as f:
             f.write(ARENA_COMMIT)
-    shutil.copy(os.path.join(ENTRY, "pdf-common.json"), os.path.join(ARENA, "medir", "contrincantes"))
     if not os.path.exists(python):
         say("Making a Python environment with numpy ...")
         run([sys.executable, "-m", "venv", os.path.join(WORK, "venv")])

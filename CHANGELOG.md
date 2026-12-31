@@ -2,6 +2,12 @@
 
 All crates share one version. Until 1.0 the API can change between versions; changes that can break a build are listed under each version.
 
+## Unreleased
+
+### Changed
+
+- `pdfc-view` draws some heavy pages more exactly when `RenderOptions::refine` is set. Small pattern tiles that are turned or lie inside other tiles are looked up at many more places, and pixels where several shapes meet are drawn again with 81 samples on pages that take over a second.
+
 ## 0.2.0
 
 ### Added
