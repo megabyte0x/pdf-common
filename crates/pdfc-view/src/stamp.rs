@@ -5,6 +5,7 @@
 //! of a few pixels are painted enlarged and then averaged: painted small,
 //! every clip inside would take its share of the same pixel again.
 use crate::list::{Box4, List, Px, Shade, ShadeScratch};
+use crate::obj::Stream;
 use crate::paint::Painter;
 use crate::path::Matrix;
 use std::collections::HashMap;
@@ -33,7 +34,8 @@ type Key = (usize, [i64; 4], [u8; 2], u64);
 /// The pictures made so far.
 #[derive(Default)]
 pub(crate) struct Book {
-    uses: HashMap<usize, u32>,
+    // The forms are kept, or others could come to lie where they were.
+    uses: HashMap<usize, (u32, Arc<Stream>)>,
     pictures: HashMap<Key, Option<Arc<Stamp>>>,
     pixels: usize,
     painter: Painter,
@@ -103,8 +105,9 @@ impl Spot {
 
 impl Book {
     /// Counts a use of a form; whether pictures of it are worth making.
-    pub(crate) fn used(&mut self, form: usize) -> bool {
-        let n = self.uses.entry(form).or_insert(0);
+    pub(crate) fn used(&mut self, form: &Arc<Stream>) -> bool {
+        let at = Arc::as_ptr(form) as usize;
+        let (n, _) = self.uses.entry(at).or_insert_with(|| (0, form.clone()));
         *n = n.saturating_add(1);
         *n > USES_MIN
     }

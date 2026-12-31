@@ -409,7 +409,19 @@ impl Sheet {
                 *s += f64::from(*v);
             }
         }
-        sum.map(|v| (v / px.len().max(1) as f64) as f32)
+        // Where shapes only touch, a little of what lies below seems to show.
+        // It does not when they leave no sample open.
+        let mut painter = Painter::default();
+        painter.sampling(true);
+        let leaks = sum[3] < px.len() as f64
+            && sum[3] > 0.0
+            && self.paint(list, &mut painter).iter().all(|p| p[3] >= 1.0);
+        let all = if leaks {
+            sum[3]
+        } else {
+            px.len().max(1) as f64
+        };
+        sum.map(|v| (v / all) as f32)
     }
 
     pub(crate) fn placed(self, list: Arc<List>, tile: &Tile) -> Textured {
@@ -471,9 +483,9 @@ pub(crate) struct Textured {
 
 impl Textured {
     fn paint(&self) -> Vec<Px> {
-        let mut px = self
-            .sheet
-            .paint(&self.list, &mut Painter::default().sampling(self.sampled));
+        let mut painter = Painter::default();
+        painter.sampling(self.sampled);
+        let mut px = self.sheet.paint(&self.list, &mut painter);
         let [mut w, mut h] = self.sheet.size.map(|v| v as usize);
         let mean = |a: Px, b: Px| {
             let mut m = a;
@@ -718,8 +730,11 @@ impl Copied {
         painter.canvas(b, &self.list, &at)
     }
 
-    fn painter(&self) -> Box<Painter> {
-        Box::new(Painter::default().sampling(self.tile.fine > 0))
+    // One for the cells: the last one, if there is one, whatever that was for.
+    fn painter(&self, kept: &mut Option<Box<Painter>>) -> Box<Painter> {
+        let mut painter = kept.take().unwrap_or_default();
+        painter.sampling(self.tile.fine > 0);
+        painter
     }
 
     // A row where the cells are not a whole number of pixels from where they
@@ -742,7 +757,7 @@ impl Copied {
                 w[2].max(x + out.len() as i32),
                 (y + STRIP_ROWS).min(w[3].max(y + 1)),
             ];
-            let mut p = scratch.painter.take().unwrap_or_else(|| self.painter());
+            let mut p = self.painter(&mut scratch.painter);
             let part = self.part(b, by, &mut p);
             scratch.painter = Some(p);
             if scratch.parts.len() >= STRIPS_MAX {
@@ -804,7 +819,7 @@ impl Shade for Copied {
         }
         let k = ((y - v[1]) / STRIP_ROWS) as usize;
         let mut paint = || {
-            let mut p = scratch.painter.take().unwrap_or_else(|| self.painter());
+            let mut p = self.painter(&mut scratch.painter);
             let s = self.strip(k, &mut p);
             scratch.painter = Some(p);
             s

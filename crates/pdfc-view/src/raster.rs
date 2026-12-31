@@ -15,11 +15,13 @@ const CUTS_MAX: usize = 24;
 /// Even cuts of a busy row.
 const EVEN_CUTS: usize = 16;
 /// Lines a row is counted on.
-const GRID_CUTS: usize = 64;
+const GRID_CUTS: usize = 128;
 /// Rows with more edges than this are counted on a grid.
 const GRID_EDGES_MIN: usize = 1500;
 /// Grid columns per pixel.
-const GRID: usize = 256;
+const GRID: usize = 1024;
+/// Parts of a pixel whose columns are added up at once.
+const LANES: usize = 32;
 /// With this many edges in a row fewer lines have to do.
 const GRID_EDGES_MANY: usize = 1 << 20;
 /// Rows with up to this many edges may be simple.
@@ -62,11 +64,14 @@ pub(crate) struct Raster {
     // The last ones within a segment, from its start.
     inner: Vec<[u32; 2]>,
     slice: Vec<Cross>,
-    grid: Vec<i32>,
-    // The columns of the grid with an edge, one bit each, and by how much
-    // each pixel is covered more than the one before.
-    used: Vec<u64>,
-    steps: Vec<i32>,
+    // How the winding number changes at each column. 16 bits are quicker, and
+    // enough for most rows.
+    grid: Vec<i16>,
+    wide: Vec<i32>,
+    whole: Whole,
+    partial: Vec<Active>,
+    // How many of the columns of each pixel are inside, on all lines.
+    counts: Vec<i32>,
     /// The shape hardly ever overlaps itself: try the quick way first.
     pub(crate) plain: bool,
     /// Ask only whether the middle of a pixel is inside.
@@ -114,6 +119,15 @@ impl Active {
     fn at(&self, y: f32) -> f32 {
         self.x + (y - self.top) * self.slope
     }
+}
+
+/// Edges that go through all of a row that is counted on a grid: their
+/// columns there on the first line, and how much further they are on the next.
+#[derive(Default)]
+struct Whole {
+    x: Vec<f32>,
+    step: Vec<f32>,
+    dir: Vec<i32>,
 }
 
 #[derive(Clone, Copy)]
@@ -780,17 +794,65 @@ impl Raster {
         }
     }
 
+    // Puts the edges that go through all of a row next to those that begin
+    // near them, so that lines are counted from left to right.
+    fn lay_out(&mut self, top: f32, h: f32) {
+        let w = self.cov.len();
+        self.partial.clear();
+        self.next.clear();
+        self.next.resize(w + 1, 0);
+        let whole = |e: &Active| e.top <= top && e.bottom >= top + 1.0;
+        let column = |e: &Active| (e.at(top).max(0.0) as usize).min(w - 1);
+        let mut n = 0;
+        for e in self.live.iter().chain(&self.pending) {
+            if whole(e) {
+                self.next[column(e) + 1] += 1;
+                n += 1;
+            } else {
+                self.partial.push(*e);
+            }
+        }
+        for i in 1..=w {
+            self.next[i] += self.next[i - 1];
+        }
+        self.whole.x.resize(n, 0.0);
+        self.whole.step.resize(n, 0.0);
+        self.whole.dir.resize(n, 0);
+        let step = h * GRID as f32;
+        for e in self.live.iter().chain(&self.pending).filter(|e| whole(e)) {
+            let at = &mut self.next[column(e)];
+            let i = *at as usize;
+            self.whole.x[i] = e.at(top + 0.5 * h) * GRID as f32 + 0.5;
+            self.whole.step[i] = e.slope * step;
+            self.whole.dir[i] = e.dir;
+            *at += 1;
+        }
+    }
+
     // Counts a row with a great many edges on a fine grid: which of its
     // columns are inside, on lines through the row.
     fn grid_row(&mut self, even_odd: bool, top: f32) {
+        let edges = self.live.iter().chain(&self.pending);
+        // As far from 0 as the winding number may get.
+        let most: u64 = edges.map(|e| u64::from(e.dir.unsigned_abs())).sum();
+        if most < 1 << 15 {
+            let mut grid = std::mem::take(&mut self.grid);
+            self.grid_row_with(&mut grid, even_odd, top);
+            self.grid = grid;
+        } else {
+            let mut grid = std::mem::take(&mut self.wide);
+            self.grid_row_with(&mut grid, even_odd, top);
+            self.wide = grid;
+        }
+    }
+
+    fn grid_row_with<W: Wind>(&mut self, grid: &mut Vec<W>, even_odd: bool, top: f32) {
         let w = self.cov.len();
         let cols = w * GRID;
-        self.grid.clear();
-        self.grid.resize(cols + 1, 0);
-        self.used.clear();
-        self.used.resize(cols / 64 + 1, 0);
-        self.steps.clear();
-        self.steps.resize(w + 2, 0);
+        grid.clear();
+        grid.resize(cols + GRID, W::default());
+        self.counts.clear();
+        self.counts.resize(w, 0);
         let edges = self.live.len() + self.pending.len();
         let mut all = self.live.iter().chain(&self.pending);
         let cuts = if all.all(|e| e.slope == 0.0 && e.top <= top && e.bottom >= top + 1.0) {
@@ -801,41 +863,129 @@ impl Raster {
             self.cuts(GRID_CUTS / 8)
         };
         let h = 1.0 / cuts as f32;
+        self.lay_out(top, h);
         for k in 0..cuts {
             let y = top + (k as f32 + 0.5) * h;
-            for e in self.live.iter().chain(&self.pending) {
+            for e in &self.partial {
                 if e.top <= y && e.bottom > y {
                     let x = e.at(y) * GRID as f32 + 0.5;
                     let x = (x.max(0.0) as usize).min(cols);
-                    self.grid[x] += e.dir;
-                    self.used[x / 64] |= 1 << (x % 64);
+                    let g = &mut grid[place(x as i32) as usize];
+                    *g = g.and(W::of(e.dir));
                 }
             }
-            let mut wind = 0i32;
-            for (i, used) in self.used.iter_mut().enumerate() {
-                let mut left = std::mem::take(used);
-                while left != 0 {
-                    let x = i * 64 + left.trailing_zeros() as usize;
-                    left &= left - 1;
-                    let before = inside(wind, even_odd);
-                    wind += std::mem::take(&mut self.grid[x]);
-                    let after = inside(wind, even_odd);
-                    if before != after {
-                        // All columns from here on change sides.
-                        let part = (x % GRID) as i32;
-                        let whole = GRID as i32;
-                        let sign = if after { 1 } else { -1 };
-                        self.steps[x / GRID] += sign * (whole - part);
-                        self.steps[x / GRID + 1] += sign * part;
-                    }
+            // Several lines of code for a short way: this is where the time goes.
+            let mut columns = [0i32; 256];
+            let line = k as f32;
+            let whole = &self.whole;
+            let parts = whole.x.chunks(256).zip(whole.step.chunks(256));
+            for ((x, step), dir) in parts.zip(whole.dir.chunks(256)) {
+                for ((c, x), step) in columns.iter_mut().zip(x).zip(step) {
+                    *c = (line * step + x).max(0.0).min(cols as f32) as i32;
+                    *c = place(*c);
                 }
+                for (c, dir) in columns.iter().zip(dir) {
+                    let g = &mut grid[*c as usize];
+                    *g = g.and(W::of(*dir));
+                }
+            }
+            if even_odd {
+                count(grid, &mut self.counts, W::is_odd);
+            } else {
+                count(grid, &mut self.counts, |wind| wind != W::default());
             }
         }
         let unit = h / GRID as f32;
-        for (a, n) in self.acc.iter_mut().zip(&self.steps) {
-            *a += *n as f32 * unit;
+        let mut before = 0;
+        for (a, n) in self.acc.iter_mut().zip(self.counts.iter().chain(&[0])) {
+            *a += (*n - before) as f32 * unit;
+            before = *n;
         }
     }
+}
+
+/// A winding number.
+trait Wind: Copy + Default + PartialEq {
+    fn of(dir: i32) -> Self;
+    fn and(self, more: Self) -> Self;
+    fn is_odd(self) -> bool;
+}
+
+impl Wind for i16 {
+    #[inline]
+    fn of(dir: i32) -> Self {
+        dir as Self
+    }
+
+    #[inline]
+    fn and(self, more: Self) -> Self {
+        self.wrapping_add(more)
+    }
+
+    #[inline]
+    fn is_odd(self) -> bool {
+        self & 1 != 0
+    }
+}
+
+impl Wind for i32 {
+    #[inline]
+    fn of(dir: i32) -> Self {
+        dir
+    }
+
+    #[inline]
+    fn and(self, more: Self) -> Self {
+        self.wrapping_add(more)
+    }
+
+    #[inline]
+    fn is_odd(self) -> bool {
+        self & 1 != 0
+    }
+}
+
+/// Where a column of the grid is kept: those of a pixel are cut in `LANES`
+/// parts, whose first ones stand side by side, then their second ones, and so
+/// on. All parts can be added up at the same time.
+#[inline]
+const fn place(column: i32) -> i32 {
+    const LANES: i32 = self::LANES as i32;
+    const PART: i32 = GRID as i32 / LANES;
+    let (pixel, column) = (column & -(GRID as i32), column & (GRID as i32 - 1));
+    pixel | (column % PART * LANES + column / PART)
+}
+
+/// Adds to each pixel how many of its columns are inside, and clears the grid.
+#[inline]
+fn count<W: Wind>(grid: &mut [W], counts: &mut [i32], inside: impl Fn(W) -> bool) {
+    let mut wind = W::default();
+    let (pixels, beyond) = grid.as_chunks_mut::<GRID>();
+    for (pixel, n) in pixels.iter_mut().zip(counts) {
+        let (columns, _) = pixel.as_chunks_mut::<LANES>();
+        let mut winds = [W::default(); LANES];
+        for column in &*columns {
+            for (w, c) in winds.iter_mut().zip(column) {
+                *w = w.and(*c);
+            }
+        }
+        // What each part begins with.
+        for w in &mut winds {
+            let part = *w;
+            *w = wind;
+            wind = wind.and(part);
+        }
+        let mut sums = [0i16; LANES];
+        for column in columns {
+            for ((w, c), s) in winds.iter_mut().zip(column).zip(&mut sums) {
+                *w = w.and(*c);
+                *c = W::default();
+                *s += i16::from(inside(*w));
+            }
+        }
+        *n += sums.iter().map(|s| i32::from(*s)).sum::<i32>();
+    }
+    beyond.fill(W::default());
 }
 
 #[inline]
