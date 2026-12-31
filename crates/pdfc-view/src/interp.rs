@@ -141,7 +141,7 @@ pub(crate) struct Shared {
     images: HashMap<usize, Option<Arc<Image>>>,
     masks: HashMap<(usize, [u64; 6]), Option<Arc<SoftMask>>>,
     pub(crate) tiles: tile::Memo,
-    stamps: stamp::Book,
+    pub(crate) stamps: stamp::Book,
     shadings: HashMap<(usize, [u64; 6], Box4), Paint>,
     tapes: Vec<Tape>,
     // The forms and glyphs being painted, one in the other.
@@ -2050,7 +2050,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             return false;
         }
         let form = Arc::as_ptr(s) as usize;
-        if !self.shared.stamps.used(form) || self.hidden > 0 {
+        if !self.shared.stamps.used(s) || self.hidden > 0 {
             return false;
         }
         let Some(inherited) = self.inherited() else {

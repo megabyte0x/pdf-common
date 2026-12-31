@@ -200,10 +200,9 @@ fn refining_closes_seams() {
     }
 }
 
-// Tiles much smaller than a pixel, turned and one inside of the other, give
-// the color of what they cover on average.
-#[test]
-fn refined_small_tiles_keep_their_color() {
+/// Two patterns for the objects 5 and 6: tiles much smaller than a pixel,
+/// turned, filled with others.
+fn small_tiles() -> [String; 2] {
     let outer = "/Pattern cs /Q scn 0 0 3 3 re f";
     let inner = "0 0 1 rg 0 0 0.35 0.7 re f";
     let tile = |step: f64, matrix: &str, resources: &str, content: &str| {
@@ -214,13 +213,22 @@ fn refined_small_tiles_keep_their_color() {
             content.len()
         )
     };
-    let first = tile(
-        6.0,
-        "0.8 0.6 -0.6 0.8 1.3 2.1",
-        "/Pattern << /Q 6 0 R >>",
-        outer,
-    );
-    let second = tile(0.7, "0.6 0.3 -0.3 0.6 0.4 0.7", "", inner);
+    [
+        tile(
+            6.0,
+            "0.8 0.6 -0.6 0.8 1.3 2.1",
+            "/Pattern << /Q 6 0 R >>",
+            outer,
+        ),
+        tile(0.7, "0.6 0.3 -0.3 0.6 0.4 0.7", "", inner),
+    ]
+}
+
+// Tiles much smaller than a pixel, turned and one inside of the other, give
+// the color of what they cover on average.
+#[test]
+fn refined_small_tiles_keep_their_color() {
+    let [first, second] = small_tiles();
     let content = "/Pattern cs /P scn 0 0 100 100 re f";
     let options = RenderOptions {
         refine: Some(Duration::from_secs(60)),
@@ -236,6 +244,112 @@ fn refined_small_tiles_keep_their_color() {
     for (c, wanted) in [(0, 255.0 * 0.875), (1, 255.0 * 0.875), (2, 255.0)] {
         assert!((sum(c) - wanted).abs() < 1.5, "{c}: {}", sum(c));
     }
+}
+
+/// How much of the ink of black shapes is on a page, in pixels of `side`.
+fn ink(content: &str, side: u32, refine: bool) -> f64 {
+    let options = RenderOptions {
+        refine: refine.then_some(Duration::from_secs(60)),
+        ..RenderOptions::default()
+    };
+    // Pages with such tiles are refined. Nothing is left of them.
+    let [first, second] = small_tiles();
+    let hidden = "/Pattern cs /P scn 0 0 9 9 re f 1 g 0 0 9 9 re f 0 g 0 G";
+    let content = format!("{hidden} {content}");
+    let made = file(
+        "/Pattern << /P 5 0 R >>",
+        &content,
+        &[&first, &second],
+        true,
+    );
+    let image = draw(made, side, &options);
+    let dark = image.rgb.iter().step_by(3);
+    dark.map(|v| 1.0 - f64::from(*v) / 255.0).sum()
+}
+
+// Curves are drawn as short lines, and with many samples it has to be seen
+// that these do not cut the same bit off each of them.
+#[test]
+fn refined_curves_keep_their_size() {
+    let mut content = String::new();
+    // Circles of 3 points across, close together and many times over each
+    // other, so that the page is refined.
+    for i in 0..400 {
+        let (x, y) = (
+            f64::from(i % 20) * 4.93 + 2.5,
+            f64::from(i / 20) * 4.87 + 2.5,
+        );
+        let (r, k) = (1.5, 1.5 * 0.552_284_75);
+        for _ in 0..12 {
+            write!(
+                content,
+                "{} {y} m {} {} {} {} {x} {} c {} {} {} {} {} {y} c \
+                 {} {} {} {} {x} {} c {} {} {} {} {} {y} c f ",
+                x + r,
+                x + r,
+                y + k,
+                x + k,
+                y + r,
+                y + r,
+                x - k,
+                y + r,
+                x - r,
+                y + k,
+                x - r,
+                x - r,
+                y - k,
+                x - k,
+                y - r,
+                y - r,
+                x + k,
+                y - r,
+                x + r,
+                y - k,
+                x + r,
+            )
+            .unwrap();
+        }
+    }
+    let wanted = 400.0 * std::f64::consts::PI * 1.5 * 1.5;
+    let found = ink(&content, 100, true);
+    assert!((found / wanted - 1.0).abs() < 0.002, "{found} of {wanted}");
+}
+
+// A thin line that goes there and back again is no darker than one.
+#[test]
+fn refined_thin_lines_count_once() {
+    let mut content = String::from("0.2 w ");
+    for i in 0..100 {
+        let x = f64::from(i) * 0.987 + 0.4;
+        for _ in 0..8 {
+            write!(content, "{x} 10 m {x} 50 l {x} 90 l {x} 50 l {x} 10 l S ").unwrap();
+        }
+    }
+    let found = ink(&content, 100, true);
+    assert!((found - 1600.0).abs() < 40.0, "{found}");
+}
+
+// Rows with thousands of edges are counted on a grid.
+#[test]
+fn a_shape_of_thousands_of_edges_has_its_size() {
+    let mut content = String::new();
+    for i in 0..4000 {
+        let x = f64::from(i) * 0.025;
+        write!(
+            content,
+            "{x} 10 m {} 10 l {} 90 l {} 90 l h ",
+            x + 0.01,
+            x + 0.017,
+            x + 0.007
+        )
+        .unwrap();
+    }
+    content.push('f');
+    let found = ink(&content, 100, false);
+    assert!((found / 3200.0 - 1.0).abs() < 0.004, "{found}");
+    // What is inside 65,536 times is inside.
+    let content = format!("{}f", "20 20 30 30 re ".repeat(65_536));
+    assert!((ink(&content, 100, false) - 900.0).abs() < 0.5);
 }
 
 #[test]

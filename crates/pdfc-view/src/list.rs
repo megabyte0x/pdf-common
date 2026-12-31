@@ -74,6 +74,17 @@ pub(crate) enum Blend {
     Luminosity,
 }
 
+impl Blend {
+    /// Whether twice as much of a color can do more or less than twice as
+    /// much.
+    pub(crate) const fn bends(self) -> bool {
+        !matches!(
+            self,
+            Self::Normal | Self::Multiply | Self::Screen | Self::Exclusion
+        )
+    }
+}
+
 /// Working memory of the shaders of one thread.
 #[derive(Default)]
 pub(crate) struct ShadeScratch {
