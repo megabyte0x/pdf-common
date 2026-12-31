@@ -102,7 +102,7 @@
   }
   const tick = `<span class="box"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l5 5L19.5 7"/></svg></span>`;
   $("#install-groups").innerHTML = Object.entries(installGroups)
-    .map(([g, [title, does, crates]]) => `<button type="button" class="part" data-f="${g}">${tick}<strong>${title}</strong><span class="does">${esc(does)}</span><small>${g}: ${crates}</small></button>`)
+    .map(([g, [title, does, crates]]) => `<button type="button" class="part" data-f="${g}">${tick}<strong>${title}</strong><span class="does">${esc(does)}</span><small>${crates.split(" ").map((c) => "pdfc-" + c).join(", ")}</small></button>`)
     .join("") +
     // pdfc-view is in no group, so it gets its own command.
     `<div class="part alone"><strong>Show any page</strong><span class="does">Draw it the way a viewer does, damaged files included. This part is added by itself</span><div class="cmd"><code>cargo add pdfc-view</code><button type="button" class="btn btn-copy" data-copy="cargo add pdfc-view" aria-label="Copy the command for pdfc-view">Copy</button></div></div>`;
@@ -235,14 +235,13 @@
         const pow = 10 ** Math.floor(Math.log10(slow / 3));
         const step = [1, 2, 5, 10].map((k) => k * pow).find((k) => slow / k <= 6.5);
         const ticks = [];
-        for (let t = 0; t <= slow * 0.97; t += step) ticks.push(t);
+        for (let t = 0; t <= slow * 0.93; t += step) ticks.push(t);
         const unit = (us) => (us >= 1000 || slow >= 1000 ? +(us / 1000).toFixed(1) + " ms" : +us.toFixed(0) + " \u00b5s");
         const lane = (name, us, cls) => {
           const w = (100 * us) / slow;
           const names = `<span>${esc(name)}</span><span class="t">${time(us)}</span>`;
-          return `<div class="lane ${cls}" style="--t:${Math.max(60, (SLOWEST * us) / slow).toFixed(0)}ms"><div class="strip" style="width:${w.toFixed(2)}%"></div>` +
-            (w > 40 ? `<div class="tag-in" style="right:${(100 - w).toFixed(2)}%">${names}</div>` : `<div class="tag-out" style="left:${w.toFixed(2)}%">${esc(name)} <span class="t">&nbsp;${time(us)}</span></div>`) +
-            `</div>`;
+          return `<div class="lane ${cls}" style="--t:${Math.max(60, (SLOWEST * us) / slow).toFixed(0)}ms"><div class="strip" style="width:${w.toFixed(2)}%">` +
+            (w > 40 ? `<div class="in">${names}</div></div>` : `</div><div class="out t" style="left:${w.toFixed(2)}%">${esc(name)} &nbsp;${time(us)}</div>`) + `</div>`;
         };
         return `<div class="race"><div><h3>${esc(title)}</h3><p class="won"><b>${x2(r.ratio)}</b> as fast</p></div>
           <div class="lanes">${lane("pdfc", r.ours_us, "ours")}${lane(ref, r.ref_us, "ref")}
@@ -399,10 +398,11 @@
     const lo = 0.24, hi = 60;
     const X = (v) => (100 * (Math.log10(Math.min(Math.max(v, lo), hi)) - Math.log10(lo))) / (Math.log10(hi) - Math.log10(lo));
     const one = X(1);
+    const over = (r) => (r.ratio > hi ? " over" : "");
     const row = (r) => {
       const i = rows.indexOf(r), t = tier(r.ratio), x = X(r.ratio);
       const was = r.before != null && Math.abs(X(r.before) - x) > 0.7 ? `<i class="was" style="left:${X(r.before).toFixed(2)}%"></i>` : "";
-      return `<button type="button" class="row ${t}" data-i="${i}" aria-label="${esc(r.crate)} ${esc(r.label)}: ${x2(r.ratio)}">` +
+      return `<button type="button" class="row ${t}${over(r)}" data-i="${i}" aria-label="${esc(r.crate)} ${esc(r.label)}: ${x2(r.ratio)}">` +
         `<span class="label">${esc(sortMode === "crate" ? r.label : r.crate + " " + r.label)}</span>` +
         `<span class="track"><i class="bar" style="left:${Math.min(one, x).toFixed(2)}%;width:${Math.max(0.4, Math.abs(x - one)).toFixed(2)}%"></i>${was}</span>` +
         `<span class="val">${x2(r.ratio)}</span></button>`;
