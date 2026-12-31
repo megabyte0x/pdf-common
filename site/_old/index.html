@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pdf-common: building blocks for apps that work with PDFs</title>
+<meta name="description" content="With pdfc, an app can open, read, show, create, sign and shrink PDFs. Free, written in Rust, and raced against PDFium, qpdf, Skia, FreeType, HarfBuzz, libjpeg-turbo, zlib and OpenSSL.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem("pdfc-theme");
+    const theme = saved === "dark" || saved === "light"
+      ? saved
+      : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  } catch (_) {}
+})();
+</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav class="topbar" aria-label="Primary">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="#top">
+      <span class="brand-sq" aria-hidden="true"></span>
+      <span>PDF-COMMON</span>
+    </a>
+    <div class="nav-links">
+      <a href="#install">INSTALL</a>
+      <a href="#races">RACES</a>
+      <a href="#crates">CRATES</a>
+      <a class="keep" href="docs/index.html">DOCS</a>
+      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
+      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <div class="hero-grid">
+      <h1>Building blocks for apps<br>that work with PDFs.</h1>
+      <div class="hero-side">
+        <p>With pdfc, an app can open, read, show, create, sign and shrink PDFs. It is free, fast and written in Rust.</p>
+        <div class="cmd">
+          <code>cargo add pdfc --features pdf</code>
+          <button type="button" class="bracket-btn" data-copy="cargo add pdfc --features pdf">[COPY]</button>
+        </div>
+        <p class="hero-links"><a href="#install">Pick your parts</a><a href="#what">What it does</a></p>
+      </div>
+    </div>
+
+    <figure class="player" id="film" data-player>
+      <video src="media/film.mp4" data-small="media/film-small.mp4" poster="media/film.webp" width="1280" height="720" muted loop playsinline controls preload="none" aria-label="A film about pdf-common, 36 seconds. One PDF page comes apart into layers, a grid of Rust crates takes the place of the C and C++ libraries behind them, three jobs race against qpdf and PDFium, all 149 races are shown, and you pick the parts to install."></video>
+      <div class="chapters" role="group" aria-label="Scenes in the film">
+        <button type="button" data-t="0">One page</button>
+        <button type="button" data-t="8.5">The crates</button>
+        <button type="button" data-t="12">Merge</button>
+        <button type="button" data-t="16">Encrypt</button>
+        <button type="button" data-t="20">Read text</button>
+        <button type="button" data-t="24">149 races</button>
+        <button type="button" data-t="27.5">Install</button>
+      </div>
+      <figcaption>
+        <span>Pick a scene to jump to it.</span>
+        <span class="player-btns">
+          <button type="button" class="bracket-btn" data-sound hidden>[SOUND ON]</button>
+          <button type="button" class="bracket-btn" data-toggle hidden aria-label="Pause the film">[PAUSE]</button>
+        </span>
+      </figcaption>
+    </figure>
+  </div>
+</header>
+
+<main class="wrap">
+  <section id="what" aria-labelledby="what-title">
+    <div class="sec-head">
+      <div class="sec-title">
+        <h2 id="what-title">What you can do with it</h2>
+      </div>
+      <a class="sec-link" href="docs/index.html#your-first-program">Your first program</a>
+    </div>
+    <div class="doc-cards">
+      <a href="docs/edit-and-sign.html"><strong>Merge, split and turn pages</strong><span>A merge keeps bookmarks, links and form fields.</span></a>
+      <a href="docs/reading.html#text-and-bookmarks"><strong>Read the text</strong><span>Every letter, with its place on the page.</span></a>
+      <a href="docs/reading.html#draw-pages"><strong>Draw pages</strong><span>As images, the way a PDF viewer shows them.</span></a>
+      <a href="docs/create-and-convert.html#creation"><strong>Create PDFs</strong><span>With text, drawings, images and your own fonts.</span></a>
+      <a href="docs/create-and-convert.html#compression"><strong>Make files smaller</strong><span>Or convert them to PDF/A, to keep for years.</span></a>
+      <a href="docs/edit-and-sign.html#sign-where-people-can-see-it"><strong>Sign and lock</strong><span>Your signing key stays with you.</span></a>
+      <a href="docs/create-and-convert.html#office-conversion"><strong>Convert Office files</strong><span>Word, Excel and PowerPoint to PDF.</span></a>
+      <a href="docs/accessibility.html"><strong>Make PDFs accessible</strong><span>Add tags for screen readers, and check them.</span></a>
+      <a href="docs/library-map.html"><strong>Read scans</strong><span>Get printed text out of an image.</span></a>
+    </div>
+  </section>
+
+  <section id="install" aria-labelledby="install-title">
+    <div class="sec-head">
+      <div class="sec-title">
+        <h2 id="install-title">Install what you need</h2>
+      </div>
+    </div>
+    <p class="sec-lead">Nothing is on by default. Pick the parts you want, then copy the command.</p>
+    <div class="cmd cmd-big">
+      <code id="install-code">cargo add pdfc --features pdf</code>
+      <button type="button" class="bracket-btn" id="install-copy" data-copy="cargo add pdfc --features pdf">[COPY]</button>
+    </div>
+    <div class="groups" id="install-groups" role="group" aria-label="Parts to install"></div>
+  </section>
+
+  <section id="races" aria-labelledby="races-title">
+    <div class="sec-head">
+      <div class="sec-title">
+        <h2 id="races-title">Three jobs, side by side</h2>
+      </div>
+      <a class="sec-link" href="races.html">All 149 races</a>
+    </div>
+    <div class="stage" data-player>
+      <div class="stage-video">
+        <video src="media/races.mp4" poster="media/races.webp" width="1280" height="720" muted loop playsinline controls preload="none" aria-label="Three animated races, slowed down: merging two PDFs, encrypting one, and reading the text on a page. pdf-common finishes first in each."></video>
+      </div>
+      <div class="stage-list" role="group" aria-label="Pick a race">
+        <button type="button" data-t="0" id="race-merge"></button>
+        <button type="button" data-t="4" id="race-encrypt"></button>
+        <button type="button" data-t="8" id="race-text"></button>
+        <p>Slowed down so you can see it. Median times on one Intel Xeon server, December 2026. <a href="docs/benchmarks.html">How a race is run</a>
+          <button type="button" class="bracket-btn" data-toggle hidden aria-label="Pause the races">[PAUSE]</button></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="numbers" aria-labelledby="numbers-title">
+    <div class="sec-head">
+      <div class="sec-title">
+        <h2 id="numbers-title">In numbers</h2>
+      </div>
+      <span class="mono muted sec-note" id="platform"></span>
+    </div>
+    <div class="kpi-grid" id="tiles"></div>
+    <div class="instrument">
+      <div class="inst-head">
+        <span>ALL 149 RACES &middot; LOG SPEEDUP</span>
+        <span class="inst-legend">
+          <span><i class="swatch pass"></i>&ge;1.5&times;</span>
+          <span><i class="swatch mid"></i>1&ndash;1.5&times;</span>
+          <span><i class="swatch fail"></i>&lt;1&times;</span>
+        </span>
+      </div>
+      <div id="hero-swarm" class="swarm-plot"></div>
+    </div>
+  </section>
+
+  <section id="crates" aria-labelledby="crates-title">
+    <div class="sec-head">
+      <div class="sec-title">
+        <h2 id="crates-title">22 benchmarked crates</h2>
+      </div>
+      <span class="mono muted sec-note">CLICK ANY CELL TO INSPECT</span>
+    </div>
+    <div class="cards" id="cards"></div>
+  </section>
+
+  <section id="docs" aria-labelledby="docs-title">
+    <div class="sec-head">
+      <div class="sec-title">
+        <h2 id="docs-title">Documentation</h2>
+      </div>
+      <a class="sec-link" href="docs/index.html">All docs</a>
+    </div>
+    <div class="doc-cards">
+      <a href="docs/index.html"><strong>Get started</strong><span>Install, and merge and read your first PDF.</span></a>
+      <a href="docs/reading.html"><strong>Read and draw pages</strong><span>Text, bookmarks and page images.</span></a>
+      <a href="docs/edit-and-sign.html"><strong>Edit, merge and sign</strong><span>Merge, turn, overlay, sign and lock PDFs.</span></a>
+      <a href="docs/create-and-convert.html"><strong>Create, compress and convert</strong><span>New PDFs, smaller PDFs, PDF/A and Office files.</span></a>
+      <a href="docs/accessibility.html"><strong>Accessible PDF</strong><span>Files that work with screen readers, and checks against PDF/UA.</span></a>
+      <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/PDF20.md" target="_blank" rel="noopener"><strong>PDF 2.0 &#8599;</strong><span>How much of the standard is covered.</span></a>
+      <a href="docs/library-map.html"><strong>Library map</strong><span>What each crate stands in for, and how far it goes.</span></a>
+      <a href="docs/benchmarks.html"><strong>Benchmarks, in plain words</strong><span>How the races are run and what they don't show.</span></a>
+      <a href="https://docs.rs/pdfc-core" target="_blank" rel="noopener"><strong>API reference &#8599;</strong><span>Every function, crate by crate, on docs.rs.</span></a>
+    </div>
+  </section>
+</main>
+
+<dialog id="detail" aria-labelledby="detail-title">
+  <div class="dialog-chrome">
+    <span class="mono" id="detail-kicker"></span>
+    <form method="dialog"><button class="bracket-btn" aria-label="Close">[X]</button></form>
+  </div>
+  <div id="detail-body"></div>
+</dialog>
+
+<div id="tooltip" class="tooltip" role="status" hidden></div>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-row">
+      <div class="footer-links">
+        <a href="docs/results-intel.html">X86-64</a>
+        <a href="docs/results-apple.html">APPLE M2</a>
+        <a href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB</a>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

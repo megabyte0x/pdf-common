@@ -1,0 +1,208 @@
+{
+ "crates": {
+  "pdfc-raster": {
+   "how": "Mixing two images pixel by pixel was the slow part. Newer Intel and AMD chips can work on eight pixels with one instruction (AVX2), so the blending code now does that, after checking at start-up that the chip supports it. Rotated images are sampled eight output pixels at a time, and big shapes skip empty or solid stretches of a row instead of walking them pixel by pixel. Output is the same, byte for byte; tests compare the fast and plain code on every blend mode and every pair of pixel values.",
+   "upstream_name": "Skia's nanobench workloads",
+   "upstream": "Skia's own nanobench needs Skia's full build system, which wasn't available, so the matching nanobench tests (blend rectangles and sprites, small rectangles, clipped and filled paths) were ported with Skia's own random sequences and run against Skia and pdf-common side by side. Blend workloads went from 0.38-1.82x to 1.22-3.53x; path fills were unchanged at 0.49-1.16x."
+  },
+  "pdfc-ocr": {
+   "how": "Reading a page means running each line of text through a small neural network, and nearly all the time goes into multiplying small whole numbers. The new code uses the dot-product instructions recent Intel and AMD chips have for exactly this (one instruction does 64 multiply-adds), handles sixteen values at a time in the other steps, and stops copying every pixel neighbourhood into a scratch buffer. When a page also has to be turned the right way up, lines read while testing each direction are reused instead of read twice. Text, boxes and confidences are exactly the same as before.",
+   "upstream_name": "Tesseract's documented recognition timing",
+   "upstream": "Tesseract has no speed test in its build; its source documents a 36-page recognition run (benchmark/lstm/README.md). Replaying those pages through both engines: about 1.9-2.5x faster, with the same error rate on the pages that have ground truth."
+  },
+  "pdfc-jpeg": {
+   "how": "A JPEG encoder spends most of its time turning 8x8 pixel blocks into frequencies and writing them out compactly. The encoder now does that arithmetic on eight numbers per instruction (AVX2) and converts eight pixels to JPEG colours per step, with identical output. For thumbnails the decoder only needs one number per block, so it skips the other 63 several at a time with a lookup table. Progressive JPEGs (the blurry-then-sharp kind) are decoded on several cores at once.",
+   "upstream_name": "libjpeg-turbo's tjbench",
+   "upstream": "With tjbench's own method on the benchmark images: baseline encode 1.60-1.77x, progressive encode 2.34-2.42x, thumbnail decode 1.81x. On libjpeg-turbo's own small test images (about 120x96 pixels) we are slower: 0.37-0.77x to encode and 0.70-1.05x to decode. Single-threaded decoding of large images is 0.81-1.11x, so the decode wins come from using more than one core."
+  },
+  "pdfc-webp": {
+   "how": "The lossy decoder was rewritten and its hot loops (the deblocking filter, the colour conversion and the inverse transform) now use SSE2/SSSE3 on Intel, with plain versions that give identical pixels. Lossless decoding got vector versions of its colour and prediction steps. Large frames are split across two threads: one reads the compressed data while the other builds the pixels, through a fixed set of reused buffers.",
+   "upstream_name": "libwebp's dwebp, cwebp and test corpus",
+   "upstream": "All 131 files of libwebp's test corpus decode to exactly libwebp's pixels. On one thread each, the corpus totals are about level (1.02x lossy, 1.00x lossless); with automatic threads 1.14x and 1.39x. Encoding with cwebp's settings: 1.83x at quality 75."
+  },
+  "pdfc-font": {
+   "how": "Looking up which glyph a character uses now goes through a small direct table built once per font, instead of a search for every character. Text layout keeps a decoded copy of the font's layout tables and caches the plan of which rules apply, instead of re-reading raw tables on every call. Results were checked against the old code on 852 fonts and 5.7 million calls with no differences.",
+   "upstream_name": "HarfBuzz's benchmark-shape and FreeType's ftbench",
+   "upstream": "FreeType's ftbench character lookup: 2.5-3.1x faster on DejaVu Sans and 11-13x on Inter. HarfBuzz's own shaping benchmark texts, replayed line by line: Roboto English 0.70-0.78x, Source Serif 0.95x, Noto Sans Devanagari 1.23-1.49x, Amiri Arabic 1.21x."
+  },
+  "pdfc-shape": {
+   "how": "Shaping a short run of text used to rebuild its whole plan and walk the raw font tables each time. Plans are now cached per font, the Arabic path uses tables decoded once and checked strictly, and a slow general-purpose hash map was replaced. Output is identical.",
+   "upstream_name": "HarfBuzz's benchmark-shape",
+   "upstream": "See pdfc-font: the shaping engine lives there."
+  },
+  "pdfc-content": {
+   "how": "A page's drawing instructions are now read into a compact table once, and the per-instruction objects are reused instead of rebuilt for each of the page's thousands of operators. Separator checks are folded into the scanning loops."
+  },
+  "pdfc-render": {
+   "how": "Glyph and font caches use a faster seeded hash instead of SipHash, and glyphs with no outline (like spaces) skip the fill step. Most of the remaining page time is glyph rasterization inside pdfc-raster."
+  },
+  "pdfc-crypto": {
+   "how": "AES decryption used to fill its whole output with zeros before overwriting every byte; on this machine that alone was a third of the time. Decrypted bytes now go straight into fresh memory, and the AES rounds use the chip's AES instructions on 256-bit registers (VAES).",
+   "upstream_name": "openssl speed",
+   "upstream": "With openssl speed's method: AES-256-CBC decryption 1.9-2.8x from 64 bytes to 4 MiB. The hashes level off near 1x for large inputs (MD5 1.10-1.13x, SHA-256 0.99-1.05x, SHA-512 0.76-1.11x) and are 2-2.6x faster on 16-byte inputs."
+  },
+  "pdfc-core": {
+   "how": "Opening a PDF now builds its index of objects in one sweep instead of inserting objects one at a time, which removed about a fifth of the work on a 400-page file."
+  },
+  "pdfc-jpx": {
+   "how": "The JPEG 2000 decoder makes its hardest choice, between a likely and an unlikely symbol, without a branch, so the processor never has to guess. On Intel the compiler had turned it back into a branch that guessed wrong about one time in five; a standard hint now keeps it branch-free. Pixel rounding also no longer calls a maths library function.",
+   "upstream_name": "hayro's jpx_decode_bench rule",
+   "upstream": "Using hayro's own benchmark rule on its 208 conformance streams: pdf-common decodes 23 of them (the rest use features its strict decoder refuses), and is 2.21x faster in total on those 23. The fuller decoder that came with 0.1.1 was not timed."
+  },
+  "pdfc-ccitt": {
+   "how": "The fax decoder keeps a list of colour changes per row and reads 64 bits ahead. Most black runs are now painted with a single 8-byte write, and the page is cleared in smaller pieces that suit the Linux memory-fill routine.",
+   "upstream_name": "fax's corpus benchmark",
+   "upstream": "fax's own corpus benchmark (42 real Group 4 scans, from its bench branch), ported to fax 0.3.0: 1.58x faster in total."
+  },
+  "pdfc-jbig2": {
+   "how": "The arithmetic decoder was made branch-free and loads its context two pixels ahead, blank areas are skipped eight pixels at a time, and glyphs are painted a byte at a time. That made the two arithmetic rows 5-6x faster than before, but not yet 1.5x faster than hayro-jbig2.",
+   "upstream_name": "hayro-jbig2's test streams",
+   "upstream": "hayro removed its JBIG2 benchmark before 0.5.0. On the 192 test streams that ship with hayro-jbig2, decoded one at a time, 61 decode in both and pdf-common is slower on 60 of them (0.67x in total). The two benchmark files happen to hit our fastest paths, so no general JBIG2 speed claim is made."
+  },
+  "pdfc-encoding": {
+   "how": "On Intel, UTF-8 decoding used a slow one-character-at-a-time path. It now checks the text with wide vector instructions (AVX-512, or AVX2 on older chips) and, when the input is already valid, hands it back without copying. UTF-16 and single-byte encodings such as Windows-1252 got AVX2 loops that convert a long stretch at a time and stop just before anything the plain code must handle, so output and error flags are unchanged.",
+   "upstream_name": "encoding_rs's author's benchmark suite",
+   "upstream": "encoding_bench (the suite by encoding_rs's author), with a pdf-common twin of each of its 101 one-shot tests: UTF-16 decode 2.3-7.6x, UTF-8 decode 1.13-2.21x, windows-1252 decode 1.44-1.67x, other single-byte decode 0.92-1.25x, encode 0.75-4.12x."
+  },
+  "pdfc-png": {
+   "how": "Rebuilding each row from its filter now uses SSE2 and AVX2 on Intel (it was ARM-only), the decompressor got a BMI2 build and stores each literal with one move, palette images go straight to RGB, and interlaced images are assembled row by row instead of zero-filling a buffer and scattering into it.",
+   "upstream_name": "png's own decoder benchmark",
+   "upstream": "On the png crate's own corpus the two are about level: 0.86-1.21x on most real files, and about 0.5x on store-only images. The 1.5x rows come from our synthetic images. Part of the gap is that pdfc-png creates a new output buffer per call while png decodes into one the caller already has."
+  }
+ },
+ "rows": {
+  "hash-4MB/md5/pdfc-crypto": {
+   "parked": "A 4 MB message is one long chain where each step waits for the one before. OpenSSL already runs close to the fastest that chain can go on this chip, so about 1.1x is the ceiling. Beating it by 1.5x needs hashing several messages at once, which is a new API."
+  },
+  "hash-4MB/sha256/pdfc-crypto": {
+   "parked": "Both sides use the chip's SHA instructions, and ours is within 5-10% of a loop that does nothing but those instructions. The ceiling is about 1.05-1.15x for one message."
+  },
+  "hash-4MB/sha512/pdfc-crypto": {
+   "parked": "A bare loop of only SHA-512's 80 rounds, with nothing else, is already about as slow as OpenSSL's whole hash, so even a perfect version tops out near 1.1x. Ours is still 15-20% behind OpenSSL on this chip."
+  },
+  "load/text-40p/pdfc-core": {
+   "parked": "qpdf only reads the file's index when it opens a PDF and parses each object later, when it's first used. pdf-common builds every object up front. Allocating memory for those objects alone uses most of the time budget, so reaching 1.5x needs a lazy document or names that borrow from the file, which changes the public API."
+  },
+  "load/text-400p/pdfc-core": {
+   "parked": "Same reason as the 40-page row: qpdf opens lazily, pdf-common parses everything at once. Needs an API change to fix."
+  },
+  "jbig2/arith-generic/pdfc-jbig2": {
+   "parked": "The per-pixel decode needs more live values than x86 has registers, so about a third of the loop's instructions touch the stack (87 instructions per pixel vs hayro's 68). Four rewrites were tried and none helped."
+  },
+  "jbig2/symbol-text/pdfc-jbig2": {
+   "parked": "Same per-pixel decode as the generic row. Four rewrites were tried and none helped."
+  },
+  "shape/latin/pdfc-shape": {
+   "parked": "The remaining cost is spread over many small steps, none over about 15%. Reaching 1.5x needs roughly 40% fewer instructions per call, for example decoded mark and anchor arrays and a combined fast path for short runs."
+  },
+  "shape/marks-latin/pdfc-shape": {
+   "parked": "Same as shape/latin: no single hot spot is left."
+  },
+  "shape/marks-arabic/pdfc-shape": {
+   "parked": "Same as shape/latin: no single hot spot is left."
+  },
+  "shape/bidi/pdfc-shape": {
+   "parked": "Close to the goal and noisy from run to run; no further change was found that clearly helped."
+  },
+  "font-layout/truetype-dejavu/pdfc-font": {
+   "parked": "What's left is pair kerning (about 13M instructions), one chained-context rule (6.7M) and character mapping (4M). HarfRust, the Rust port of HarfBuzz, is about as fast as we are here."
+  },
+  "fill-glyphs-nonzero/pdfc-raster": {
+   "parked": "pdf-common computes exact coverage where a glyph's outlines overlap inside a pixel; Skia doesn't. Any real speedup here changes some output bytes, which this work wasn't allowed to do. It needs a decision to accept slightly different pixels."
+  },
+  "fill-glyphs-evenodd/pdfc-raster": {
+   "parked": "Same as fill-glyphs-nonzero: exact overlap coverage; faster code would change output bytes."
+  },
+  "clip-then-fill/pdfc-raster": {
+   "parked": "Same path-filling code as the glyph rows; faster code would change output bytes."
+  },
+  "walk/grid-900/pdfc-content": {
+   "parked": "Decompressing the page is about a fifth of the work and reading the instructions about half. The next step would be an AVX2 tokenizer, the first unsafe code in pdfc-content, so it was left for a decision. PDFium's number here excludes parsing, which it does when the page loads, before the timer starts."
+  },
+  "render/grid-900/pdfc-render": {
+   "parked": "About half of what's left is in pdfc-raster: setting up a blank 2 MB canvas and filling 900 rectangles."
+  },
+  "render/Helvetica/PDFium/pdfc-render": {
+   "note": "Fonts: Liberation Sans stands in for Arial on Linux, for both engines. PDFium runs through pypdfium2 in a separate process that times itself.",
+   "parked": "About 60% of the time is rasterizing glyphs in pdfc-raster. Keeping output identical forces about 428 glyph rasterizations per page. A glyph cache kept between pages would help (estimated 0.3x to 0.5x) but adds process-wide state and needs a maintainer decision."
+  },
+  "render/Times-Roman/PDFium/pdfc-render": {
+   "note": "Fonts: Liberation Serif stands in for Times New Roman on Linux, for both engines.",
+   "parked": "Same as the Helvetica page: glyph rasterization dominates."
+  },
+  "render/Courier/PDFium/pdfc-render": {
+   "note": "Fonts: Liberation Mono stands in for Courier New on Linux, for both engines.",
+   "parked": "Same as the Helvetica page: glyph rasterization dominates."
+  },
+  "webp-decode-lossy/photo/pdfc-webp": {
+   "note": "Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one.",
+   "parked": "1.43-1.44x even with the second thread. On one thread it is about level with libwebp; the token reader is the bottleneck."
+  },
+  "webp-decode-lossy/screen/pdfc-webp": {
+   "note": "Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one.",
+   "parked": "Reading the compressed tokens is one long chain of dependent decisions and is now the bottleneck; our token reader costs about the same as libwebp's."
+  },
+  "webp-anim-stream-decode-lossy/8x512/pdfc-webp": {
+   "parked": "Each 512x512 frame is too small for the second thread, and token reading is the bottleneck."
+  },
+  "webp-decode-lossless/photo/pdfc-webp": {
+   "note": "Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one."
+  },
+  "webp-decode-lossless/screen/pdfc-webp": {
+   "note": "Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one."
+  },
+  "webp-encode-lossless/photo/pdfc-webp": {
+   "parked": "The lossless encoder wasn't worked on in this round."
+  },
+  "jpeg-decode-progressive-420/pdfc-jpeg": {
+   "note": "Decodes different parts of a progressive file on several cores; libjpeg-turbo uses one."
+  },
+  "jpeg-decode-baseline-420/pdfc-jpeg": {
+   "note": "pdf-common decodes large images on several cores by default; libjpeg-turbo uses one. On one core it is 0.81-1.11x."
+  },
+  "ocr-page-14px-sans/pdfc-ocr": {
+   "note": "The fast path uses AVX-512 VNNI. On chips with only AVX2 the gain is smaller; on Apple Silicon these rows still need NEON kernels."
+  },
+  "utf8-decode/ascii/pdfc-encoding": {
+   "note": "The benchmark's input buffer starts 16 bytes past a cache line, which slows encoding_rs (its checker doesn't align its reads) but not us. On aligned input this row is about 1.41-1.46x, which is close to what one core can do.",
+   "parked": "1.35-1.41x in the official runs; close to what one core can do, see the note."
+  },
+  "utf8-validate/ascii/pdfc-encoding": {
+   "note": "The benchmark's input buffer starts 16 bytes past a cache line, which slows encoding_rs (its checker doesn't align its reads) but not us. On aligned input this row is about 1.41-1.46x, which is close to what one core can do.",
+   "parked": "1.34-1.39x in the official runs; close to what one core can do, see the note."
+  },
+  "utf8-decode/mixed/pdfc-encoding": {
+   "note": "Uses AVX-512. One of the three runs gave only 1.06x: our times in that run were split between about 42 µs and 81 µs, so this row is unstable and the cause isn't known yet. On chips with only AVX2 it is about level with encoding_rs (0.99x)."
+  },
+  "png-decode/rgb8-photo-interlaced/pdfc-png": {
+   "parked": "Right at the line: 1.49x median over three runs (1.50-1.52x in others). About 80% of the time is decompressing a stream that is almost half literals; going clearly past 1.5x needs a new design for literal runs."
+  },
+  "http-keepalive/pdfc-http/small-response": {
+   "note": "hyper took about 44 ms per request in this Linux run (it was about 51 µs on the Mac), which points to a networking delay on this machine rather than hyper's own speed. The cause wasn't confirmed, so don't quote this ratio."
+  },
+  "merge-2x/image-6MiB/pdfc-ops": {
+   "note": "This file is mostly one large image. The gap is far bigger than on text files, so it probably reflects how much work each library does with that image rather than raw speed. It wasn't investigated, so don't quote this ratio on its own."
+  },
+  "rotate-90/image-6MiB/pdfc-ops": {
+   "note": "This file is mostly one large image. The gap is far bigger than on text files, so it probably reflects how much work each library does with that image rather than raw speed. It wasn't investigated, so don't quote this ratio on its own."
+  },
+  "size-analysis/image-6MiB/pdfc-ops": {
+   "note": "This file is mostly one large image. The gap is far bigger than on text files, so it probably reflects how much work each library does with that image rather than raw speed. It wasn't investigated, so don't quote this ratio on its own."
+  },
+  "load/image-6MiB/pdfc-core": {
+   "note": "This file is mostly one large image. The gap is far bigger than on text files, so it probably reflects how much work each library does with that image rather than raw speed. It wasn't investigated, so don't quote this ratio on its own."
+  },
+  "jpeg-encode-letter-200dpi/pdfc-jpeg/65": {
+   "parked": "Close to the line: 1.29-1.37x in the official runs, although the interleaved harness used while building it measured about 1.6x. Not yet settled which is closer to the truth."
+  },
+  "shape/arabic/pdfc-shape": {
+   "parked": "Each call takes well under a microsecond, so runs swing: 1.46-1.52x across three runs."
+  },
+  "font-layout/cff-inter/pdfc-font": {
+   "parked": "1.42-1.44x in the official runs (about 1.5x in the interleaved harness). Most of what's left is pair kerning and chained-context rules."
+  },
+  "webp-anim-stream-decode-lossless/8x512/pdfc-webp": {
+   "parked": "1.39-1.48x across runs; each 512x512 frame is too small for the second thread."
+  }
+ }
+}
