@@ -536,7 +536,8 @@ impl Placed {
                 && !one
             {
                 // Mixed as they are, each from 0 to 1.
-                let part = |v: f64, a: f64, b: f64| ((v - a) / (b - a)).clamp(0.0, 1.0) as f32;
+                let part =
+                    |v: f64, a: f64, b: f64| ((v - a) / (b - a).max(1e-9)).clamp(0.0, 1.0) as f32;
                 return Some([
                     part(c[0], 0.0, 100.0),
                     part(c[1], r[0], r[1]),

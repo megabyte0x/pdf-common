@@ -28,7 +28,7 @@ const FINE_AFTER: Duration = Duration::from_secs(4);
 /// as long.
 const FINER_TIMES: f64 = 5.0;
 /// The same where chance decided about samples.
-const CHANCE_TIMES: f64 = 8.0;
+const CHANCE_TIMES: f64 = 6.5;
 /// Pairs of drawings that are averaged when there is no time for a finer one,
 /// and how far each pair is moved more than the one before, in samples.
 const SHIFT_PAIRS_MAX: u32 = 8;
