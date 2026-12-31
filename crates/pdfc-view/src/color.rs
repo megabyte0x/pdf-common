@@ -63,7 +63,7 @@ pub(crate) const BLACK: Rgb = [0.0; 3];
 #[rustfmt::skip]
 const INKS: [[f32; 24]; 3] = [
     [1.02927, 0.13178, 1.04536, 0.10592, 0.8998, 0.12144, 0.8987, 0.10878, -0.53445, -0.20907, -0.21459, -0.2077, 0.17068, -0.07561, 0.19852, -0.09058, 0.79796, 0.82929, 0.73779, 0.79735, -0.72741, 0.2665, 0.09135, -0.52109],
-    [0.99499, 0.11234, 0.93121, 0.09862, 0.08351, -0.11786, 0.13796, -0.10052, 0.67223, 0.06849, 0.64135, 0.06717, 0.19109, -0.15744, 0.20708, -0.10863, 0.99689, 0.78175, 1.43015, 0.79606, 0.30008, -0.62205, 0.87122, -0.6125],
+    [0.9985, 0.11234, 0.93121, 0.09862, 0.08351, -0.11786, 0.13796, -0.10052, 0.67223, 0.06849, 0.64135, 0.06717, 0.19109, -0.15744, 0.20708, -0.10863, 0.99689, 0.78175, 1.43015, 0.79606, 0.30008, -0.62205, 0.87122, -0.6125],
     [1.0145, 0.11442, 0.09889, -0.07715, 0.54534, 0.01379, 0.15413, -0.15959, 0.90257, 0.12772, 0.31053, -0.05094, 0.56383, 0.02765, 0.21613, -0.10912, 0.85, 0.99814, 0.88269, 0.79745, 0.47282, 0.11301, -0.31619, -0.63396],
 ];
 
@@ -338,7 +338,8 @@ impl Space {
         };
         let data = filter::decode_plain(doc, s, PROFILE_BYTES_MAX);
         let intent = RenderingIntent::RelativeColorimetric;
-        let v = match IccTransform::parse(&data, intent) {
+        // With its darkest color as black, as other viewers have it.
+        let v = match IccTransform::parse_compensated(&data, intent, data.len()) {
             Ok(t) if n.is_none_or(|n| n == t.components() as i64) => {
                 let n = t.components();
                 // Profiles that say what the device spaces already mean.
@@ -490,6 +491,9 @@ fn cmyk_like(t: &IccTransform) -> bool {
     })
 }
 
+/// How much an ink's color may change between the steps of its table.
+const STEEP: f32 = 0.02;
+
 impl Tint {
     fn rgb(&self, c: &[f64]) -> Rgb {
         if self.n > 1 {
@@ -502,6 +506,10 @@ impl Tint {
         let i = (v as usize).min(1023);
         let f = (v - i as f64) as f32;
         let (a, b) = (step(i), step(i + 1));
+        // Where the color changes this fast it may do so at once.
+        if (0..3).any(|k| (a[k] - b[k]).abs() > STEEP) {
+            return self.exact(c);
+        }
         [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * f)
     }
     fn exact(&self, c: &[f64]) -> Rgb {

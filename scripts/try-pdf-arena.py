@@ -43,7 +43,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(ROOT, "target", "pdf-arena")
 ARENA = os.path.join(WORK, "arena")
 ARENA_URL = "https://github.com/devruso-php-caca/pdf-arena.git"
-ARENA_COMMIT = "b152feb72e88c549d0dc53b6110d38fafd835b8f"
+ARENA_COMMIT = "a07108045f646ad2e27b12925d6091b0f975098b"
 READER = "pdf-common"
 # Files of a few megabytes at most, in about the order of their cost.
 QUICK = ["babel", "oraculo", "firmamento", "enigma", "guiones", "ovillo", "cebolla", "fractal"]
@@ -265,10 +265,12 @@ def features(arena, _side):
 
     tests, seed = conformidad.importar_pruebas()
     arena.LADO = arena._generar().lado_de(seed)
+    with open(os.path.join(conformidad.CONFORME, "objetivos.json")) as f:
+        also = json.load(f).get("tambien", {})  # other colors that count as right
 
     def one(name):
         pdf = os.path.join(conformidad.CONFORME, name + ".pdf")
-        return name, conformidad.una(READER, name, tests[name][2], pdf, conformidad.LIMITE, seed)["clase"]
+        return name, conformidad.una(READER, name, tests[name][2], pdf, conformidad.LIMITE, seed, also.get(name, ()))["clase"]
 
     with ThreadPoolExecutor(3) as pool:
         got = list(pool.map(one, tests))

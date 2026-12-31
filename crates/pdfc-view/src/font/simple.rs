@@ -52,8 +52,7 @@ impl Encoding {
                             if let Some(slot) =
                                 usize::try_from(code).ok().and_then(|c| names.get_mut(c))
                             {
-                                // Naming no glyph leaves the code as it was.
-                                *slot = Some(n).filter(|n| n.bytes() != b".notdef");
+                                *slot = Some(n);
                             }
                             code = code.saturating_add(1);
                         }
@@ -185,10 +184,15 @@ impl Simple {
             match self.source {
                 Source::Embedded(_) => w,
                 // The standard fonts have advances of whole thousandths.
-                Source::Substitute(ref s) => self
-                    .name_of(s, code)
-                    .and_then(|n| s.standard_width(n))
-                    .unwrap_or((w * 1000.0).round() / 1000.0),
+                Source::Substitute(ref s) => {
+                    let name = self.name_of(s, code);
+                    // Nothing is as wide in them as a space.
+                    let nothing = name == Some(b".notdef");
+                    let space = nothing.then(|| s.by_name(b"space")).flatten();
+                    let w = space.and_then(|(p, g)| p.advance(g)).unwrap_or(w);
+                    name.and_then(|n| s.standard_width(n))
+                        .unwrap_or((w * 1000.0).round() / 1000.0)
+                }
             }
         })
     }

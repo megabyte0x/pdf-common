@@ -335,7 +335,20 @@ pub(super) fn find(names: &[&str]) -> Option<Arc<Program>> {
 /// Elsewhere it costs nothing: there is no looking through the folders.
 pub(super) fn find_standard(name: &str) -> Option<Arc<Program>> {
     let here = cfg!(any(target_os = "macos", target_os = "windows")) && allowed();
-    here.then(|| at_hand(name)).flatten().and_then(load)
+    let find = || {
+        twin(name)
+            .and_then(|t| at_hand(&t))
+            .or_else(|| at_hand(name))
+    };
+    here.then(find).flatten().and_then(load)
+}
+
+/// Arial for Helvetica. Its letters are as wide, and it is the one other
+/// viewers take: the Helvetica of macOS has signs, such as that of the euro,
+/// that are wider than their place in the text.
+fn twin(name: &str) -> Option<String> {
+    let style = name.strip_prefix("helvetica")?;
+    Some(format!("arial{}", style.replace("oblique", "italic")))
 }
 
 fn allowed() -> bool {
@@ -506,6 +519,16 @@ mod tests {
                 assert!(found.0 >= place.0 || files()[found.0 as usize].told);
             }
         }
+    }
+
+    #[test]
+    fn arial_stands_for_helvetica() {
+        assert_eq!(
+            twin("helveticaboldoblique").as_deref(),
+            Some("arialbolditalic")
+        );
+        assert_eq!(twin("helvetica").as_deref(), Some("arial"));
+        assert_eq!(twin("timesroman"), None);
     }
 
     #[test]
