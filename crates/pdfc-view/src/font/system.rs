@@ -335,6 +335,13 @@ pub(super) fn find(names: &[&str]) -> Option<Arc<Program>> {
 /// Elsewhere it costs nothing: there is no looking through the folders.
 pub(super) fn find_standard(name: &str) -> Option<Arc<Program>> {
     let here = cfg!(any(target_os = "macos", target_os = "windows")) && allowed();
+    let way = std::env::var("PDFC_STD").unwrap_or_default();
+    let base = ["helvetica", "times", "courier"].iter().any(|b| name.starts_with(b))
+        && !name.starts_with("timesnew") && !name.starts_with("couriernew");
+    if way == "1" && base || way == "3" && name.starts_with("helvetica") {
+        return None;
+    }
+    let name = &if way == "2" { name.replace("helvetica", "arial").replace("oblique", "italic") } else { name.to_string() };
     here.then(|| at_hand(name)).flatten().and_then(load)
 }
 

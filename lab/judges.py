@@ -22,7 +22,7 @@ def judge(l, n, clase, bloques, jueces, gris=None, detalle=None):
     if r not in (None, 'bien'):
         print('WRONG', l, n, r, flush=True)
         G = detalle or None
-        if l == 'pdf-common' and gris is not None and shown < 40:
+        if l == 'pdf-common' and gris is not None and shown < 8:
             shown += 1
             j = reales.trio(jueces, n)
             k = GREY(j[0] if j else 'mupdf', n)
@@ -36,7 +36,7 @@ WHERE = {}
 def run(*a):
     r = subprocess.run([sys.executable, *a], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     say(' '.join(a)); print('\n'.join([l for l in r.stdout.splitlines() if ' bien ' not in l or '%' in l][-60:]), flush=True)
-only = os.environ.get("ONLY", "features surprise").split()
+only = os.environ.get("ONLY", "surprise pdfjs").split()
 if 'features' in only:
     run('conforme.py', 'todos', '--semilla', str(SEED)); run('medir/conformidad.py', 'medir', '--lectores', *READERS)
 if 'text' in only:
@@ -51,7 +51,9 @@ if 'pdfjs' in only:
             np.savez_compressed(os.path.join(reales.GRISES, j + '.npz'), **{n: r[5] for n, r in res.items() if r[5] is not None})
             say(j, 'drew', len(res))
     WHERE = reales.cargar_grises(reales.GRISES)
-    reales.medir(types.SimpleNamespace(lectores=READERS)); say('pdf.js done')
+    for way in ('', '1', '2', '3'):
+        os.environ['PDFC_STD'] = way; say('way', repr(way)); reales.medir(types.SimpleNamespace(lectores=READERS))
+    say('pdf.js done')
 if 'surprise' in only:
     d = os.path.join(sorpresa.OUT, str(SEED))
     real_round, first = sorpresa.ronda, internet.SEMILLA
@@ -61,4 +63,6 @@ if 'surprise' in only:
     sorpresa.ronda = again
     if not os.path.exists(os.path.join(d, 'detalle.json')): sorpresa.nueva(types.SimpleNamespace(semilla=SEED))
     WHERE = reales.cargar_grises(os.path.join(d, 'gris'))
-    sorpresa.medir(types.SimpleNamespace(semilla=SEED, lectores=READERS)); say('surprise done')
+    for way in ('', '1', '2', '3'):
+        os.environ['PDFC_STD'] = way; say('way', repr(way)); sorpresa.medir(types.SimpleNamespace(semilla=SEED, lectores=READERS))
+    say('surprise done')
