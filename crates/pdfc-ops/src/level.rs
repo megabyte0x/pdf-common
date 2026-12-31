@@ -15,7 +15,8 @@
 //!   tree: some viewers stop looking once they find a PDF 1.1 `/Dests`
 //!   dictionary, so the entries of such dictionaries move into the tree
 //!   and the name objects that select them become strings;
-//! - top-level form field names (`/T`);
+//! - top-level form field names (`/T`), with the actions and scripts that
+//!   look fields up by name (see [`crate::field_scripts`]);
 //! - form fonts in `/DR`, with the default appearance strings (`/DA`) that
 //!   select them;
 //! - keys of the other name trees.
@@ -27,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use pdfc_core::{Dictionary, Document, Object, ObjectId, StringFormat};
 
+use crate::field_scripts::{FieldScripts, ScriptFacts};
 use crate::merge::MergeNoteKind;
 use crate::nametree::{read_name_tree, read_number_tree};
 use crate::text::decode_text;
@@ -167,6 +169,60 @@ pub(crate) struct NamedUses {
     names: [BTreeSet<Vec<u8>>; 2],
     /// Indirect objects that are a destination name by themselves.
     indirect: HashMap<ObjectId, usize>,
+    fields: FieldUses,
+}
+
+/// Where the objects of one input use form fields by name.
+#[derive(Debug, Default)]
+struct FieldUses {
+    /// What the scripts define and use.
+    scripts: ScriptFacts,
+    /// Indirect scripts.
+    script_ids: HashSet<ObjectId>,
+    /// Indirect names of fields, and arrays of them.
+    name_ids: HashSet<ObjectId>,
+    /// Some script or action may use a name.
+    any: bool,
+}
+
+impl FieldUses {
+    /// Notes a script, the value of `/JS`. `lasting` as for
+    /// [`collect_named_uses`].
+    fn note_script(&mut self, document: &Document<'_>, value: &Object<'_>, lasting: bool) {
+        self.any = true;
+        if let Object::Reference(id) = value
+            && !self.script_ids.insert(*id)
+        {
+            return;
+        }
+        self.scripts.add(document.dereference(value), lasting);
+    }
+
+    /// Notes the names of fields that `value` holds: a string, or an array
+    /// with strings and references.
+    fn note_names(&mut self, document: &Document<'_>, value: &Object<'_>) {
+        self.any = true;
+        if let Object::Reference(id) = value {
+            self.name_ids.insert(*id);
+        }
+        if let Object::Array(items) = document.dereference(value) {
+            let indirect = items.iter().filter_map(|item| item.as_reference().ok());
+            let is_name =
+                |id: &ObjectId| matches!(document.objects.get(id), Some(Object::String(..)));
+            self.name_ids.extend(indirect.filter(is_name));
+        }
+    }
+}
+
+/// The entry that names form fields in an action of type `action`. A lock
+/// or a permission of a signature has `/Fields` too, beside an `/Action`
+/// that says how to read them.
+fn names_entry(action: &[u8]) -> Option<&'static str> {
+    match action {
+        b"SubmitForm" | b"ResetForm" => Some("Fields"),
+        b"Hide" => Some("T"),
+        _ => None,
+    }
 }
 
 impl NamedUses {
@@ -203,13 +259,16 @@ fn is_goto(document: &Document<'_>, dict: &Dictionary<'_>) -> bool {
         == Some(b"GoTo".as_slice())
 }
 
-/// Records the destination names used inside `object`: `/Dest` entries and
-/// the `/D` of `GoTo` actions. `pending` is scratch space for the walk and
+/// Records the names used inside `object`: of destinations, in `/Dest`
+/// entries and the `/D` of `GoTo` actions, and of form fields, in actions
+/// and scripts. `lasting` says that the scripts are the document's own,
+/// which run when it is opened. `pending` is scratch space for the walk and
 /// is left empty.
 pub(crate) fn collect_named_uses<'o, 'a: 'o>(
     document: &Document<'_>,
     object: &'o Object<'a>,
     uses: &mut NamedUses,
+    lasting: bool,
     pending: &mut Vec<&'o Object<'a>>,
 ) {
     assert_eq!(pending.len(), 0);
@@ -226,15 +285,21 @@ pub(crate) fn collect_named_uses<'o, 'a: 'o>(
             Object::Stream(stream) => &stream.dict,
             _ => continue,
         };
-        if let Some(destination) = dict.get_optional(b"Dest") {
-            uses.note(document, destination);
+        let mut names = None;
+        for (key, value) in dict.iter() {
+            match key {
+                b"Dest" => uses.note(document, value),
+                b"D" if is_goto(document, dict) => uses.note(document, value),
+                b"JS" => uses.fields.note_script(document, value, lasting),
+                b"S" => names = names.or(names_entry(value.as_name().unwrap_or_default())),
+                b"Action" => names = names.or(Some("Fields")),
+                _ => {}
+            }
+            pending.extend(Some(value).filter(is_container));
         }
-        if let Some(destination) = dict.get_optional(b"D")
-            && is_goto(document, dict)
-        {
-            uses.note(document, destination);
+        if let Some(names) = names.and_then(|key| dict.get_optional(key.as_bytes())) {
+            uses.fields.note_names(document, names);
         }
-        pending.extend(dict.iter().map(|(_, value)| value).filter(is_container));
     }
 }
 
@@ -325,6 +390,14 @@ impl<'a> SourceLevel<'a> {
     /// The document's own events, which may use named destinations.
     pub(crate) fn events(&self) -> impl Iterator<Item = &Object<'a>> {
         self.events.iter().map(|(_, value)| value)
+    }
+
+    /// The document's own scripts, which run when it is opened.
+    pub(crate) fn scripts(&self) -> impl Iterator<Item = &Object<'a>> {
+        let trees = self.trees.iter().filter(|(key, _)| key == b"JavaScript");
+        trees
+            .flat_map(|(_, entries)| entries)
+            .map(|(_, value)| value)
     }
 
     /// The attachments: their names and file specifications.
@@ -544,6 +617,25 @@ fn is_wide(text: &[u8]) -> bool {
     text.starts_with(&[0xFE, 0xFF])
 }
 
+/// The part of a field name before its first period. Top-level fields should
+/// have no periods in their names, but some files write full names there,
+/// such as `quiz.1.a`, and viewers and scripts treat those as fields under
+/// a field `quiz`.
+fn top_name(name: &[u8]) -> &[u8] {
+    let period = if is_wide(name) {
+        let units = name.as_chunks::<2>().0;
+        units
+            .iter()
+            .position(|unit| *unit == [0, b'.'])
+            .map(|unit| unit * 2)
+    } else {
+        name.iter().position(|&byte| byte == b'.')
+    };
+    // A name that starts with a period is taken as a whole.
+    let empty = if is_wide(name) { 2 } else { 0 };
+    &name[..period.filter(|&end| end > empty).unwrap_or(name.len())]
+}
+
 /// `name` followed by `-N`, for the first `N` from `first` that `used`
 /// does not know. The suffix is written in the encoding of a text string.
 fn fresh_name(name: &[u8], first: usize, used: impl Fn(&[u8]) -> bool) -> Vec<u8> {
@@ -590,6 +682,11 @@ pub(crate) struct LevelEdits {
     fonts: HashMap<Vec<u8>, Vec<u8>>,
     /// The address that relative links of this input are resolved against.
     base: Option<Vec<u8>>,
+    /// The new names of form fields, when scripts or actions use them.
+    scripts: Option<FieldScripts>,
+    /// Indirect scripts, and indirect names of fields.
+    script_ids: HashSet<ObjectId>,
+    name_ids: HashSet<ObjectId>,
     /// Whether any edit needs a walk through every copied object.
     walk: bool,
 }
@@ -621,6 +718,14 @@ impl LevelEdits {
         if let Some(&kind) = self.indirect.get(&old_id) {
             self.rename(kind, copy);
         }
+        if let Some(scripts) = &self.scripts {
+            if self.script_ids.contains(&old_id) {
+                scripts.rewrite(copy);
+            }
+            if self.name_ids.contains(&old_id) {
+                scripts.rename_fields(copy);
+            }
+        }
         self.rewrite(copy);
     }
 
@@ -650,8 +755,8 @@ impl LevelEdits {
         }
     }
 
-    /// Renames destinations and form fonts where they are used, and makes
-    /// relative links absolute, anywhere inside `object`.
+    /// Renames destinations, form fields and form fonts where they are
+    /// used, and makes relative links absolute, anywhere inside `object`.
     pub(crate) fn rewrite(&self, object: &mut Object<'_>) {
         if !self.walk {
             return;
@@ -674,6 +779,16 @@ impl LevelEdits {
                 _ => b"",
             };
             let (goto, link) = (action == b"GoTo", action == b"URI");
+            if let Some(scripts) = &self.scripts {
+                let lock = dict.has(b"Action").then_some("Fields");
+                let names = names_entry(action).or(lock);
+                if let Some(names) = names.and_then(|key| dict.get_mut(key.as_bytes()).ok()) {
+                    scripts.rename_fields(names);
+                }
+                if let Ok(script @ Object::String(..)) = dict.get_mut(b"JS") {
+                    scripts.rewrite(script);
+                }
+            }
             if renames {
                 if let Ok(destination) = dict.get_mut(b"Dest") {
                     self.rename_destination(destination);
@@ -854,6 +969,8 @@ fn absolute_address(base: &[u8], address: &[u8]) -> Option<Vec<u8>> {
 struct FormOutput<'a> {
     fields: Vec<ObjectId>,
     names: HashSet<Vec<u8>>,
+    /// What [`top_name`] gives for those of `names` where it is another.
+    top_names: HashSet<Vec<u8>>,
     need_appearances: bool,
     calculation: Vec<Object<'a>>,
     resources: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, Object<'a>>>,
@@ -902,6 +1019,8 @@ pub(crate) struct LevelOutput<'a> {
     labelled: bool,
     events: Vec<(&'static str, Object<'a>)>,
     threads: Vec<Object<'a>>,
+    /// Functions and variables that the scripts of the inputs share.
+    script_names: HashSet<String>,
     /// The collection of the only input that is one, and that input.
     collection: Option<(usize, Dictionary<'a>)>,
     /// The attachment to open first: its input and its name there, then
@@ -932,6 +1051,7 @@ impl<'a> LevelOutput<'a> {
             labelled: false,
             events: Vec::new(),
             threads: Vec::new(),
+            script_names: HashSet::new(),
             collection: None,
             initial: None,
             pages: 0,
@@ -971,6 +1091,18 @@ impl<'a> LevelOutput<'a> {
         if let Some(form) = &source.form {
             self.begin_form(form, position, &new_id, &mut edits);
         }
+        if uses.fields.any {
+            let fields = source.form.iter().flat_map(|form| &form.fields);
+            let renamed = fields.filter_map(|(id, name)| {
+                let new = edits.objects.get(id)?.title.as_ref()?;
+                let old = decode_text(top_name(name.as_ref()?));
+                Some((old, decode_text(top_name(new))))
+            });
+            let scripts = &uses.fields.scripts;
+            edits.scripts = scripts.rename(renamed.collect(), &mut self.script_names, position);
+            edits.script_ids = uses.fields.script_ids;
+            edits.name_ids = uses.fields.name_ids;
+        }
         if self.common_base.is_none() {
             edits.base.clone_from(&source.base);
         }
@@ -978,6 +1110,7 @@ impl<'a> LevelOutput<'a> {
         edits.walk = edits.convert
             || edits.renames.iter().any(|names| !names.is_empty())
             || !edits.fonts.is_empty()
+            || edits.scripts.is_some()
             || edits.base.is_some();
         edits
     }
@@ -1089,29 +1222,45 @@ impl<'a> LevelOutput<'a> {
             .collect();
         // Fields of one input that share a name are one field and stay one:
         // they get the same new name, and only names of earlier inputs
-        // count as taken.
-        let mut decided: HashMap<&[u8], Option<Vec<u8>>> = HashMap::new();
+        // count as taken. The same goes for fields such as `quiz.1` and
+        // `quiz.2`, whose names begin alike.
+        let top_names: HashSet<&[u8]> = own.iter().map(|name| top_name(name)).collect();
+        let mut fresh: BTreeMap<&[u8], Vec<u8>> = BTreeMap::new();
+        for (_, name) in &form.fields {
+            if let Some(name) = name
+                && output.names.contains(name)
+                && !fresh.contains_key(top_name(name))
+            {
+                let renamed = fresh_name(top_name(name), position, |candidate| {
+                    output.names.contains(candidate)
+                        || output.top_names.contains(candidate)
+                        || top_names.contains(candidate)
+                });
+                output.top_names.insert(renamed.clone());
+                fresh.insert(top_name(name), renamed);
+            }
+        }
         let mut renamed = 0_usize;
         for (id, name) in &form.fields {
             let edit = edits.objects.entry(*id).or_default();
             edit.appearance.clone_from(&inherit.0);
             edit.quadding = inherit.1;
-            if let Some(name) = name {
-                let fresh = decided.entry(name).or_insert_with(|| {
-                    output.names.contains(name).then(|| {
-                        let fresh = fresh_name(name, position, |candidate| {
-                            output.names.contains(candidate) || own.contains(candidate)
-                        });
-                        output.names.insert(fresh.clone());
-                        fresh
-                    })
-                });
-                renamed += usize::from(fresh.is_some());
-                edit.title.clone_from(fresh);
+            if let Some(name) = name
+                && let Some(fresh) = fresh.get(top_name(name))
+            {
+                let rest = &name[top_name(name).len()..];
+                let title = [fresh, rest].concat();
+                output.names.insert(title.clone());
+                edit.title = Some(title);
+                renamed += 1;
             }
             output.fields.extend(new_id(*id));
         }
         output.names.extend(own.iter().map(|name| name.to_vec()));
+        let shorter = own.iter().filter(|name| top_name(name).len() < name.len());
+        output
+            .top_names
+            .extend(shorter.map(|name| top_name(name).to_vec()));
         output.need_appearances |= form.need_appearances;
         let input = self.sources;
         if renamed > 0 {
@@ -1179,6 +1328,9 @@ impl<'a> LevelOutput<'a> {
                 output.entry(name).or_insert_with(|| carry(value));
             }
         }
+        if let Some(scripts) = &edits.scripts {
+            self.finish_scripts(scripts, position);
+        }
         if let (Some(form), Some(output)) = (source.form, self.form.as_mut()) {
             let references = form.calculation.into_iter().map(carry);
             output
@@ -1242,6 +1394,22 @@ impl<'a> LevelOutput<'a> {
         }
         self.pages += pages;
         self.sources += 1;
+    }
+
+    /// Adds what the changed scripts of an input need, once all of them
+    /// are changed.
+    fn finish_scripts(&mut self, scripts: &FieldScripts, position: usize) {
+        if let Some(helper) = scripts.helper() {
+            let output = self.trees.entry(b"JavaScript".to_vec()).or_default();
+            // The scripts of a document run in the order of their names,
+            // and this one has to come before those that call it.
+            let name = fresh_name(b" pdfc fields", position, |name| output.contains_key(name));
+            output.insert(name, Object::Dictionary(helper));
+        }
+        if scripts.lost() > 0 {
+            let note = MergeNoteKind::ScriptsNotFollowed(scripts.lost());
+            self.notes.push((self.sources, note));
+        }
     }
 
     fn finish_layers(

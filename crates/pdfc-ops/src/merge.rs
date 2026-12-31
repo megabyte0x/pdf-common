@@ -17,7 +17,8 @@
 //!   defining it stays undefined.
 //! - **Interactive forms**: the fields of all inputs form one `/AcroForm`.
 //!   A top-level field whose name an earlier input uses is renamed (two
-//!   fields with one name would share their value), the default resources
+//!   fields with one name would share their value), and the actions and
+//!   scripts of its input follow (see below). The default resources
 //!   are combined (a clashing font name is renamed, with the default
 //!   appearance strings that select it), and the form-wide defaults of a
 //!   later input are written onto its own fields. XFA data is removed: it
@@ -65,6 +66,27 @@
 //!   hidden at first, so that the result opens with its pages. When the
 //!   collections cannot be made into one, the files are kept without them
 //!   and [`MergeNoteKind::CollectionRemoved`] names the inputs.
+//!
+//! ## Scripts of forms
+//! Scripts find a field by its name, so those of an input whose fields are
+//! renamed are changed to use the new names, and so are the actions that
+//! submit, reset or hide fields by name.
+//!
+//! - A name that is written out, as in `getField("Total")`, is replaced. A
+//!   name that a script puts together while it runs, as in
+//!   `getField("Row" + i)`, is turned into the new one by a small function
+//!   that is added to the scripts of the document.
+//! - Where a script reads the name of a field, it gets the old name, so
+//!   that `event.target.name == "Total"` is still true.
+//! - Functions and variables that scripts of an earlier input define too
+//!   are renamed: all scripts of a document share them, and the last
+//!   definition would replace the others.
+//! - [`MergeNoteKind::ScriptsNotFollowed`] counts scripts that may still use
+//!   an old name.
+//!
+//! What acts on every field of a document acts on those of all inputs
+//! after a merge, such as `resetForm()` without names. The scripts of an
+//! input whose fields keep their names are not changed at all.
 //!
 //! ## Memory
 //! Inputs are loaded, copied and written out one after another, so a merge
@@ -231,6 +253,11 @@ pub enum MergeNoteKind {
     /// This many top-level form fields were renamed, because an earlier
     /// input uses their names.
     FieldsRenamed(usize),
+    /// Form fields of this input were renamed, and this many of its
+    /// scripts may still use an old name: they cannot be read, pass the
+    /// functions that look up fields around under other names, or run code
+    /// that they put together themselves.
+    ScriptsNotFollowed(usize),
     /// The input has no tags while another input has: the result keeps
     /// the tags but is not marked as a Tagged PDF.
     Untagged,

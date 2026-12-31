@@ -684,6 +684,279 @@ fn utf16_field_names_are_renamed_in_utf16() {
     assert_eq!(second, [&wide[..], &[0, b'-', 0, b'2']].concat());
 }
 
+fn script(code: &str) -> Object<'static> {
+    dict([("S", name("JavaScript")), ("JS", text(code))]).into()
+}
+
+/// The value of `key` in `dict`, through references.
+fn at<'d>(
+    document: &'d Document<'static>,
+    dict: &'d Dictionary<'static>,
+    key: &str,
+) -> &'d Object<'static> {
+    dict.get_deref(key.as_bytes(), document).unwrap()
+}
+
+/// The code of an action, whether `/JS` is a string or a stream.
+fn code(document: &Document<'static>, action: &Object<'static>) -> String {
+    let action = document.dereference(action).as_dict().unwrap();
+    let bytes = match at(document, action, "JS") {
+        Object::Stream(stream) => stream.decoded_content().unwrap().into_data().unwrap(),
+        string => string.as_str().unwrap().to_vec(),
+    };
+    String::from_utf8(bytes).unwrap()
+}
+
+/// The document's own scripts, in the order they run.
+fn document_scripts(document: &Document<'static>) -> Vec<(String, String)> {
+    let tree = entry(document, &["Names", "JavaScript"]);
+    let scripts = read_name_tree(document, tree).into_iter();
+    scripts
+        .map(|(key, value)| (String::from_utf8(key).unwrap(), code(document, &value)))
+        .collect()
+}
+
+/// Scripts of an input whose fields are renamed find its own fields,
+/// wherever the scripts are.
+#[test]
+fn scripts_follow_renamed_fields() {
+    let look = r#"this.getField("Name").value = "Name""#;
+    let mut form = draft("a", 1);
+    form.field(
+        0,
+        "Name",
+        dict([("AA", dict([("K", script(look))]).into())]),
+    );
+    // A packed stream, and a string in an object of its own.
+    let mut stream = Stream::new(
+        Dictionary::new(),
+        look.repeat(9).replace("this", ";this").into(),
+    );
+    stream.compress(6);
+    assert!(stream.dict.has(b"Filter"));
+    let stream = form.add(stream);
+    let action = form.add(dict([
+        ("S", name("JavaScript")),
+        ("JS", Object::Reference(stream)),
+    ]));
+    form.annotate(
+        0,
+        dict([("Subtype", name("Link")), ("A", Object::Reference(action))]),
+    );
+    let string = form.add(text(look));
+    let mut next = script(r#"app.alert("Name")"#);
+    next.as_dict_mut().unwrap().set(
+        "Next",
+        dict([("S", name("JavaScript")), ("JS", Object::Reference(string))]),
+    );
+    form.annotate(0, dict([("Subtype", name("Link")), ("A", next)]));
+    form.bookmarks(&[("Fill in", form.fit(0), &[])]);
+    let page = form.pages[0];
+    let page = form.doc.get_dictionary_mut(page).unwrap();
+    page.set("AA", dict([("O", script(r#"getField("Na" + "me")"#))]));
+    let rows = script(r#"function clear() { getField("Name").value = "" }"#);
+    let tree = dict([("Names", array([text("rows"), rows]))]);
+    let tree = form.add(tree);
+    form.names().set("JavaScript", tree);
+
+    let merged = merge(&[&form, &form, &form]);
+    let own = |page: usize| -> Vec<String> {
+        let annotations = annotations(&merged, page);
+        let action = |index: usize| at(&merged, annotations[index], "A");
+        let events = at(&merged, annotations[0], "AA").as_dict().unwrap();
+        let chained = at(&merged, action(2).as_dict().unwrap(), "Next");
+        [events.get(b"K").unwrap(), action(1), action(2), chained]
+            .map(|action| code(&merged, action))
+            .to_vec()
+    };
+    let expected = |name: &str| {
+        let look = look.replacen("Name", name, 1);
+        let many = look.repeat(9).replace("this", ";this");
+        [look.clone(), many, r#"app.alert("Name")"#.to_string(), look]
+    };
+    assert_eq!(own(0), expected("Name"));
+    assert_eq!(own(1), expected("Name-2"));
+    assert_eq!(own(2), expected("Name-3"));
+    let opened = |page: usize| {
+        let page = merged.get_dictionary(merged.page_ids()[page]).unwrap();
+        code(
+            &merged,
+            at(&merged, page, "AA")
+                .as_dict()
+                .unwrap()
+                .get(b"O")
+                .unwrap(),
+        )
+    };
+    assert_eq!(opened(0), r#"getField("Na" + "me")"#);
+    assert_eq!(opened(2), r#"getField(pdfcField_3("Na" + "me"))"#);
+    // The functions that this calls are defined before all other scripts,
+    // and each input has its own function `clear`.
+    let scripts = document_scripts(&merged);
+    let names: Vec<&str> = scripts.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            " pdfc fields-2",
+            " pdfc fields-3",
+            "rows",
+            "rows-2",
+            "rows-3"
+        ]
+    );
+    assert!(scripts[1].1.contains("function pdfcField_3(name, how)"));
+    assert!(
+        scripts[1]
+            .1
+            .contains(r#"pdfcField_3.forth = {"Name": "Name-3"};"#)
+    );
+    assert!(
+        scripts[1]
+            .1
+            .contains(r#"pdfcField_3.back = {"Name-3": "Name"};"#)
+    );
+    assert_eq!(
+        scripts[2].1,
+        r#"function clear() { getField("Name").value = "" }"#
+    );
+    assert_eq!(
+        scripts[4].1,
+        r#"function clear_3() { getField("Name-3").value = "" }"#
+    );
+    let renamed = |input| MergeNote {
+        input,
+        kind: MergeNoteKind::FieldsRenamed(1),
+    };
+    assert_eq!(notes(&[&form, &form, &form]), [renamed(1), renamed(2)]);
+}
+
+/// Without a clash nothing in a script changes.
+#[test]
+fn scripts_of_fields_that_keep_their_names_stay() {
+    let code = r#"var a = 1; this.getField("Na" + "me"); eval(b)"#;
+    let form = |tag: &str, field: &str| {
+        let mut form = draft(tag, 1);
+        form.field(0, field, dict([("AA", dict([("K", script(code))]).into())]));
+        form
+    };
+    let (first, second) = (form("a", "Name"), form("b", "Other"));
+    let merged = merge(&[&first, &second]);
+    let events = at(&merged, annotations(&merged, 1)[0], "AA")
+        .as_dict()
+        .unwrap();
+    assert_eq!(
+        string(events.get(b"K").unwrap().as_dict().unwrap(), "JS"),
+        code
+    );
+    assert!(!catalog(&merged).has(b"Names"));
+    assert_eq!(notes(&[&first, &second]), []);
+    // With one, a script that cannot be followed is reported.
+    let lost = MergeNote {
+        input: 1,
+        kind: MergeNoteKind::ScriptsNotFollowed(1),
+    };
+    assert_eq!(notes(&[&first, &first])[1], lost);
+}
+
+/// Actions that submit, reset or hide fields, and locks of signatures, name
+/// fields too.
+#[test]
+fn actions_follow_renamed_fields() {
+    let mut form = draft("a", 1);
+    let lock = dict([
+        ("Type", name("SigFieldLock")),
+        ("Action", name("Include")),
+        ("Fields", array([text("Name"), text("Other.Name")])),
+    ]);
+    form.field(0, "Name", dict([("Lock", lock.into())]));
+    let shared = form.add(text("Name.first"));
+    let fields = form.add(array([text("Name"), Object::Reference(shared)]));
+    let hidden = form.add(text("Name"));
+    let widget = form.pages[0];
+    for (kind, key, fields) in [
+        (
+            "ResetForm",
+            "Fields",
+            array([text("Name"), Object::Reference(widget)]),
+        ),
+        ("SubmitForm", "Fields", Object::Reference(fields)),
+        ("Hide", "T", text("Name")),
+        ("Hide", "T", Object::Reference(hidden)),
+        // Not an action that names fields.
+        ("Named", "T", text("Name")),
+    ] {
+        let action = dict([("S", name(kind)), (key, fields)]);
+        form.annotate(0, dict([("Subtype", name("Link")), ("A", action.into())]));
+    }
+    let merged = merge(&[&form, &form]);
+    let found = |page: usize| -> Vec<Vec<String>> {
+        let annotations = annotations(&merged, page);
+        let entries = annotations.iter().map(|annotation| {
+            let key = if annotation.has(b"Lock") { "Lock" } else { "A" };
+            let dict = at(&merged, annotation, key).as_dict().unwrap();
+            let key = if dict.has(b"T") { "T" } else { "Fields" };
+            let value = at(&merged, dict, key);
+            let names = value
+                .as_array()
+                .map_or(std::slice::from_ref(value), Vec::as_slice);
+            let names = names
+                .iter()
+                .filter_map(|name| merged.dereference(name).as_str().ok());
+            names
+                .map(|name| String::from_utf8(name.to_vec()).unwrap())
+                .collect()
+        });
+        entries.collect()
+    };
+    let expected = |name: &str| {
+        let first = format!("{name}.first");
+        let names: [&[&str]; 6] = [
+            &[name, "Other.Name"],
+            &[name],
+            &[name, &first],
+            &[name],
+            &[name],
+            &["Name"],
+        ];
+        names.map(|names| names.iter().map(ToString::to_string).collect::<Vec<_>>())
+    };
+    assert_eq!(found(0), expected("Name"));
+    assert_eq!(found(1), expected("Name-2"));
+}
+
+/// Some files write full names on their top-level fields. Those that begin
+/// alike are found by that beginning, and stay together.
+#[test]
+fn fields_with_full_names_are_renamed_at_the_beginning() {
+    let form = |tag: &str, names: &[&str]| {
+        let mut form = draft(tag, 1);
+        for field in names {
+            form.field(0, field, Dictionary::new());
+        }
+        form
+    };
+    let field_names = |inputs: &[&Draft]| -> Vec<String> {
+        let merged = merge(inputs);
+        let fields = entry(&merged, &["AcroForm", "Fields"]).as_array().unwrap();
+        let fields = fields.iter().map(|field| merged.dereference(field));
+        fields
+            .map(|field| string(field.as_dict().unwrap(), "T").to_string())
+            .collect()
+    };
+    let first = form("a", &["quiz.1.a", "quiz.1.b", "end"]);
+    let second = form("b", &["quiz.1.a", "quiz.2", "quiz-2.x", ".quiz", "last"]);
+    assert_eq!(
+        field_names(&[&first, &second])[3..],
+        ["quiz-3.1.a", "quiz-3.2", "quiz-2.x", ".quiz", "last"]
+    );
+    // Only a name that is taken is changed, and what it becomes is taken.
+    let third = form("c", &["quiz.3", "quiz-3.2"]);
+    assert_eq!(
+        field_names(&[&first, &second, &third])[8..],
+        ["quiz.3", "quiz-3-3.2"]
+    );
+}
+
 fn file_spec(document: &mut Draft, content: &str) -> Object<'static> {
     let stream = Stream::new(
         dict([("Type", name("EmbeddedFile"))]),
@@ -1115,7 +1388,15 @@ fn everything() -> Draft {
     document.catalog().set("Dests", dict([("Old", target)]));
     document.link(0, text("end"));
     document.link(1, name("Old"));
-    document.field(0, "name", dict([("DA", text("/Helv 9 Tf"))]));
+    let calculate = dict([("C", script(r#"sum("name"); getField("na" + "me")"#))]);
+    document.field(
+        0,
+        "name",
+        dict([("DA", text("/Helv 9 Tf")), ("AA", calculate.into())]),
+    );
+    let sum = script(r#"function sum(n) { return getField(n).value + getField("name").value }"#);
+    let scripts = document.add(dict([("Names", array([text("sum"), sum]))]));
+    document.names().set("JavaScript", scripts);
     let helvetica = font(&mut document, "Helvetica");
     document.form().set(
         "DR",
