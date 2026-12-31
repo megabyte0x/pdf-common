@@ -243,7 +243,7 @@
           return `<div class="lane ${cls}" style="--t:${Math.max(60, (SLOWEST * us) / slow).toFixed(0)}ms"><div class="strip" style="width:${w.toFixed(2)}%">` +
             (w > 40 ? `<div class="in">${names}</div></div>` : `</div><div class="out t" style="left:${w.toFixed(2)}%">${esc(name)} &nbsp;${time(us)}</div>`) + `</div>`;
         };
-        return `<div class="race"><div><h3>${esc(title)}</h3><p class="won"><b>${x2(r.ratio)}</b> as fast</p></div>
+        return `<div class="race"><div><h3>${esc(title).replace("400-page", '<span class="nb">400-page</span>')}</h3><p class="won"><b>${x2(r.ratio)}</b> as fast</p></div>
           <div class="lanes">${lane("pdfc", r.ours_us, "ours")}${lane(ref, r.ref_us, "ref")}
           <div class="axis" aria-hidden="true">${ticks.map((t) => `<i style="left:${((100 * t) / slow).toFixed(2)}%">${t ? unit(t) : "0"}</i>`).join("")}</div></div></div>`;
       })
@@ -475,7 +475,7 @@
     }
     const addCmd = `cargo add ${r.crate}`;
     html += `<div class="cmd"><code>${esc(addCmd)}</code><button type="button" class="btn btn-copy" data-copy="${esc(addCmd)}">Copy</button></div>`;
-    html += `<div class="cmd"><code>${esc(benchCmd)}</code><button type="button" class="btn btn-copy" data-copy="${esc(benchCmd)}">Copy</button></div>`;
+    html += `<div class="cmd"><code>${esc(benchCmd).replace(/--[\w-]+/g, '<span class="nb">$&</span>')}</code><button type="button" class="btn btn-copy" data-copy="${esc(benchCmd)}">Copy</button></div>`;
     html += `</div>`;
 
     $("#detail-body").innerHTML = html;

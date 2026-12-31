@@ -506,7 +506,7 @@ dialog::backdrop { background: rgba(5, 28, 22, 0.66); }
 .doc-menu a[aria-current] { color: var(--mat-ink); font-weight: 700; }
 .doc-menu a[aria-current]::before { content: ""; display: inline-block; width: 9px; height: 13px; margin-right: 9px; background: var(--blade); }
 @media (hover: hover) { .doc-menu li a:hover { color: var(--mat-ink); } }
-.sheet, .doc-sheet { scrollbar-color: var(--rule-hi) var(--paper-2); }
+.sheet, .doc-sheet, .detail, .detail * { scrollbar-color: var(--rule-hi) var(--paper-2); }
 .doc-sheet { display: grid; grid-template-columns: minmax(0, 1fr) 190px; gap: 48px; align-items: start; }
 .doc-toc { position: sticky; top: 88px; max-height: calc(100vh - 110px); overflow-y: auto; font-size: 15.5px; }
 .doc-toc p { margin-bottom: 4px; font-weight: 700; }
