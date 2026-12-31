@@ -502,7 +502,7 @@
       const sound = root.querySelector("[data-sound]");
       const small = video.dataset.small && matchMedia("(max-width: 600px)").matches;
       const url = small ? video.dataset.small : video.getAttribute("src");
-      const me = { wanted: true, near: false };
+      const me = { wanted: !calm.matches, near: false }; // with reduced motion the film waits for a press
       let loading = null;
       let frame = 0;
 
@@ -564,6 +564,7 @@
         });
       }
       new IntersectionObserver(([e]) => { me.near = e.isIntersecting; me.sync(); }, { rootMargin: "100px 0px" }).observe(video);
+      label();
       mark();
       return me;
     });
