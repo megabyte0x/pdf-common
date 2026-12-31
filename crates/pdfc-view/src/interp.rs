@@ -64,12 +64,24 @@ const BATCH_WORK_MIN: usize = 1500;
 const BATCH_ITEMS_MAX: usize = 400_000;
 /// Operators between two looks at the clock.
 const CLOCK_STEPS: u32 = 2048;
+/// Pixels along the sides of a clip that may let whole ones through.
+const CUT_SIDE_MIN: f64 = 4.0;
+
+/// A pattern as a color. It lies where it was set, also in forms that are
+/// painted with it.
+#[derive(Clone, Debug)]
+struct Pattern {
+    obj: Obj,
+    base: Matrix,
+    /// The same from the space of the page on.
+    user: Matrix,
+}
 
 #[derive(Clone, Debug)]
 struct Ink {
     space: Arc<Space>,
     rgb: Rgb,
-    pattern: Option<Obj>,
+    pattern: Option<Pattern>,
     /// The ink leaves no mark.
     none: bool,
 }
@@ -141,7 +153,7 @@ pub(crate) struct Shared {
     images: HashMap<usize, Option<Arc<Image>>>,
     masks: HashMap<(usize, [u64; 6]), Option<Arc<SoftMask>>>,
     pub(crate) tiles: tile::Memo,
-    stamps: stamp::Book,
+    pub(crate) stamps: stamp::Book,
     shadings: HashMap<(usize, [u64; 6], Box4), Paint>,
     tapes: Vec<Tape>,
     // The forms and glyphs being painted, one in the other.
@@ -155,6 +167,10 @@ pub(crate) struct Shared {
     pub(crate) meetings: u64,
     /// A pattern inside of another is too small to paint its copies.
     pub(crate) patterns: bool,
+    /// There are meshes of colors.
+    pub(crate) meshes: bool,
+    /// What is left for textures that samples are looked up in.
+    pub(crate) texels_left: usize,
 }
 
 /// Where finished batches go.
@@ -197,6 +213,8 @@ pub(crate) struct Interp<'a, 'b> {
     marks: Vec<bool>,
     hidden: u32,
     depth: u32,
+    // Pixels here to a sample of the page: more within a pattern's texture.
+    dense: f64,
     // Whether something was blended other than normally since the last look.
     blended: bool,
     // Whether batches before this one left marks.
@@ -379,6 +397,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             marks: Vec::new(),
             hidden: 0,
             depth,
+            dense: 1.0,
             blended: false,
             marked: false,
             named: None,
@@ -394,8 +413,8 @@ impl<'a, 'b> Interp<'a, 'b> {
 
     /// An interpreter that makes a list of its own.
     fn child(&mut self, ctm: Matrix, view: Box4, clip: [f64; 4]) -> Interp<'_, 'static> {
-        let depth = self.depth + 1;
-        Interp::new(
+        let (depth, dense) = (self.depth + 1, self.dense);
+        let mut sub = Interp::new(
             self.doc.clone(),
             self.shared,
             self.layers.clone(),
@@ -406,7 +425,9 @@ impl<'a, 'b> Interp<'a, 'b> {
             view,
             clip,
             depth,
-        )
+        );
+        sub.dense = dense;
+        sub
     }
 
     /// Hands over what is left.
@@ -1241,7 +1262,11 @@ impl<'a, 'b> Interp<'a, 'b> {
         let pattern = o
             .last()
             .is_some_and(|v| v.name().is_some())
-            .then(|| self.resource(res, b"Pattern", o).unwrap_or(Obj::Null));
+            .then(|| Pattern {
+                obj: self.resource(res, b"Pattern", o).unwrap_or(Obj::Null),
+                base: self.base,
+                user: self.base_user,
+            });
         let ink = if stroke {
             &mut self.state.stroke
         } else {
@@ -1425,7 +1450,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         if ink.none {
             return None;
         }
-        let Some(p) = ink.pattern.clone() else {
+        let Some(Pattern { obj: p, base, user }) = ink.pattern.clone() else {
             return Some(Paint::Solid(ink.rgb));
         };
         let rgb = ink.rgb;
@@ -1435,15 +1460,16 @@ impl<'a, 'b> Interp<'a, 'b> {
             .nums(&doc.get(&d, b"Matrix"), 6)
             .and_then(|v| Matrix::from_slice(&v))
             .unwrap_or(Matrix::IDENTITY);
-        let m = own.then(&self.base);
+        let m = own.then(&base);
         if doc.int(&d, b"PatternType") == Some(2) {
             let key = (Arc::as_ptr(&d) as usize, bits(&m), self.view);
             if let Some(p) = self.shared.shadings.get(&key) {
                 return Some(p.clone());
             }
             let s = Shading::load(&doc, &doc.get(&d, b"Shading"), None)?;
+            self.shared.meshes |= s.is_mesh();
             // Patterns inside a form start from the form, not from the page.
-            let back = self.back.filter(|_| self.base_user == Matrix::IDENTITY);
+            let back = self.back.filter(|_| user == Matrix::IDENTITY);
             let back = back.map(|b| Back { then: own, ..b });
             let p = Paint::Shader(Arc::new(s.placed(m, self.view, true).found_by(back)));
             self.shared.shadings.insert(key, p.clone());
@@ -1452,7 +1478,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let Obj::Stream(s) = &p else {
             return None;
         };
-        let tile = Tile::read(&doc, s, m, self.shared.fine > 0)?;
+        let tile = Tile::read(&doc, s, m, self.shared.fine, self.dense)?;
         let color = tile.uncolored.then_some(rgb);
         self.tile(&tile, color)
     }
@@ -1477,19 +1503,20 @@ impl<'a, 'b> Interp<'a, 'b> {
                 Some(c) => c,
                 None => {
                     let at = tile.square();
-                    let list = self.tile_list(tile, at.matrix, at.view, color)?;
-                    let c = at.average(&list, tile);
+                    let list = self.tile_list(tile, (at.matrix, at.view), f64::MAX, color)?;
+                    let c = at.average(&list);
                     self.shared.tiles.put_average(average_key, c);
                     c
                 }
             };
             Paint::Shader(Arc::new(tile::Flat(c)))
         } else if plan.texture {
-            let at = tile.texture(self.view);
-            let list = self.tile_list(tile, at.matrix, at.view, color)?;
+            let at = tile.texture(&mut self.shared.texels_left);
+            let dense = tile.density(&at);
+            let list = self.tile_list(tile, (at.matrix, at.view), dense, color)?;
             Paint::Shader(Arc::new(at.placed(list, tile)))
         } else {
-            let list = self.tile_list(tile, tile.matrix, plan.cell_view, color)?;
+            let list = self.tile_list(tile, (tile.matrix, plan.cell_view), self.dense, color)?;
             Paint::Shader(Arc::new(tile.copies(list, self.view)))
         };
         self.shared.tiles.put(key, Some(paint.clone()));
@@ -1499,11 +1526,12 @@ impl<'a, 'b> Interp<'a, 'b> {
     fn tile_list(
         &mut self,
         tile: &Tile,
-        m: Matrix,
-        view: Box4,
+        (m, view): (Matrix, Box4),
+        dense: f64,
         color: Option<Rgb>,
     ) -> Option<Arc<List>> {
         let mut sub = self.child(m, view, view.map(f64::from));
+        sub.dense = dense;
         if let Some(rgb) = color {
             sub.state.fill.rgb = rgb;
             sub.state.stroke.rgb = rgb;
@@ -1863,6 +1891,16 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     /// Clips to a box in user space.
+    /// Paints only in these rectangles, in pixels.
+    pub(crate) fn only(&mut self, path: Path) {
+        let shape = ClipShape::Path {
+            path,
+            matrix: Matrix::IDENTITY,
+            even_odd: false,
+        };
+        self.add_clip(shape, self.view.map(f64::from));
+    }
+
     fn clip_box(&mut self, b: [f64; 4]) {
         self.state.touch();
         let m = self.state.ctm;
@@ -1977,6 +2015,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                 then: self.state.user,
                 ..b
             });
+            self.shared.meshes |= s.is_mesh();
             let p = Paint::Shader(Arc::new(s.placed(m, bounds, false).found_by(back)));
             self.shaded = Some((s, at, p.clone()));
             p
@@ -2027,7 +2066,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             return false;
         }
         let form = Arc::as_ptr(s) as usize;
-        if !self.shared.stamps.used(form) || self.hidden > 0 {
+        if !self.shared.stamps.used(s) || self.hidden > 0 {
             return false;
         }
         let Some(inherited) = self.inherited() else {
@@ -2063,10 +2102,17 @@ impl<'a, 'b> Interp<'a, 'b> {
                 let uncolored = self.uncolored;
                 // The form's own matrix is in `at.matrix` already.
                 let mut sub = self.child(at.matrix, view, view.map(f64::from));
-                sub.state.fill = state.fill;
-                sub.state.stroke = state.stroke;
-                sub.state.line = state.line;
-                sub.state.font = state.font;
+                sub.state = State {
+                    ctm: sub.state.ctm,
+                    user: sub.state.user,
+                    fill_alpha: 1.0,
+                    stroke_alpha: 1.0,
+                    blend: Blend::Normal,
+                    mask: None,
+                    clip: sub.state.clip.clone(),
+                    looks: [None; 2],
+                    ..state
+                };
                 sub.uncolored = uncolored;
                 sub.clip_box(*bbox);
                 let data = sub.content(s);
@@ -2123,6 +2169,16 @@ impl<'a, 'b> Interp<'a, 'b> {
             .as_ref()
             .map(|f| Arc::as_ptr(f) as usize)
             .hash(&mut h);
+        let text = [
+            st.size,
+            st.char_space,
+            st.word_space,
+            st.stretch,
+            st.leading,
+            st.rise,
+        ];
+        text.map(f64::to_bits).hash(&mut h);
+        (st.mode, st.knockout).hash(&mut h);
         self.uncolored.hash(&mut h);
         Some(h.finish())
     }
@@ -2261,6 +2317,22 @@ impl<'a, 'b> Interp<'a, 'b> {
                 };
             }
         }
+        // Pictures cut in two at the same place are to meet without a seam: the
+        // clip lets whole pixels through, as the image fills them.
+        let now = self.state.clip.rect;
+        if snapped.is_some()
+            && !img.is_precise()
+            && self.shared.fine == 0
+            && now[2] - now[0] >= CUT_SIDE_MIN
+            && now[3] - now[1] >= CUT_SIDE_MIN
+        {
+            self.state.clip.rect = [
+                (now[0] + 0.001).floor(),
+                (now[1] + 0.001).floor(),
+                (now[2] - 0.001).ceil(),
+                (now[3] - 0.001).ceil(),
+            ];
+        }
         self.image_in(img, snapped, b);
         self.state.clip.rect = clip;
     }
@@ -2278,8 +2350,13 @@ impl<'a, 'b> Interp<'a, 'b> {
         } else {
             None
         };
+        let own = self.state.mask.is_some() && img.has_soft_mask();
+        let mask = if own { self.state.mask.take() } else { None };
         let placed: Arc<dyn Shade> = Arc::new(image::Placed::new(img, m, bounds, paint));
         let look = self.add_look(Paint::Shader(placed), self.state.fill_alpha);
+        if own {
+            self.state.mask = mask;
+        }
         let shape = if let Some(r) = snapped {
             Shape::Rect(r)
         } else {
@@ -2350,7 +2427,7 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     fn end_text(&mut self) {
-        if self.state.joins_letters() {
+        if self.state.knockout {
             self.join_letters();
         }
         self.text_from = None;
@@ -2372,18 +2449,27 @@ impl<'a, 'b> Interp<'a, 'b> {
     fn join_letters(&mut self) {
         /// Letters joined at most.
         const LETTERS_MAX: usize = 1 << 12;
+        /// Pieces of text that are looked at for lying on each other.
+        const TEXTS_MAX: usize = 64;
         let Some((id, first)) = self.text_from else {
             return;
         };
-        if id != self.batch_id {
+        // Mostly the letters are opaque.
+        let through = |look: &Look| look.alpha < 1.0 || look.blend != Blend::Normal;
+        let looks = &self.batch.looks;
+        let mut some = self.batch.items.iter().skip(first);
+        if id != self.batch_id || !some.any(|i| through(&looks[i.look as usize])) {
             return;
         }
+        // Whether letters lie on others that cannot be made one shape with them.
+        let mut knocks = false;
         let Batch {
             items,
             glyphs,
             matrices,
             verbs,
             pts,
+            looks,
             ..
         } = &mut self.batch;
         let mut from = first;
@@ -2391,8 +2477,8 @@ impl<'a, 'b> Interp<'a, 'b> {
             let look = items[from].look;
             let alike = |i: &Item| i.look == look && matches!(i.shape, Shape::Glyphs { .. });
             let n = items[from..].iter().take_while(|i| alike(i)).count();
-            if n == 0 {
-                from += 1;
+            if n == 0 || !through(&looks[look as usize]) {
+                from += n.max(1);
                 continue;
             }
             let (v0, p0) = (verbs.len(), pts.len());
@@ -2431,6 +2517,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                 }
             }
             if !over || turns == [true; 2] || count > LETTERS_MAX {
+                knocks |= over && turns == [true; 2];
                 verbs.truncate(v0);
                 pts.truncate(p0);
                 from += n;
@@ -2455,6 +2542,71 @@ impl<'a, 'b> Interp<'a, 'b> {
             items.splice(from..from + n, [joined]);
             from += 1;
         }
+        if self.batch.items.len() - first > TEXTS_MAX {
+            return;
+        }
+        let items = &self.batch.items[first..];
+        let looks = &self.batch.looks;
+        let is_text = |i: &Item| matches!(i.shape, Shape::Glyphs { .. } | Shape::Fill { .. });
+        if !items.iter().all(is_text) {
+            return;
+        }
+        for (i, item) in items.iter().enumerate() {
+            let b = item.bounds;
+            // Their edges may share pixels when they only stand side by side.
+            let meets = |o: &Item| {
+                let (a, c) = (o.bounds, 2);
+                o.look != item.look
+                    && a[2].min(b[2]) - a[0].max(b[0]) > c
+                    && a[3].min(b[3]) - a[1].max(b[1]) > c
+            };
+            knocks |= through(&looks[item.look as usize]) && items[..i].iter().any(meets);
+        }
+        if knocks {
+            self.knock_out(first);
+        }
+    }
+
+    // Puts the items from `first` on in a group in which each takes the place
+    // of what the ones before left.
+    fn knock_out(&mut self, first: usize) {
+        let batch = &mut self.batch;
+        let none = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+        let bounds = batch.items[first..].iter().fold(none, |a, i| {
+            let b = i.bounds;
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        });
+        let blends = |i: &Item| batch.looks[i.look as usize].blend != Blend::Normal;
+        let sees_backdrop = batch.items[first..].iter().any(blends);
+        let clip = batch.clip(&Clip {
+            rect: bounds.map(f64::from),
+            chain: None,
+        });
+        batch.looks.push(Look {
+            paint: Paint::Solid(BLACK),
+            alpha: 1.0,
+            blend: Blend::Normal,
+            clip,
+            mask: None,
+        });
+        let push = Item {
+            bounds,
+            look: batch.looks.len() as u32 - 1,
+            shape: Shape::Push(Box::new(Group {
+                isolated: false,
+                knockout: true,
+                sees_backdrop,
+            })),
+        };
+        batch.items.insert(first, push);
+        // That one knew items by where they were.
+        self.dust = ((0, 0), HashMap::new());
+        self.pop_group(false);
     }
 
     fn show(&mut self, text: &[u8], res: &Res) {

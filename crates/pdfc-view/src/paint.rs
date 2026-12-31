@@ -5,7 +5,7 @@ use crate::edges::{Edge, FLATNESS, Kept, Lines, SHARED_VERBS_MIN, Sink, Speck, T
 use crate::glyphs;
 use crate::list::{
     BAND_ROWS, Batch, Blend, Box4, Clip, ClipNode, ClipShape, Geom, Glyph, Group, Item, List, Look,
-    Paint, Px, ShadeScratch, Shape, SoftMask, hollow, meet, outward,
+    Paint, Px, Shade, ShadeScratch, Shape, SoftMask, hollow, meet, outward,
 };
 use crate::path::{Matrix, Verb};
 use crate::quick::QuickMap;
@@ -23,6 +23,10 @@ const MEETING_SIDE_MIN: i32 = 8;
 /// Rows painted thinly in a band before what rounding takes is kept: up to
 /// there it does not show.
 const COATS_ROUNDED_MAX: u32 = 1024;
+/// Spans of a row that wait, and how long what is left of one must be to
+/// wait on.
+const WAITING_MAX: usize = 8;
+const WAITING_MIN: i32 = 64;
 /// Boxes of a band remembered as painted.
 const COVERED_MAX: usize = 1 << 12;
 /// Entries of buffers kept from page to page.
@@ -77,9 +81,14 @@ pub(crate) struct Layer<'o> {
     look: Option<(Look, Clip)>,
     // On paper: for each row, pixels that are to get one color. It waits
     // here, because what comes next often hides most of it.
-    pending: Vec<Option<(i32, i32, Rgb)>>,
+    pending: Vec<Waiting>,
     // Rows painted so far.
     coats: u32,
+    // The pixels are samples of larger ones.
+    samples: bool,
+    // It ends up in others by a blend mode that half a shape and half of its
+    // color are not the same to.
+    bent: bool,
     /// How many of them let much of what lies below through.
     thin: u32,
     // What rounding took from each byte of paper, in parts of 256. Where
@@ -110,12 +119,24 @@ fn around(a: Box4, b: Box4) -> Box4 {
     }
 }
 
+/// From one column to another, in one color.
+type Span = (i32, i32, Rgb);
+
+/// Spans of a row that do not meet and are not written yet, as others may
+/// hide them.
+#[derive(Clone, Copy, Default)]
+struct Waiting {
+    spans: [Span; WAITING_MAX],
+    count: usize,
+}
+
 impl<'o> Layer<'o> {
     /// White paper to paint on.
-    pub(crate) fn paper(bounds: Box4, out: &'o mut [u8]) -> Self {
+    pub(crate) fn paper(bounds: Box4, out: &'o mut [u8], samples: bool) -> Self {
         out.fill(255);
         Self {
             direct: Some(out),
+            samples,
             ..Self::over(bounds, Vec::new())
         }
     }
@@ -132,6 +153,8 @@ impl<'o> Layer<'o> {
             look: None,
             pending: Vec::new(),
             coats: 0,
+            samples: false,
+            bent: false,
             thin: 0,
             lost: Vec::new(),
             covered: Vec::new(),
@@ -198,6 +221,16 @@ impl<'o> Layer<'o> {
         if let Some(out) = self.under.take() {
             finish(self, out);
         }
+        if self.samples && !self.lost.is_empty() {
+            let row = self.width() * 3;
+            let lost = std::mem::take(&mut self.lost);
+            if let Some(out) = self.direct.as_deref_mut() {
+                let rows = out.chunks_exact_mut(row).zip(lost.chunks_exact(row));
+                for (y, (d, l)) in rows.enumerate() {
+                    blend::settle_samples(d, l, self.bounds[1] as u32 + y as u32);
+                }
+            }
+        }
     }
 
     // Mixes one color into paper from pixel `at` on, by coverage.
@@ -213,7 +246,13 @@ impl<'o> Layer<'o> {
         if let Some(lost) = self.lost.get_mut(bytes.clone()) {
             blend::exact_rgb(&mut out[bytes], lost, cov, color, alpha);
         } else {
-            let thin = blend::solid_rgb(&mut out[bytes], cov, color, alpha, self.coats);
+            let thin = blend::solid_rgb(
+                &mut out[bytes],
+                cov,
+                color,
+                alpha,
+                (self.coats, self.samples),
+            );
             self.thin += u32::from(thin);
         }
     }
@@ -242,13 +281,46 @@ impl<'o> Layer<'o> {
         }
         let row = (y - self.bounds[1]) as usize;
         if self.pending.len() <= row {
-            self.pending.resize(row + 1, None);
+            self.pending.resize(row + 1, Waiting::default());
         }
-        if let Some((a, b, c)) = self.pending[row].replace((x0, x1, color)) {
+        let mut waiting = self.pending[row];
+        let mut i = 0;
+        while i < waiting.count {
+            let (a, b, c) = waiting.spans[i];
+            if b <= x0 || a >= x1 {
+                i += 1;
+                continue;
+            }
             // What the new color does not hide.
-            self.write(y, a, b.min(x0), c);
-            self.write(y, a.max(x1), b, c);
+            waiting.count -= 1;
+            waiting.spans[i] = waiting.spans[waiting.count];
+            for (a, b) in [(a, b.min(x0)), (a.max(x1), b)] {
+                if b - a < WAITING_MIN {
+                    self.write(y, a, b, c);
+                } else {
+                    // Outside of the new one, so it may be looked at again.
+                    self.wait(y, &mut waiting, (a, b, c));
+                }
+            }
         }
+        self.wait(y, &mut waiting, (x0, x1, color));
+        self.pending[row] = waiting;
+    }
+
+    // Puts a span with the others of its row that wait. When there are too
+    // many the narrowest is written.
+    fn wait(&mut self, y: i32, waiting: &mut Waiting, mut span: Span) {
+        if let Some(s) = waiting.spans.get_mut(waiting.count) {
+            *s = span;
+            waiting.count += 1;
+            return;
+        }
+        for s in &mut waiting.spans {
+            if s.1 - s.0 < span.1 - span.0 {
+                std::mem::swap(s, &mut span);
+            }
+        }
+        self.write(y, span.0, span.1, span.2);
     }
 
     fn write(&mut self, y: i32, x0: i32, x1: i32, color: Rgb) {
@@ -265,8 +337,10 @@ impl<'o> Layer<'o> {
 
     fn settle_row(&mut self, y: i32) {
         let row = (y - self.bounds[1]) as usize;
-        if let Some((a, b, c)) = self.pending.get_mut(row).and_then(Option::take) {
-            self.write(y, a, b, c);
+        if let Some(waiting) = self.pending.get_mut(row).map(std::mem::take) {
+            for (a, b, c) in &waiting.spans[..waiting.count] {
+                self.write(y, *a, *b, *c);
+            }
         }
     }
 
@@ -470,6 +544,11 @@ pub(crate) struct Painter {
     bytes: Vec<f32>,
     common: Vec<[i32; 2]>,
     met: Meetings,
+    marks: Marks,
+    // Samples along each side of the pixels that are mended.
+    mended: i32,
+    // Shapes so far whose samples were covered or not by turns.
+    turn: u32,
     // When to stop, and what was done since the last look at the clock.
     limit: Option<Instant>,
     work: usize,
@@ -554,6 +633,51 @@ impl Meetings {
     }
 }
 
+/// Which pixels of a band a shape covers only in part (1), and which of them
+/// more than one shape does (2).
+#[derive(Default)]
+struct Marks {
+    region: Box4,
+    // Empty as long as there is none.
+    shapes: Vec<u8>,
+}
+
+impl Marks {
+    fn at(&mut self, x: i32, y: i32) -> usize {
+        let b = self.region;
+        let w = (b[2] - b[0]).max(0) as usize;
+        if self.shapes.is_empty() {
+            self.shapes.resize(w * (b[3] - b[1]).max(0) as usize, 0);
+        }
+        (y - b[1]) as usize * w + (x - b[0]) as usize
+    }
+
+    fn row(&mut self, r: &Row<'_>) {
+        if r.full == [[0, r.cov.len() as u32]] {
+            return;
+        }
+        let at = self.at(r.x0, r.y);
+        let mut from = 0;
+        let end = [r.cov.len() as u32; 2];
+        for f in r.full.iter().chain([&end]) {
+            let cov = &r.cov[from..f[0] as usize];
+            for (c, m) in cov.iter().zip(&mut self.shapes[at + from..]) {
+                let part = u8::from(*c > 0.02) & u8::from(*c < 0.98);
+                *m |= part | (*m & part) << 1;
+            }
+            from = f[1] as usize;
+        }
+    }
+
+    // What many shapes that are hardly there leave in a pixel together.
+    fn drop(&mut self, x: i32, y: i32, share: f32) {
+        if share > 0.02 {
+            let at = self.at(x, y);
+            self.shapes[at] |= 2;
+        }
+    }
+}
+
 impl Default for Painter {
     fn default() -> Self {
         Self {
@@ -561,6 +685,9 @@ impl Default for Painter {
             limit: None,
             work: 0,
             met: Meetings::default(),
+            marks: Marks::default(),
+            mended: 0,
+            turn: 0,
             raster: Raster::default(),
             edges: Vec::new(),
             specks: Vec::new(),
@@ -592,10 +719,12 @@ impl Painter {
         }
     }
 
-    /// One that asks only whether the middle of a pixel is inside a shape.
-    pub(crate) fn sampling(mut self, on: bool) -> Self {
+    /// Makes it one for the cells of patterns. When it asks only whether the middle of
+    /// a pixel is inside a shape, it asks that of thin ones too: they go on
+    /// in the next cell, and parts of a pixel do not add up.
+    pub(crate) const fn sampling(&mut self, on: bool) {
         self.raster.sampled = on;
-        self
+        self.raster.always = on;
     }
 
     /// Gets it ready for another page: it gives up after `enough` pixels at
@@ -606,6 +735,8 @@ impl Painter {
         self.limit = limit;
         self.raster.limit = limit;
         self.raster.sampled = sampled;
+        self.raster.always = false;
+        self.mended = 0;
         self.work = 0;
         self.met.count = 0;
         self.shift = [0.0; 2];
@@ -614,6 +745,16 @@ impl Painter {
     // Whether anyone asks how often edges meet.
     const fn counts_meetings(&self) -> bool {
         self.enough < u64::MAX / 4
+    }
+
+    /// It is to draw only some pixels again, with `fine` by `fine` samples.
+    pub(crate) const fn mend(&mut self, fine: u32) {
+        self.mended = fine as i32;
+    }
+
+    /// Whether it asks only what the middle of each pixel is in.
+    pub(crate) const fn is_sampling(&self) -> bool {
+        self.raster.sampled
     }
 
     /// Whether it stopped because its time was up.
@@ -636,6 +777,12 @@ impl Painter {
 
     pub(crate) const fn sample(&mut self, on: bool) {
         self.raster.sampled = on;
+    }
+
+    /// Which pixels several shapes cover in part, for the band that is
+    /// painted: those that have the second bit.
+    pub(crate) const fn marks(&mut self) -> &mut Vec<u8> {
+        &mut self.marks.shapes
     }
 
     /// Pixels at the edges of several shapes since the last question.
@@ -682,6 +829,8 @@ impl Painter {
         self.plane_order.clear();
         self.region = region;
         self.met.enter(region);
+        self.marks.region = region;
+        self.marks.shapes.clear();
     }
 
     // Whether the time is up. What is small is not worth a look at the clock
@@ -816,10 +965,11 @@ impl Painter {
     }
 
     // Paints single pixels onto paper.
-    fn drops(&self, layer: &mut Layer<'_>, specks: &[Speck], b: Box4, c: Rgb, limits: &Limits) {
+    fn drops(&mut self, layer: &mut Layer<'_>, specks: &[Speck], b: Box4, c: Rgb, limits: &Limits) {
         let free = limits.none(b);
         let shift = self.shift.map(|v| v.round() as i32);
         let drops = blend::Drops::new(c);
+        let counts = self.counts_meetings();
         for d in specks {
             let (x, y) = (d.x + shift[0], d.y + shift[1]);
             if x >= b[0] && x < b[2] && y >= b[1] && y < b[3] {
@@ -829,6 +979,9 @@ impl Painter {
                     if cov[0] <= 0.0 {
                         continue;
                     }
+                }
+                if counts {
+                    self.marks.drop(x, y, cov[0]);
                 }
                 let at = layer.at(x, y);
                 layer.coats = layer.coats.wrapping_add(1);
@@ -918,6 +1071,9 @@ impl Painter {
         let mut row = std::mem::take(&mut self.row);
         let mut scratch = std::mem::take(&mut self.scratch);
         scratch.shift = self.shift;
+        scratch.wanted = b;
+        scratch.mended = self.mended;
+        scratch.middles.1.clear();
         let ink = match &item.shape {
             Shape::Stroke { style, .. } => batch.pens[*style as usize].ink,
             _ => 1.0,
@@ -953,7 +1109,7 @@ impl Painter {
                                 r.cov,
                                 *c,
                                 1.0,
-                                0,
+                                (0, false),
                             );
                         }
                     }
@@ -978,19 +1134,44 @@ impl Painter {
             return;
         }
         let free = ink >= 1.0 && limits.none(b);
+        // Letters hardly ever touch.
+        let counts = !self.raster.sampled
+            && self.counts_meetings()
+            && !matches!(item.shape, Shape::Glyphs { .. });
+        let mut marks = std::mem::take(&mut self.marks);
+        // For some blend modes the mean of samples is only right when each of
+        // them has a thin shape or not, as many as it covers. Not in the
+        // cells of patterns, which would repeat what is had there.
+        let bends = layer.bent || look.blend.bends();
+        let choose = self.raster.sampled && !self.raster.always && bends;
+        self.turn = self.turn.wrapping_add(u32::from(choose));
+        let turn = self.turn;
+        let mut chances = 0;
         let mut emit = |r: Row<'_>| {
             if !free {
                 let run = limits.inside(&r).filter(|_| ink >= 1.0);
                 limits.apply(r.y, r.x0, r.cov);
                 scale(r.cov, ink);
+                if choose {
+                    chances += blend::all_or_none(r.cov, [r.x0, r.y], turn);
+                }
                 let r = Row {
                     y: r.y,
                     x0: r.x0,
                     cov: r.cov,
                     full: run.as_slice(),
                 };
+                if counts {
+                    marks.row(&r);
+                }
                 lay(layer, r, look, &mut row, &mut scratch);
                 return;
+            }
+            if counts {
+                marks.row(&r);
+            }
+            if choose {
+                chances += blend::all_or_none(r.cov, [r.x0, r.y], turn);
             }
             lay(layer, r, look, &mut row, &mut scratch);
         };
@@ -1004,7 +1185,10 @@ impl Painter {
             }
             Shape::Fill { .. } | Shape::Stroke { .. } => {
                 let even_odd = self.outline(batch, item, b);
-                self.raster.plain = matches!(item.shape, Shape::Fill { .. }) || self.pieces == 1;
+                // Thin lines may lie on themselves without filling a pixel, which
+                // only the slower way sees.
+                self.raster.plain = matches!(item.shape, Shape::Fill { .. })
+                    || self.pieces == 1 && !self.raster.sampled;
                 let (edges, specks) = (
                     std::mem::take(&mut self.edges),
                     std::mem::take(&mut self.specks),
@@ -1066,6 +1250,8 @@ impl Painter {
             }
             Shape::Push(_) | Shape::Pop | Shape::Copies(_) => {}
         }
+        self.marks = marks;
+        self.met.count += chances;
         self.row = row;
         self.scratch = scratch;
     }
@@ -1229,7 +1415,9 @@ impl Painter {
 
     const fn flatness(&self) -> f64 {
         if self.raster.sampled {
-            4.0 * FLATNESS
+            // What curves lose to their segments has the same sign wherever
+            // they bend alike, so more samples would not make up for it.
+            FLATNESS / 4.0
         } else {
             FLATNESS
         }
@@ -1680,9 +1868,11 @@ impl Painter {
         let b = meet(moved(bounds, self.shift), top.bounds);
         let b = if hollow(b) { [0; 4] } else { b };
         let shape = top.knockout || !top.shape.is_empty();
+        let bent = top.bent || look.blend.bends();
         let mut l = self.layer(b);
         l.look = Some((look.clone(), clip.clone()));
         l.knockout = g.knockout;
+        l.bent = bent;
         if shape {
             l.shape.resize(l.pixels(), 0.0);
         }
@@ -1761,12 +1951,24 @@ impl Painter {
             }
             let to = parent.at(b[0], y);
             if let Some(out) = parent.direct.as_deref_mut() {
-                blend::over_rgb(&mut out[to * 3..(to + w) * 3], &self.cov, src, look.alpha);
+                let out = &mut out[to * 3..(to + w) * 3];
+                if parent.samples {
+                    parent.coats = parent.coats.wrapping_add(1);
+                    blend::over_samples(out, &self.cov, src, look.alpha, parent.coats);
+                } else {
+                    blend::over_rgb(out, &self.cov, src, look.alpha);
+                }
                 continue;
             }
             if parent.simple() && look.blend == Blend::Normal {
                 blend::over(&mut parent.buf[to..to + w], &self.cov, src, look.alpha);
                 continue;
+            }
+            if parent.simple() {
+                let dst = &mut parent.buf[to..to + w];
+                if blend::blend_row(dst, &self.cov, src, look.alpha, look.blend) {
+                    continue;
+                }
             }
             for x in 0..w {
                 let c = self.cov[x];
@@ -1846,6 +2048,42 @@ fn put(l: &mut Layer<'_>, i: usize, s: Source, mode: Blend) {
     }
 }
 
+/// The colors of a row. Where pixels are only mended they keep the ones they
+/// had, or beside others they would stand out.
+fn shade(s: &dyn Shade, [x, y]: [i32; 2], cov: &[f32], out: &mut [Px], scratch: &mut ShadeScratch) {
+    let k = scratch.mended;
+    if k == 0 || !s.by_middles() {
+        s.row(x, y, cov, out, scratch);
+        return;
+    }
+    let y = y.div_euclid(k) * k + k / 2;
+    // The rows of a pixel come one after another.
+    let mut middles = std::mem::take(&mut scratch.middles);
+    if middles.0 != y {
+        middles.0 = y;
+        middles.1.clear();
+    }
+    let mut i = 0;
+    while i < out.len() {
+        let pixel = (x + i as i32).div_euclid(k) * k;
+        let end = ((pixel + k - x) as usize).min(out.len());
+        if cov[i..end].iter().any(|c| *c > 0.0) {
+            let n = (pixel / k).max(0) as usize;
+            if middles.1.len() <= n {
+                middles.1.resize(n + 1, None);
+            }
+            let color = middles.1[n].get_or_insert_with(|| {
+                let mut color = [[0.0; 4]];
+                s.row(pixel + k / 2, y, &[1.0], &mut color, scratch);
+                color[0]
+            });
+            out[i..end].fill(*color);
+        }
+        i = end;
+    }
+    scratch.middles = middles;
+}
+
 /// Paints a row of coverage onto a layer.
 const fn is_white(c: Rgb) -> bool {
     c[0] >= 1.0 && c[1] >= 1.0 && c[2] >= 1.0
@@ -1859,7 +2097,7 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
         if let Paint::Shader(s) = &look.paint {
             row.clear();
             row.resize(n, [0.0; 4]);
-            s.row(r.x0, r.y, r.cov, row, scratch);
+            shade(s.as_ref(), [r.x0, r.y], r.cov, row, scratch);
         }
         if let Some(out) = l.direct.as_deref_mut() {
             let dst = &mut out[at * 3..(at + n) * 3];
@@ -1936,6 +2174,7 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
     let n = cov.len();
     if let (Paint::Shader(s), Some(out)) = (&look.paint, l.direct.as_deref_mut())
         && look.alpha >= 1.0
+        && !(scratch.mended > 0 && s.by_middles())
     {
         let dst = &mut out[at * 3..(at + n) * 3];
         let whole = all || cov.iter().all(|c| *c >= 1.0);
@@ -1963,7 +2202,7 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
     if let Paint::Shader(s) = &look.paint {
         row.clear();
         row.resize(n, [0.0; 4]);
-        s.row(x0, r.y, cov, row, scratch);
+        shade(s.as_ref(), [x0, r.y], cov, row, scratch);
     }
     if l.direct.is_some()
         && let Paint::Solid(c) = &look.paint
@@ -1975,7 +2214,13 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
         return;
     }
     if let Some(out) = l.direct.as_deref_mut() {
-        blend::over_rgb(&mut out[at * 3..(at + n) * 3], cov, row, look.alpha);
+        let out = &mut out[at * 3..(at + n) * 3];
+        if l.samples {
+            l.coats = l.coats.wrapping_add(1);
+            blend::over_samples(out, cov, row, look.alpha, l.coats);
+        } else {
+            blend::over_rgb(out, cov, row, look.alpha);
+        }
         return;
     }
     if l.simple() && look.blend == Blend::Normal {
@@ -1984,6 +2229,12 @@ fn lay(l: &mut Layer<'_>, r: Row<'_>, look: &Look, row: &mut Vec<Px>, scratch: &
             Paint::Solid(c) => blend::solid(dst, cov, *c, look.alpha),
             Paint::Shader(_) => blend::over(dst, cov, row, look.alpha),
         }
+        return;
+    }
+    if l.simple()
+        && matches!(look.paint, Paint::Shader(_))
+        && blend::blend_row(&mut l.buf[at..at + n], cov, row, look.alpha, look.blend)
+    {
         return;
     }
     for (i, &c) in cov.iter().enumerate() {

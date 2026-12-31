@@ -74,6 +74,17 @@ pub(crate) enum Blend {
     Luminosity,
 }
 
+impl Blend {
+    /// Whether twice as much of a color can do more or less than twice as
+    /// much.
+    pub(crate) const fn bends(self) -> bool {
+        !matches!(
+            self,
+            Self::Normal | Self::Multiply | Self::Screen | Self::Exclusion
+        )
+    }
+}
+
 /// Working memory of the shaders of one thread.
 #[derive(Default)]
 pub(crate) struct ShadeScratch {
@@ -84,6 +95,17 @@ pub(crate) struct ShadeScratch {
     pub(crate) painter: Option<Box<crate::paint::Painter>>,
     /// Rows of patterns painted last, by pattern and place.
     pub(crate) strips: Vec<((u64, usize), Vec<Px>)>,
+    /// Samples along each side of a pixel, where pixels that were drawn
+    /// before are only mended; 0 otherwise.
+    pub(crate) mended: i32,
+    /// The colors in the middles of a row of those pixels, as far as they
+    /// are known, for the shape that is painted now.
+    pub(crate) middles: (i32, Vec<Option<Px>>),
+    /// The box of the shape that is painted now, moved.
+    pub(crate) wanted: Box4,
+    /// Parts of patterns that are not where a whole pixel is: of which, how
+    /// far from it, the box and what is in it.
+    pub(crate) parts: Vec<(u64, [f64; 2], Box4, Vec<Px>)>,
     pub(crate) images: Vec<crate::image::Cursor>,
     /// The row of a texture seen last, by texture and place.
     pub(crate) line: ((u64, u64), Vec<Px>),
@@ -98,6 +120,10 @@ pub(crate) trait Shade: Send + Sync {
     /// Premultiplied colors of the pixels from `x` on in row `y`. Pixels
     /// with no coverage may be left alone.
     fn row(&self, x: i32, y: i32, cov: &[f32], out: &mut [Px], scratch: &mut ShadeScratch);
+    /// Whether a pixel has the color of its middle, however it changes within.
+    fn by_middles(&self) -> bool {
+        false
+    }
     /// The same as copies of a list, for shapes that cover the whole view.
     fn copies(&self) -> Option<Copies> {
         None

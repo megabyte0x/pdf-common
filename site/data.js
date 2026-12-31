@@ -2665,7 +2665,7 @@ window.PDFC = {
    "group": "Images",
    "how": "The JPEG 2000 decoder makes its hardest choice, between a likely and an unlikely symbol, without a branch, so the processor never has to guess. On Intel the compiler had turned it back into a branch that guessed wrong about one time in five; a standard hint now keeps it branch-free. Pixel rounding also no longer calls a maths library function.",
    "upstream_name": "hayro's jpx_decode_bench rule",
-   "upstream": "Using hayro's own benchmark rule on its 208 conformance streams: pdf-common decodes 23 of them (the rest use features it doesn't support yet), and is 2.21x faster in total on those 23."
+   "upstream": "Using hayro's own benchmark rule on its 208 conformance streams: pdf-common decodes 23 of them (the rest use features its strict decoder refuses), and is 2.21x faster in total on those 23. The fuller decoder that came with 0.1.1 was not timed."
   },
   "pdfc-jbig2": {
    "job": "Reads JBIG2 scanned-text images inside PDFs",

@@ -1085,7 +1085,10 @@ pub(crate) fn stroke(
                 && (v[1] == Verb::Close || v[1] == Verb::Line && pts.get(here) == pts.get(here + 1))
         })
     };
-    if sink.small && !dash && r * 2.0 <= THIN_MAX && (style.cap == Cap::Butt || !dot()) {
+    let exact = sink.flatness < FLATNESS;
+    // By its ink a line that lies on itself would count twice.
+    let alone = !exact || verbs.len() <= 2;
+    if sink.small && !dash && alone && r * 2.0 <= THIN_MAX && (style.cap == Cap::Butt || !dot()) {
         sink.thin_path(verbs, pts, m, half * 2.0);
         return;
     }
@@ -1168,7 +1171,11 @@ pub(crate) fn stroke(
                 // Wide lines need finer steps than their centre does.
                 let k = big;
                 let sc = |p: [f64; 2]| [p[0] * k, p[1] * k];
-                let fine = FLATNESS / (1.0 + r * 0.05).min(8.0);
+                let mut fine = FLATNESS / (1.0 + r * 0.05).min(8.0);
+                if exact {
+                    // Lines that lie on each other still have to.
+                    fine = fine.min(r.max(0.01));
+                }
                 let n = curve_steps(sc(a), sc(b), sc(c), sc(d), fine);
                 for i in 1..n {
                     let q = curve_at(a, b, c, d, f64::from(i) / f64::from(n));

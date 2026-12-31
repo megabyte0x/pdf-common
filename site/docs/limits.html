@@ -34,7 +34,7 @@
   </div>
 </nav>
 <div class="wrap doc-layout">
-  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="reading.html">Read PDF pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html" aria-current="page">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="edit-and-sign.html">Edit, merge and sign</a></li><li><a href="reading.html">Read and draw pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li><li><a href="accessibility.html">Accessible PDF</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html" aria-current="page">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
   <main class="doc-body">
 <h1 id="tigerstyle-in-pdf-common">TigerStyle in pdf-common</h1>
 <p>Apply <a href="https://tigerstyle.dev/">TigerStyle</a> at the boundaries where the library controls work. Reject invalid external values before indexing, allocating or entering unsafe code. Use assertions for internal facts that would indicate a programming error. Name limits by resource and unit. Test exact limits, the first rejected value and progress on malformed input. A count from a file alone cannot justify an allocation.</p>
@@ -54,7 +54,7 @@
 </tr>
 <tr>
 <td>pdfc-ops</td>
-<td>Direct merges and WASM payloads accept 1 through 1,024 inputs. Check space for the length words before one fallible slice-list reservation. Budget aggregate bytes separately. Validate outline depth and item count before assigning document IDs. Opt-in opens cap passwords at 1 KiB and signature removal at 4,096; repair output is capped at 192 MiB.</td>
+<td>Direct merges and WASM payloads accept 1 through 1,024 inputs. Check space for the length words before one fallible slice-list reservation. Budget aggregate bytes separately. Validate outline depth and item count before assigning document IDs. Opt-in opens cap passwords at 1 KiB and signature removal at 4,096; repair output is capped at 192 MiB. Tagged inputs cap 1 Mi structure elements, 512 levels, 4 Mi kids and 262,144 bookmarks each. A merge carries at most 262,144 top-level form fields and 65,536 layers from one input and counts at most 262,144 of its bookmarks; name and number trees are read to 64 levels and 1 Mi entries; walks of bookmarks, fields and page trees visit each object once.</td>
 </tr>
 <tr>
 <td>pdfc-wasm</td>
@@ -67,6 +67,10 @@
 <tr>
 <td>pdfc-flate</td>
 <td>Inflate reserves bounded initial storage and checks output room including fast-path slack. Select a finite decoded size limit.</td>
+</tr>
+<tr>
+<td>pdfc-brotli</td>
+<td>The decoder takes an output limit and checks it before each copy and literal run. Prefix code tables are sized from the alphabet, which the large window form caps at distances below 2 GiB. The encoder works in 1 MiB blocks with at most 24 chain steps per position.</td>
 </tr>
 <tr>
 <td>pdfc-crypto</td>
@@ -125,8 +129,24 @@
 <td>Cap dimensions, group and clip pixels, cached outlines, images and drawing work. Text clipping caps 65,536 segments per BT/ET; tiling caps 2,048 px/side, 4 Mi px/tile, 1M repeats, 4,096 overlaps and 64 cached tiles; annotations cap at 2,048; OCG/OCMD/VE and Type 3 share bounded depth and work; Type 1 flex caps 7 points and othersubr arguments at 24; fallback fonts reuse the 32-program and 16 MiB caps; meshes cap 262,144 vertices, 16,384 patches, 32×32 subdivision and 16 MiB of stream data. See <a href="reading.html">reading limits</a>.</td>
 </tr>
 <tr>
+<td>pdfc-view</td>
+<td>No unsafe code. Cap output at 32,768 px/side, decoded contents at 2 GiB, decoded images at 3 GiB, 32 filters per stream, 40M edge segments, 2M dashes, 65,536 operands and 200 nested forms. A batch holds at most 400,000 items or 6M points, and two batches wait at once. Fonts cap 64 MiB each and 1 GiB per document, 2^19 steps per glyph and 2^28 per font; TrueType hinting caps 2^16 steps per glyph. PostScript functions cap 24M operators and 20M steps. Object streams cap 256 MiB each and share a 3 GiB cache. Painters return to the document with buffers of at most 2^17 entries. Callers choose the time limit; without one a hostile page can take minutes.</td>
+</tr>
+<tr>
 <td>pdfc-build</td>
-<td>Charge drawing commands and imports to the builder. Limit image pixels and final file size. Shaped text bounds 16 MiB font data, 65,536 text bytes, 256 lines and runs, 65,536 glyphs, 8,192 subset glyphs, 65,535 UTF-16 ActualText units and 32 font programs / 32 MiB subsets per page. OCR layers cap 40,000 words and 1 KiB per word; dpi 1..=2400.</td>
+<td>Charge drawing commands and imports to the builder. Limit image pixels and final file size. Shaped text bounds 16 MiB font data, 65,536 text bytes, 256 lines and runs, 65,536 glyphs, 8,192 subset glyphs, 65,535 UTF-16 ActualText units and 32 font programs / 32 MiB subsets per page. Tagged documents cap 1 Mi tags, 256 levels, 100,000 marks per page and 65,535 bytes per description. OCR layers cap 40,000 words and 1 KiB per word; dpi 1..=2400. Forms cap 65,536 fields, 4,096 options per field, 1 KiB per field name and 32,767 bytes per value; annotations cap 1,024 areas and 64 MiB per attached file.</td>
+</tr>
+<tr>
+<td>pdfc-ua</td>
+<td>Read at most 1 Mi structure elements, 4 Mi kids and 512 levels without recursion, 64 role map steps, 256 attribute objects per element and 1 Mi parent tree nodes. Tables cap 4,096 columns, 131,072 rows and 4 Mi grid cells. Fonts cap 32 MiB per program, CMaps 4 MiB and 262,144 entries, Type 1 programs 65,536 glyphs, and tiling patterns with Type 3 glyphs 65,536 streams. Rich text caps 4 MiB, bookmarks 262,144. What a limit leaves out is listed as skipped, so the report doesn't pass. Tagging caps 2 Mi pieces of content, 64 MiB per content stream, 512 MiB of content in all, 262,144 drawn forms 16 levels deep, 16,384 cells per table, and the steps spent on finding tables, order and annotations.</td>
+</tr>
+<tr>
+<td>pdfc-sign</td>
+<td>ASN.1 nesting stops at 32 levels. A signature container holds at most 64 certificates, 8 signers and 64 attributes per signer; a certificate at most 64 extensions. A path to a trusted certificate has at most 8 certificates and 4,096 candidate issuers tried. A document yields at most 1,024 signatures from 100,000 form fields walked, and 256 certificates from its security store. At most 1 MiB is reserved for a signature container being written.</td>
+</tr>
+<tr>
+<td>pdfc-check</td>
+<td>Walk the document without recursion: every dictionary and array becomes an entry in one list, at most 4 Mi of them. Keep at most 1,000 findings (the caller may change both) and count the rest. A name tree or number tree is walked for at most 65,536 nodes, an inherited key looked for over 64 parents, a predicate of the model parsed to 32 levels. The document is only read</td>
 </tr>
 <tr>
 <td>pdfc-compress</td>
@@ -138,15 +158,15 @@
 </tr>
 <tr>
 <td>pdfc-ccitt</td>
-<td>Check row lengths and transition progress. Limit input to 32 MiB and decoded pixels to 16,777,216. Two optional transition buffers hold at most 16,385 u16 endpoints each. Damaged-row recovery requires EndOfLine with K &gt;= 0 and caps repaired rows by caller allowance.</td>
+<td>Check row lengths and transition progress. Limit input to 32 MiB and decoded pixels to 16,777,216. Two optional transition buffers hold at most 16,385 u16 endpoints each. Damaged-row recovery requires EndOfLine with K &gt;= 0 and caps repaired rows by caller allowance. decode_mmr_rows keeps rows before an error, with at most 2^22 px per row and the height bounded by the caller's output bytes.</td>
 </tr>
 <tr>
 <td>pdfc-jbig2</td>
-<td>Limit segments to 4,096. Charge region pixels cumulatively, including overlapping regions. Cap combined input at 32 MiB, 16,384 px/side, 2^24 bitmap pixels, 2^27 cumulative region/symbol pixels, 65,536 symbols, 2^20 text instances and min(max_bytes, 128 MiB) work.</td>
+<td>Strict decode: limit segments to 4,096. Charge region pixels cumulatively, including overlapping regions. Cap combined input at 32 MiB, 16,384 px/side, 2^24 bitmap pixels, 2^27 cumulative region/symbol pixels, 65,536 symbols, 2^20 text instances and min(max_bytes, 128 MiB) work. decode_image: by default 128 MiB per page, 256 MiB for pages, regions and stored segments, 64 MiB of symbols and 200 M work units, about one per coded pixel. Work after the end of the data is capped at 2^26 units per segment and none if the stream is cut. Cap sides of other bitmaps at 2^24 px, 2^20 symbols per list, 65,536 patterns or table lines and 4 empty export runs.</td>
 </tr>
 <tr>
 <td>pdfc-jpx</td>
-<td>Reject unsupported coding styles before allocating coefficients. Check heap storage against the caller budget. Pass masks use 256 groups at most (6 KiB of stack). Cap input at 32 MiB, 16,384 per axis, 2^24 pixels and 262,144 codeblocks per component packet.</td>
+<td>Reject unsupported coding styles before allocating coefficients. Check heap storage against the caller budget. Pass masks use 256 groups at most (6 KiB of stack). Cap input at 32 MiB, 16,384 per axis, 2^24 pixels and 262,144 codeblocks per component packet. The viewer path (decode_image) checks output and coefficient bytes against the caller's max_memory_bytes and caps input at 1 GiB, boxes at 4,096, palettes at 1,024 entries, tile parts at 2^20, unreduced grids at 2^34 samples, bit depth at 38 and threads at 64. Output above 128 MiB needs one input byte per 4,096 output bytes. Tiles share 2^25 block lookups, 2^27 packet steps and 2^29 pass samples, plus 16, 16 and 1,024 per coded byte; block grids and tag trees cap at 128 MiB per tile. A coding pass starts only while its segment has used at most 16 virtual bytes.</td>
 </tr>
 <tr>
 <td>pdfc-color</td>

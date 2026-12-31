@@ -2,6 +2,14 @@
 
 All crates share one version. Until 1.0 the API can change between versions; changes that can break a build are listed under each version.
 
+## Unreleased
+
+### Changed
+
+- `pdfc-view` draws some heavy pages more exactly when `RenderOptions::refine` is set. Small pattern tiles that are turned or lie inside other tiles are looked up at many more places, and pixels where several shapes meet are drawn again with 81 samples on pages that take over a second.
+- With `RenderOptions::refine`, small curves no longer come out a little too small, thin lines that lie on themselves count once, faint colors on top of each other add up to the right color, and blend modes such as Difference are right at the edges of shapes. Pages whose drawing depends on such modes get more samples in the time there is.
+- `pdfc-view` counts the rows of shapes with thousands of edges four times as finely across and twice as finely down, in the same time or a little more.
+
 ## 0.2.0
 
 ### Added

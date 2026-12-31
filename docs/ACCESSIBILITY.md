@@ -1,7 +1,5 @@
 # Accessible PDF: PDF/UA and PDF 2.0
 
-> New in 0.1.1.
-
 An accessible PDF carries a second, hidden description of its pages: which text is a heading, which cells head a table, what a picture shows, and in which order to read it all. Screen readers, reflowing viewers and braille displays use that description, called *tags*. PDF/UA is the ISO standard for getting it right.
 
 - **PDF/UA-1** (ISO 14289-1) builds on PDF 1.7. Most tools and laws mean this one.
@@ -60,7 +58,7 @@ fn ask_for_name(pdf: &mut Builder, document: Tag, page: usize, face: &Font) -> R
 - **Annotations:** `Builder::annotate` adds comments, highlights, underlines, strikeouts and attached files, each with a description.
 - **Looks:** every field and annotation is drawn with the document's own embedded fonts, so viewers don't have to substitute any.
 
-Not available: embedded pages. A builder that never calls `start_tagging` writes the same bytes as before.
+Not available: embedded or copied pages, and tagging a file opened with `Builder::load` (use [`pdfc_ua::tagging`](#tag-a-file-that-has-no-tags) for that). A builder that never calls `start_tagging` writes the same bytes as before.
 
 ## Tag a file that has no tags
 
@@ -193,10 +191,10 @@ java -cp '/tmp/ua-lib/*' Verdicts.java /tmp/ua-cases > ../../../pdfc-ua/tests/ve
 | Containment rules for tags (ISO/TS 32005) | Checked |
 | Black point compensation, page-level output intents | Used by `pdfc-render`, output intents on request |
 | Spectral data | Read and write as data |
-| Associated files, document parts, rich media, geospatial data | Kept where a file is only rewritten. No interface for them |
+| Associated files, document parts, rich media, geospatial data | Read and write as data in `pdfc-ops`. Merging keeps associated files and document parts, and splitting keeps document parts. 3D models and media are not drawn or played |
 | Digital signatures, AES-GCM and integrity protection (ISO/TS 32003 and 32004) | Yes; see [PDF 2.0 in pdf-common](PDF20.md) for what each covers |
 
-Files are written as PDF 2.0 only for PDF/UA-2.
+New files are PDF 1.7 unless you ask for 2.0 with `Builder::pdf20` or write PDF/UA-2. `pdfc_ops::pdf20::upgrade` turns an existing document into PDF 2.0. Merging and splitting keep the version.
 
 ## Speed
 
@@ -223,7 +221,7 @@ Speedup is the other tool's time divided by ours, and below 1× means it is fast
 - **Slower than qpdf:** qpdf merges the same files in about half the time, but its result has no tags left, so it isn't accessible any more.
 - **Below the 1.5× goal:** the one-page report. About 0.4 of its 0.57 ms doesn't depend on the number of pages, such as embedding the font.
 - **What tags cost:** the same report without tags takes 0.44, 1.7 and 12.9 ms, so tagging makes creation 1.3 to 3 times slower. The 200 pages hold 12,601 elements. The file grows from 127 KB to 381 KB; krilla's is 1.7 MB.
-- **WebAssembly size:** `pdfc-wasm` merges tagged files too, so the module grows from 566 to 769 KB (183 to 239 KB with gzip).
+- **WebAssembly size:** `pdfc-wasm` merges tagged files too, so the module grew from 566 to 769 KB (183 to 239 KB with gzip) when this was added.
 - **What a check compares:** pdfc-ua covers the rules [described above](#check), and veraPDF covers all rules of its profile. The files in the table pass both.
 
 Method: Intel Xeon (AVX-512), 4 vCPUs in a cloud VM, 15 GB RAM, Ubuntu 24.04, Rust 1.100.1, OpenJDK 21.0.13, Python 3.13, on 2026-12-29. Times are the mean of two full runs' medians; the PDF/UA-2 row is one run. The runs agreed within 5%, except iText's extraction at 11% and PDFBox's splitting of 200 pages at 12%. Java and Python tools ran in warm processes that timed themselves, Java after eight seconds of warm-up. Reports made by pdf-common and krilla hold the same pages, structure and text, which `accessibility_parity.rs` tests. Every reference result had to keep the tags, except qpdf's. iText also lays out the text itself, so its creation times include more work.

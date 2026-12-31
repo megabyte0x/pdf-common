@@ -148,12 +148,12 @@ impl Tracer {
             }
             b"v" => {
                 if let Some(&[c, d, e, f]) = tail(4) {
-                    let p = if self.is_empty() {
-                        None
-                    } else {
-                        self.path.pts.last()
+                    let p = match self.last() {
+                        None => [c, d],
+                        Some(Verb::Close) => self.start,
+                        Some(_) => self.path.pts.last().copied().unwrap_or([c, d]),
                     };
-                    self.curve(p.copied().unwrap_or([c, d]), [c, d], [e, f]);
+                    self.curve(p, [c, d], [e, f]);
                 }
             }
             b"y" => {

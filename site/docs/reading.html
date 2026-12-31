@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Reading PDF pages — pdf-common docs</title>
+<title>Read and draw PDF pages — pdf-common docs</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
 <script>
 (() => {
@@ -34,21 +34,102 @@
   </div>
 </nav>
 <div class="wrap doc-layout">
-  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="reading.html" aria-current="page">Read PDF pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="edit-and-sign.html">Edit, merge and sign</a></li><li><a href="reading.html" aria-current="page">Read and draw pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li><li><a href="accessibility.html">Accessible PDF</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
   <main class="doc-body">
-<h1 id="reading-pdf-pages">Reading PDF pages</h1>
-<p>Load or decrypt the document once with <code>pdfc_core::Document</code>. Page numbers start at one.
-All APIs operate on the supplied document in memory. No system font lookup, network requests or external processes run in the libraries.</p>
-<pre><code class="language-rust">let page = pdfc_content::Page::new(&amp;doc, 1)?;
-let glyphs = pdfc_text::extract_page(&amp;doc, 1)?;
-let text = pdfc_text::extract_text(&amp;doc, 1)?;
-let bookmarks = pdfc_text::outlines(&amp;doc)?;
-let image = pdfc_render::render_with_fonts(
-    &amp;doc, 1, 2.0, &amp;[(b&quot;Helvetica&quot;, arial_bytes)], pdfc_raster::Color::WHITE,
-)?;
-let rgba = image.to_rgba8();
+<h1 id="read-and-draw-pdf-pages">Read and draw PDF pages</h1>
+<p>Pages are counted from 1 here.</p>
+<h2 id="text-and-bookmarks">Text and bookmarks</h2>
+<p>This needs the <code>read</code> group: <code>cargo add pdfc --features read</code>.</p>
+<pre><code class="language-rust">use pdfc::{core::Document, text};
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let bytes = std::fs::read(&quot;report.pdf&quot;)?;
+    let doc = Document::load(&amp;bytes)?;
+    println!(&quot;{}&quot;, text::extract_text(&amp;doc, 1)?);
+    for entry in text::outlines(&amp;doc)? {
+        println!(&quot;{}{}&quot;, &quot;  &quot;.repeat(entry.depth.into()), entry.title);
+    }
+    Ok(())
+}
 </code></pre>
-<h2 id="coverage">Coverage</h2>
+<p><code>extract_page</code> gives every letter with its place on the page. <code>text_content</code> gives pieces of text with their places, and carries on where a letter has no Unicode value.</p>
+<h2 id="draw-pages">Draw pages</h2>
+<p>Two crates turn pages into images. Pick by what should happen when a file is damaged or uses something unusual.</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th></th>
+<th><code>pdfc-view</code></th>
+<th><code>pdfc-render</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Use it for</strong></td>
+<td>Showing any PDF, like a viewer does</td>
+<td>Files you know, where a wrong page is worse than an error</td>
+</tr>
+<tr>
+<td><strong>When something can't be read</strong></td>
+<td>Draws the rest of the page</td>
+<td>Returns an error</td>
+</tr>
+<tr>
+<td><strong>Fonts the file leaves out</strong></td>
+<td>Uses installed fonts, then its own</td>
+<td>Uses only the fonts you supply</td>
+</tr>
+<tr>
+<td><strong>Threads</strong></td>
+<td>All cores</td>
+<td>One</td>
+</tr>
+<tr>
+<td><strong>Install</strong></td>
+<td><code>cargo add pdfc-view</code></td>
+<td>In the <code>read</code> group</td>
+</tr>
+</tbody>
+</table></div>
+<p>This draws every page at 144 DPI and saves each as a PPM image:</p>
+<pre><code class="language-rust">use pdfc_view::{Document, RenderOptions};
+use std::sync::Arc;
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let doc = Arc::new(Document::open_file(&quot;report.pdf&quot;)?);
+    let pages: Vec&lt;usize&gt; = (1..=doc.page_count()).collect();
+    // 2 pixels per point is 144 DPI.
+    doc.render_pages(&amp;pages, 2.0, &amp;RenderOptions::default(), |number, image| match image {
+        Ok(image) =&gt; {
+            let mut file = format!(&quot;P6 {} {} 255\n&quot;, image.width, image.height).into_bytes();
+            file.extend(&amp;image.rgb);
+            if let Err(error) = std::fs::write(format!(&quot;page-{number}.ppm&quot;), file) {
+                eprintln!(&quot;page {number}: {error}&quot;);
+            }
+        }
+        Err(error) =&gt; eprintln!(&quot;page {number}: {error}&quot;),
+    });
+    Ok(())
+}
+</code></pre>
+<ul>
+<li><strong>One page:</strong> <code>Document::render</code> draws a page at the width and height you give.</li>
+<li><strong>Files from strangers:</strong> set <code>RenderOptions::time_limit</code>. Without it, a page made to be slow can take minutes. <code>render_in_time</code> tells you whether the limit cut a page short.</li>
+<li><strong>The same picture on every machine:</strong> call <code>pdfc_view::allow_system_fonts(false)</code>, so that only the built-in fonts are used.</li>
+<li><strong>Passwords:</strong> <code>pdfc-view</code> opens only files that need none. Decrypt others first with <code>pdfc_ops::doc::open_with_password</code>.</li>
+</ul>
+<p>Version 0.2.0 draws 1,757 pages of 613 real files in 7.4 s, where 0.1.1 took 17.8 s (one core, Linux, <code>pdfc-view</code>). A typical file takes 21% less time. Scans and heavy pages gain the most, and a few files got slower.</p>
+<p>With <code>pdfc-render</code>, you supply the fonts that a file leaves out:</p>
+<pre><code class="language-rust">use pdfc::{core::Document, raster::Color, render};
+
+fn first_page(pdf: &amp;[u8], arial: &amp;[u8]) -&gt; Result&lt;Vec&lt;u8&gt;, Box&lt;dyn std::error::Error&gt;&gt; {
+    let doc = Document::load(pdf)?;
+    let image = render::render_with_fonts(&amp;doc, 1, 2.0, &amp;[(b&quot;Helvetica&quot;, arial)], Color::WHITE)?;
+    Ok(image.to_rgba8())
+}
+</code></pre>
+<h2 id="what-pdfc-text-and-pdfc-render-cover">What <code>pdfc-text</code> and <code>pdfc-render</code> cover</h2>
+<p>This list and the limits below are about the strict crates: <code>pdfc-content</code>, <code>pdfc-text</code> and <code>pdfc-render</code>. They look up no system fonts, use no network and start no other program. <code>pdfc-view</code> reads much more, such as every kind of JBIG2 and JPEG 2000 image.</p>
 <ul>
 <li><code>Page::walk</code> processes content arrays as one stream. It resolves inherited resources, scopes q/Q and cm, visits inline and external images, and executes nested Form XObjects with local resources and matrices. The renderer applies form bounding boxes. A visitor can receive events before a later error. Discard partial results on error.</li>
 <li><code>pdfc_text::interpret</code> sends graphics events and glyphs to one sink. Glyph matrices map em coordinates to unrotated PDF user space, with the baseline origin in e and f. Advances include spacing. The interpreter handles text matrices, leading, rise, horizontal scaling, character and word spacing, both quote operators and TJ adjustments. Extraction includes invisible text and follows content order by default. Line breaks and spaces are geometric estimates. <code>extract_text_with</code> and <code>text_content</code> can apply ActualText replacements. <code>text_content</code> returns positioned items and can order upright lines from top to bottom. Extraction does not perform column analysis, bidi reordering, OCR or tagged reading order. It rejects optional content.</li>
@@ -59,7 +140,7 @@ let rgba = image.to_rgba8();
 <li>The page viewport intersects MediaBox and CropBox and applies quarter-turn rotation. Output is premultiplied RGBA8. Painting includes lines, rectangles, cubic curves, both fill rules, clips, dashed strokes, device gray/RGB/CMYK, constant alpha, all sixteen blend modes, RGB transparency groups, and alpha and luminosity soft masks. It also covers shading types 1–7, shading patterns, and colored and uncolored tiling patterns. Raw and core-filtered images support packed 1/2/4/8-bit components, stencils, finite Decode ranges, same-size grayscale soft masks with optional Matte, nearest and bilinear sampling. JPEG uses the workspace decoder.</li>
 <li>Image codecs must be the last filter. CCITT handles Group 3 and 4 streams. JBIG2 supports a single finite page of immediate generic and text regions with OR or REPLACE, symbol dictionaries and JBIG2Globals. Generic regions use MMR or arithmetic coding. Text regions use arithmetic coding or a subset of the standard Huffman tables. Stripes, custom Huffman tables, pattern dictionaries, halftones and standalone refinement regions are unsupported. JPEG 2000 accepts unsigned 8-bit grayscale or full-resolution RGB, one tile, one layer, LRCP order, default precincts and up to seven reversible 5/3 or irreversible 9/7 decompositions. JPEG 2000 alpha is unsupported.</li>
 <li>Images and vector paint support Indexed over DeviceRGB, CalGray with a zero black point, Lab, Separation, DeviceN with up to 16 components, and ICCBased gray, RGB and CMYK profiles. ICC profiles can use matrix/TRC or lookup-table transforms with all four rendering intents. ICC images accept raw samples, ordinary stream filters and terminal image codecs with a matching component count. CalRGB and Indexed over other base spaces are unsupported. Profiles are capped at 4 MiB each and 16 MiB per page. Only the first 256 profiles on a page can cache byte conversions. Later profiles use scalar conversion.</li>
-<li>By default, rendering excludes annotations and widget appearances and rejects optional content. With <code>render_with_options</code>, <code>Annotations::NormalAppearance</code> draws static normal appearances, and <code>OptionalContent::DefaultView</code> or <code>ShowAll</code> handles layers. UserUnit scales the page. The renderer rejects unsupported painting operators, unsupported color spaces, and explicit or color-key image masks. It does not simulate print overprint or select output intents. Parsing is scoped to these features and does not validate every PDF conformance rule.</li>
+<li>By default, rendering excludes annotations and widget appearances and rejects optional content. With <code>render_with_options</code>, <code>Annotations::NormalAppearance</code> draws static normal appearances, and <code>OptionalContent::DefaultView</code> or <code>ShowAll</code> handles layers. UserUnit scales the page. The renderer rejects unsupported painting operators, unsupported color spaces, and explicit or color-key image masks. <code>OutputIntents::Convert</code> converts device colors with the profiles of the output intents. It does not simulate print overprint. Parsing is scoped to these features and does not validate every PDF conformance rule.</li>
 </ul>
 <h2 id="resource-limits">Resource limits</h2>
 <p>The document loader has its own limits. Each page walk allows 500,000 document objects, 128 parent levels, 4,096 content streams, 8 MiB page bytes, 32 MiB encoded and 16 MiB expanded content, 250,000 operators, 500,000 operand objects, 24 nested operand levels, 4,096 form calls and 20 nested forms. Each program allows 128 graphics saves. The shared text interpreter limits total saved state to 256 frames.</p>
@@ -72,7 +153,7 @@ let rgba = image.to_rgba8();
 
 <p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/READING.md">Edit this page on GitHub</a></p>
   </main>
-  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#coverage">Coverage</a></li><li><a href="#resource-limits">Resource limits</a></li><li><a href="#comparisons">Comparisons</a></li></ul></nav>
+  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#text-and-bookmarks">Text and bookmarks</a></li><li><a href="#draw-pages">Draw pages</a></li><li><a href="#what-pdfc-text-and-pdfc-render-cover">What pdfc-text and pdfc-render cover</a></li><li><a href="#resource-limits">Resource limits</a></li><li><a href="#comparisons">Comparisons</a></li></ul></nav>
 </div>
 <script src="docs.js"></script>
 </body>

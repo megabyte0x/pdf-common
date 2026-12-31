@@ -183,6 +183,11 @@ impl Shading {
         })
     }
 
+    /// Whether it is painted as a whole first, as large as it shows.
+    pub(crate) const fn is_mesh(&self) -> bool {
+        matches!(self.geometry, Geometry::Mesh(_))
+    }
+
     /// Ready to paint. `matrix` goes from the shading's space to pixels and
     /// `view` is where it can be seen.
     pub(crate) fn placed(
@@ -245,6 +250,10 @@ impl Shade for Placed {
         if let Geometry::Mesh(m) = &self.shading.geometry {
             self.mesh.get_or_init(|| self.paint_mesh(m));
         }
+    }
+
+    fn by_middles(&self) -> bool {
+        true
     }
 
     fn row(&self, x: i32, y: i32, cov: &[f32], out: &mut [Px], scratch: &mut ShadeScratch) {
@@ -523,6 +532,17 @@ impl Placed {
                 let d = m.decode.get(2 + k).copied().unwrap_or([0.0, 1.0]);
                 *c = d[0] + f64::from(bits.read(m.comp_bits)?) / max * (d[1] - d[0]);
             }
+            if let Space::Lab { range: r, .. } = &*s.space
+                && !one
+            {
+                // Mixed as they are, each from 0 to 1.
+                let part = |v: f64, a: f64, b: f64| ((v - a) / (b - a)).clamp(0.0, 1.0) as f32;
+                return Some([
+                    part(c[0], 0.0, 100.0),
+                    part(c[1], r[0], r[1]),
+                    part(c[2], r[2], r[3]),
+                ]);
+            }
             Some(if one {
                 // The parameter, from 0 to 1 along the ramp.
                 let t = (c[0] - domain[0]) / (domain[1] - domain[0]);
@@ -582,6 +602,15 @@ impl Placed {
                 }
             }
             _ => Self::patches(m, &mut bits, &mut canvas, point, color),
+        }
+        if let Space::Lab { range: r, .. } = &*s.space
+            && !one
+        {
+            for p in canvas.px.iter_mut().filter(|p| p[3] > 0.0) {
+                let [l, a, b] = [p[0], p[1], p[2]].map(f64::from);
+                let (a, b) = (r[0] + a * (r[1] - r[0]), r[2] + b * (r[3] - r[2]));
+                *p = opaque(s.space.rgb(&[l * 100.0, a, b]));
+            }
         }
         Mesh {
             bounds: self.view,

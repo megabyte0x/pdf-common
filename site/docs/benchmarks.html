@@ -34,7 +34,7 @@
   </div>
 </nav>
 <div class="wrap doc-layout">
-  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="reading.html">Read PDF pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html" aria-current="page">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="edit-and-sign.html">Edit, merge and sign</a></li><li><a href="reading.html">Read and draw pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li><li><a href="accessibility.html">Accessible PDF</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html" aria-current="page">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
   <main class="doc-body">
 <h1 id="benchmarks-in-plain-words">Benchmarks, in plain words</h1>
 <p>pdf-common rebuilds the libraries that PDF software depends on, in Rust, with no outside code. This page explains how we check whether that was worth it: <strong>is each crate faster than the library people already use for the same job?</strong></p>
@@ -53,18 +53,19 @@
 <tbody>
 <tr>
 <td>Intel Xeon, 4 vCPUs, Linux (x86-64)</td>
-<td>this round, 2026-12-23</td>
+<td>before 0.1.0, 2026-12-23</td>
 <td><strong>118 of 149</strong></td>
 <td><a href="results-intel.html">Intel results</a></td>
 </tr>
 <tr>
 <td>Apple M2 Pro, macOS (arm64)</td>
-<td>before this round, 2026-12-15</td>
+<td>older still, 2026-12-15</td>
 <td>109 of 163</td>
 <td><a href="results-apple.html">Apple M2 Pro results</a></td>
 </tr>
 </tbody>
 </table></div>
+<p><strong>0.2.0 has not been raced against the other libraries yet.</strong> It was checked against 0.1.1, with our own code on both sides: no benchmark here does more than 1.2% extra work, and drawing the pages of 613 real files takes 7.4 s instead of 17.8 s (<code>pdfc-view</code>, one core, Linux). <code>pdfc-view</code> is not among the races.</p>
 <p>The two machines run different processors and partly different references, so their numbers aren't directly comparable. Most of this round's speed-ups use Intel vector instructions; the Apple numbers need a fresh run on a Mac before they show this work.</p>
 <p>Every race that is still under 1.5× is listed with the measured reason in <a href="results-intel.html">Intel results</a> and on the <a href="../index.html">showcase site</a>.</p>
 <h2 id="how-to-read-a-number">How to read a number</h2>
