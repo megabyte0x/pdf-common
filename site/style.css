@@ -499,6 +499,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.62); }
 }
 @media (max-width: 760px) {
   .hero-side { grid-template-columns: minmax(0, 1fr); }
+  .table-view :is(th, td):nth-child(3) { display: none; }
   .chart-axis, .row { grid-template-columns: minmax(0, 1fr) 72px; }
   .chart-axis div { grid-column: 1; }
   .chart-axis i:first-child { display: none; }
@@ -547,6 +548,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.62); }
   .doc-table td:nth-child(2) { min-width: 170px; }
 }
 @media (max-width: 374px) {
+  .hero h1 { font-size: 43px; }
   .brand { gap: 7px; font-size: 12.5px; letter-spacing: 0; }
   .nav-links { gap: 13px; }
   .nav-links, .nav-links .bracket-btn { font-size: 12px; letter-spacing: 0; }
