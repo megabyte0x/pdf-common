@@ -6,7 +6,7 @@
 
   const GOAL = 1.5;
   const tier = (v) => (v >= GOAL ? "pass" : v >= 1 ? "mid" : "fail");
-  const tierColor = (v) => (v >= GOAL ? "var(--fast)" : v >= 1 ? "var(--near)" : "var(--slow)");
+  const tierColor = (v) => (v >= GOAL ? "var(--pass)" : v >= 1 ? "var(--near)" : "var(--fail)");
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   const $ = (s) => document.querySelector(s);
   const esc = (s) =>
@@ -40,8 +40,11 @@
 
   // ---------- theme ----------
   const themeBtn = $("#theme-toggle");
-  const labelTheme = () =>
-    themeBtn.setAttribute("aria-label", document.documentElement.dataset.theme === "dark" ? "Switch to light colors" : "Switch to dark colors");
+  const labelTheme = () => {
+    const dark = document.documentElement.dataset.theme === "dark";
+    themeBtn.textContent = dark ? "[LIGHT]" : "[DARK]";
+    themeBtn.setAttribute("aria-label", dark ? "Switch to light colors" : "Switch to dark colors");
+  };
   labelTheme();
   themeBtn.addEventListener("click", () => {
     const root = document.documentElement;
@@ -58,14 +61,14 @@
       btn.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(btn.dataset.copy);
-          btn.textContent = "Copied";
+          btn.textContent = "[COPIED]";
         } catch (_) {
           // Without the clipboard, select the command so that a keyboard copy works.
           getSelection().selectAllChildren(btn.parentElement.querySelector("code"));
-          btn.textContent = "Selected";
+          btn.textContent = "[SELECTED]";
         }
         clearTimeout(timer);
-        timer = setTimeout(() => (btn.textContent = "Copy"), 1400);
+        timer = setTimeout(() => (btn.textContent = "[COPY]"), 1400);
       });
     });
   }
@@ -94,18 +97,27 @@
   function syncInstall() {
     const picked = Object.keys(installGroups).filter((g) => chosen.has(g));
     const cmd = `cargo add pdfc --features ${picked.join(",")}`;
-    $("#install-code").innerHTML = cmd.replace("--features", '<span class="nb">--features</span>');
+    $("#install-code").innerHTML = `cargo add pdfc <span class="nb">--features</span> <b>${picked.join(",<wbr>")}</b>`;
+    const on = new Set(picked.flatMap((g) => installGroups[g][2].split(" ")));
+    let i = 0;
+    document.querySelectorAll("#lit span").forEach((c) => {
+      const lit = on.has(c.textContent.slice(5));
+      c.style.setProperty("--i", lit && !c.classList.contains("on") ? i++ : 0);
+      c.classList.toggle("on", lit);
+    });
     $("#install-copy").dataset.copy = cmd;
     document.querySelectorAll("#install-groups [data-f]").forEach((c) =>
       c.setAttribute("aria-pressed", String(chosen.has(c.dataset.f)))
     );
   }
-  const tick = `<span class="box"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l5 5L19.5 7"/></svg></span>`;
+  // All 33 crates, in the order the film shows them. The picked parts bring in the lit ones.
+  const allCrates = "core crypto ops content text render raster view build compress sign ua check office pptx ocr jpeg png webp jpx jbig2 ccitt color font shape encoding flate brotli zip http sanitize wasm";
+  $("#lit").innerHTML = allCrates.split(" ").map((c) => `<span>pdfc-${c}</span>`).join("");
   $("#install-groups").innerHTML = Object.entries(installGroups)
-    .map(([g, [title, does, crates]]) => `<button type="button" class="part" data-f="${g}">${tick}<strong>${title}</strong><span class="does">${esc(does)}</span><small>${crates.split(" ").map((c) => `<span class="nb">pdfc-${c}</span>`).join(", ")}</small></button>`)
+    .map(([g, [title, does]]) => `<button type="button" class="part" data-f="${g}"><strong>${title}</strong><span class="does">${esc(does)}</span></button>`)
     .join("") +
     // pdfc-view is in no group, so it gets its own command.
-    `<div class="part alone"><strong>Show any page</strong><span class="does">Draw it the way a viewer does, damaged files included. This part is added by itself</span><div class="cmd"><code>cargo add pdfc-view</code><button type="button" class="btn btn-copy" data-copy="cargo add pdfc-view" aria-label="Copy the command for pdfc-view">Copy</button></div></div>`;
+    `<div class="part alone"><strong>Show any page</strong><span class="does">Draw it the way a viewer does, damaged files included. This part is added by itself</span><div class="cmd"><code>cargo add pdfc-view</code><button type="button" class="bracket-btn" data-copy="cargo add pdfc-view" aria-label="Copy the command for pdfc-view">[COPY]</button></div></div>`;
   wireCopy($("#install-groups"));
   $("#install-groups").addEventListener("click", (e) => {
     const b = e.target.closest("button");
@@ -158,14 +170,14 @@
   // ---------- every race as a dot ----------
   function drawHeroSwarm() {
     const narrow = innerWidth < 700;
-    const W = narrow ? 480 : 1120, H = narrow ? 300 : 236, padL = 8, padR = 14, top = 6, bot = 40;
+    const W = narrow ? 480 : 1240, H = narrow ? 320 : 262, padL = 8, padR = 14, top = 6, bot = 40;
     const midY = top + (H - top - bot) / 2;
     const lo = 0.24, hi = 60;
     const X = (v) =>
       padL + ((W - padL - padR) * (Math.log10(Math.min(Math.max(v, lo), hi)) - Math.log10(lo))) /
         (Math.log10(hi) - Math.log10(lo));
 
-    const R = narrow ? 6.6 : 7, minD = R * 2 + 1;
+    const R = narrow ? 6.4 : 7, minD = R * 2 + 1;
     const placed = [];
     const sorted = rows.map((r, i) => ({ r, i, x: X(r.ratio) })).sort((a, b) => a.x - b.x);
     sorted.forEach((p) => {
@@ -196,16 +208,24 @@
     let s = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="All ${rows.length} races, from slower on the left to faster on the right">`;
     ticks.forEach(([t, name]) => {
       const xt = X(t).toFixed(1);
-      s += `<line x1="${xt}" x2="${xt}" y1="0" y2="${H - bot + 8}" stroke="${t === 1 ? "var(--ink)" : "var(--rule)"}" stroke-width="${t === 1 ? 1.5 : 1}"/>`;
-      s += `<text x="${xt}" y="${H - 8}" text-anchor="${t === 60 ? "end" : t === 0.25 ? "start" : "middle"}"${t === 1 ? ' style="fill:var(--ink);font-weight:700"' : ""}>${name}</text>`;
+      s += `<line x1="${xt}" x2="${xt}" y1="0" y2="${H - bot + 8}" stroke="${t === 1 ? "var(--ink)" : "var(--rule)"}"/>`;
+      s += `<text x="${xt}" y="${H - 8}" text-anchor="${t === 60 ? "end" : t === 0.25 ? "start" : "middle"}"${t === 1 ? ' style="fill:var(--ink)"' : ""}>${name}</text>`;
     });
     placed.forEach((p) => {
       const r = p.r;
-      s += `<circle class="dot" data-i="${p.i}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${R}" fill="${tierColor(r.ratio)}"/>`;
+      s += `<circle class="dot" data-i="${p.i}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${R}" fill="${tierColor(r.ratio)}" style="--d:${Math.round(p.x / W * 900)}ms"/>`;
     });
     s += `</svg>`;
     $("#hero-swarm").innerHTML = s;
     $("#swarm-legend").innerHTML = legend;
+
+    // As in the film, the dots drop into place from left to right.
+    const fig = $(".swarm");
+    if (!calm.matches && fig.getBoundingClientRect().top > innerHeight) {
+      fig.classList.add("wait");
+      const io = new IntersectionObserver(([e]) => { if (e.isIntersecting) { io.disconnect(); fig.classList.replace("wait", "run"); } }, { threshold: 0.4 });
+      io.observe(fig);
+    }
 
     // The dots are for a pointer; the crate table below and races.html hold the same races for the keyboard.
     $("#hero-swarm").querySelectorAll(".dot").forEach((c) => {
@@ -219,33 +239,22 @@
   const raceTip = (r) =>
     `<b>${x2(r.ratio)}</b> ${esc((D.crates[r.crate] || {}).job || r.crate)}<br>${esc(r.label)}<br>${time(r.ours_us)}, and ${time(r.ref_us)} for ${esc(r.ref_lib)}`;
 
-  // ---------- three jobs as strips of paper ----------
-  // Both strips grow at the same pace, so each one takes as long as its job did, slowed down.
+  // ---------- three races ----------
+  // Both bars grow at the same pace, so each one takes as long as its job did, slowed down.
   const strips = [
     { id: "merge-2x/text-400p/pdfc-ops", title: "Merge two 400-page PDFs", ref: "qpdf" },
     { id: "encrypt-aes256/text-400p/pdfc-ops", title: "Lock 400 pages with a password", ref: "qpdf" },
     { id: "extract/45-lines/pdfc-text", title: "Read the text on a page", ref: "PDFium" },
   ];
-  const SLOWEST = 2600; // milliseconds on screen for the slower strip
+  const SLOWEST = 2600; // milliseconds on screen for the slower bar
   function drawStrips() {
     $("#strips").innerHTML = strips
       .map(({ id, title, ref }) => {
         const r = rows.find((x) => x.id === id);
         const slow = Math.max(r.ours_us, r.ref_us);
-        const pow = 10 ** Math.floor(Math.log10(slow / 3));
-        const step = [1, 2, 5, 10].map((k) => k * pow).find((k) => slow / k <= 6.5);
-        const ticks = [];
-        for (let t = 0; t <= slow * 0.93; t += step) ticks.push(t);
-        const unit = (us) => (us >= 1000 || slow >= 1000 ? +(us / 1000).toFixed(1) + " ms" : +us.toFixed(0) + " \u00b5s");
-        const lane = (name, us, cls) => {
-          const w = (100 * us) / slow;
-          const names = `<span>${esc(name)}</span><span class="t">${time(us)}</span>`;
-          return `<div class="lane ${cls}" style="--t:${Math.max(60, (SLOWEST * us) / slow).toFixed(0)}ms"><div class="strip" style="width:${w.toFixed(2)}%">` +
-            (w > 40 ? `<div class="in">${names}</div></div>` : `</div><div class="out t" style="left:${w.toFixed(2)}%">${esc(name)} &nbsp;${time(us)}</div>`) + `</div>`;
-        };
-        return `<div class="race"><div><h3>${esc(title).replace("400-page", '<span class="nb">400-page</span>')}</h3><p class="won"><b>${x2(r.ratio)}</b> as fast</p></div>
-          <div class="lanes">${lane("pdfc", r.ours_us, "ours")}${lane(ref, r.ref_us, "ref")}
-          <div class="axis" aria-hidden="true">${ticks.map((t) => `<i style="left:${((100 * t) / slow).toFixed(2)}%">${t ? unit(t) : "0"}</i>`).join("")}</div></div></div>`;
+        const lane = (name, us, cls) =>
+          `<div class="lane ${cls}" style="--t:${Math.max(60, (SLOWEST * us) / slow).toFixed(0)}ms"><div class="names"><span>${esc(name)}</span><span class="t">${time(us)}</span></div><div class="bar" style="width:${((100 * us) / slow).toFixed(2)}%"></div></div>`;
+        return `<div class="race"><h3>${esc(title).replace("400-page", '<span class="nb">400-page</span>')}</h3><p class="won"><b>${x2(r.ratio)}</b> as fast</p><div class="lanes">${lane("pdfc", r.ours_us, "ours")}${lane(ref, r.ref_us, "ref")}</div></div>`;
       })
       .join("");
 
@@ -271,11 +280,11 @@
         const c = D.crates[n];
         const rs = rows.filter((r) => r.crate === n);
         const med = median(rs.map((r) => r.ratio));
-        const dots = rs.map((r) => `<circle cx="${X(r.ratio).toFixed(1)}" cy="11" r="5" fill="${tierColor(r.ratio)}" stroke="var(--paper)"/>`).join("");
+        const dots = rs.map((r) => `<circle cx="${X(r.ratio).toFixed(1)}" cy="11" r="5" fill="${tierColor(r.ratio)}" stroke="var(--bg)"/>`).join("");
         return `<button type="button" class="crate" data-c="${esc(n)}">
           <span class="does">${esc(c.job)}<small>${esc(n)}</small></span>
           <span class="vs">against ${esc(c.replaces)}</span>
-          <svg viewBox="0 0 ${W} 22" preserveAspectRatio="xMinYMid meet" aria-hidden="true"><path d="M0 11H${W}" stroke="var(--rule)"/><path d="M${X(1).toFixed(1)} 0V22" stroke="var(--ink)" stroke-width="1.5"/>${dots}</svg>
+          <svg viewBox="0 0 ${W} 22" preserveAspectRatio="xMinYMid meet" aria-hidden="true"><path d="M0 11H${W}" stroke="var(--rule)"/><path d="M${X(1).toFixed(1)} 0V22" stroke="var(--ink)"/>${dots}</svg>
           <span class="med${med < 1 ? " fail" : ""}">${x2(med)}</span>
         </button>`;
       }).join(""))
@@ -384,7 +393,7 @@
 
   // Nothing matches: say so, and give a way back.
   function empty(box) {
-    box.innerHTML = `<div class="empty-state"><p>No race matches this search.</p><button type="button" class="btn">Show all races</button></div>`;
+    box.innerHTML = `<div class="empty-state"><p>No race matches this search.</p><button type="button" class="bracket-btn">[SHOW ALL RACES]</button></div>`;
     box.querySelector("button").addEventListener("click", () => {
       $("#search-input").value = searchQuery = "";
       $("#status-filter").value = statusFilter = "all";
@@ -474,8 +483,8 @@
         `</div>`;
     }
     const addCmd = `cargo add ${r.crate}`;
-    html += `<div class="cmd"><code>${esc(addCmd)}</code><button type="button" class="btn btn-copy" data-copy="${esc(addCmd)}">Copy</button></div>`;
-    html += `<div class="cmd"><code>${esc(benchCmd).replace(/--[\w-]+/g, '<span class="nb">$&</span>')}</code><button type="button" class="btn btn-copy" data-copy="${esc(benchCmd)}">Copy</button></div>`;
+    html += `<div class="cmd"><code>${esc(addCmd)}</code><button type="button" class="bracket-btn" data-copy="${esc(addCmd)}">[COPY]</button></div>`;
+    html += `<div class="cmd"><code>${esc(benchCmd).replace(/--[\w-]+/g, '<span class="nb">$&</span>')}</code><button type="button" class="bracket-btn" data-copy="${esc(benchCmd)}">[COPY]</button></div>`;
     html += `</div>`;
 
     $("#detail-body").innerHTML = html;
@@ -531,7 +540,7 @@
       video.addEventListener("seeked", mark);
 
       const label = () => {
-        toggle.dataset.on = me.wanted; // the icon follows this
+        toggle.textContent = me.wanted ? "[PAUSE]" : "[PLAY]";
         toggle.setAttribute("aria-label", toggle.getAttribute("aria-label").replace(/^\w+/, me.wanted ? "Pause" : "Play"));
       };
       me.sync = () => {
@@ -558,7 +567,7 @@
         sound.hidden = false;
         sound.addEventListener("click", () => {
           video.muted = !video.muted;
-          sound.dataset.on = !video.muted;
+          sound.textContent = video.muted ? "[SOUND ON]" : "[SOUND OFF]";
           sound.setAttribute("aria-label", video.muted ? "Turn the sound on" : "Turn the sound off");
           if (!video.muted) start(0);
         });
