@@ -325,7 +325,7 @@ h1 {
   background: var(--border);
   border: 1px solid var(--border);
 }
-.news .val { font-size: clamp(44px, 7vw, 84px); }
+.news .kpi .val { font-size: clamp(44px, 7vw, 84px); }
 .news p { margin: 12px 0 0; font-size: 15px; line-height: 1.5; color: var(--ink-2); }
 .news-cards { border-top: 0; }
 .news-note { margin: 14px 0 0; max-width: 90ch; font-size: 12.5px; line-height: 1.5; color: var(--ink-2); }
