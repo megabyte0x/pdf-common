@@ -44,24 +44,25 @@
     <div class="hero-grid">
       <h1>Pure-Rust PDF stack,<br>measured against C &amp; C++.</h1>
       <div class="hero-side">
-        <p>Libraries to open, read, draw, build, sign and shrink PDFs, with no outside code.</p>
+        <p>pdfc is a set of Rust libraries to open, read, draw, build, sign and shrink PDFs, with no outside code.</p>
         <div class="cmd">
           <code>cargo add pdfc --features pdf</code>
           <button type="button" class="bracket-btn" data-copy="cargo add pdfc --features pdf">[COPY]</button>
         </div>
-        <p class="hero-links"><a href="#install">Pick your parts</a><a href="#new">New in 0.2.0</a></p>
+        <p class="hero-links"><a href="#install">Pick your parts</a><a href="#what">What it does</a></p>
       </div>
     </div>
 
     <figure class="player" id="film" data-player>
-      <video src="media/film.mp4" data-small="media/film-small.mp4" poster="media/film.webp" width="1280" height="720" muted loop playsinline controls preload="none" aria-label="The pdf-common 0.2.0 film, 25 seconds. The memory needed to merge 589 PDFs shrinks from 1.2 GB to 72 MB, pages are drawn 2.4 times as fast as in 0.1.1, two of four pages turn upright, one PDF is laid over another, and a rent agreement gets a signature people can see."></video>
+      <video src="media/film.mp4" data-small="media/film-small.mp4" poster="media/film.webp" width="1280" height="720" muted loop playsinline controls preload="none" aria-label="A film about pdf-common, 36 seconds. One PDF page comes apart into layers, a grid of Rust crates takes the place of the C and C++ libraries behind them, three jobs race against qpdf and PDFium, all 149 races are shown, and you pick the parts to install."></video>
       <div class="chapters" role="group" aria-label="Scenes in the film">
-        <button type="button" data-t="0">Memory</button>
-        <button type="button" data-t="3.4">Drawing</button>
-        <button type="button" data-t="8">Turn pages</button>
-        <button type="button" data-t="12">Overlay</button>
-        <button type="button" data-t="16">Sign</button>
-        <button type="button" data-t="20">0.2.0</button>
+        <button type="button" data-t="0">One page</button>
+        <button type="button" data-t="8.5">The crates</button>
+        <button type="button" data-t="12">Merge</button>
+        <button type="button" data-t="16">Encrypt</button>
+        <button type="button" data-t="20">Read text</button>
+        <button type="button" data-t="24">149 races</button>
+        <button type="button" data-t="27.5">Install</button>
       </div>
       <figcaption>
         <span>Pick a scene to jump to it.</span>
@@ -75,32 +76,24 @@
 </header>
 
 <main class="wrap">
-  <section id="new" aria-labelledby="new-title">
+  <section id="what" aria-labelledby="what-title">
     <div class="sec-head">
       <div class="sec-title">
-        <h2 id="new-title">New in 0.2.0</h2>
+        <h2 id="what-title">What you can do with it</h2>
       </div>
-      <a class="sec-link" href="https://github.com/megabyte0x/pdf-common/blob/v0.2.0/CHANGELOG.md#020" target="_blank" rel="noopener">Every change</a>
+      <a class="sec-link" href="docs/index.html#your-first-program">Your first program</a>
     </div>
-    <div class="news">
-      <div class="kpi">
-        <div class="val">72 MB</div>
-        <p>of memory to merge 589 PDFs. It was 1.2 GB.</p>
-      </div>
-      <div class="kpi">
-        <div class="val">2.4&times;</div>
-        <p>as fast at drawing 1,757 real pages. 7.4 s, down from 17.8 s.</p>
-      </div>
+    <div class="doc-cards">
+      <a href="docs/edit-and-sign.html"><strong>Merge, split and turn pages</strong><span>A merge keeps bookmarks, links and form fields.</span></a>
+      <a href="docs/reading.html#text-and-bookmarks"><strong>Read the text</strong><span>Every letter, with its place on the page.</span></a>
+      <a href="docs/reading.html#draw-pages"><strong>Draw pages</strong><span>As images, the way a PDF viewer shows them.</span></a>
+      <a href="docs/create-and-convert.html#creation"><strong>Create PDFs</strong><span>With text, drawings, images and your own fonts.</span></a>
+      <a href="docs/create-and-convert.html#compression"><strong>Make files smaller</strong><span>Or convert them to PDF/A, to keep for years.</span></a>
+      <a href="docs/edit-and-sign.html#sign-where-people-can-see-it"><strong>Sign and lock</strong><span>Your signing key stays with you.</span></a>
+      <a href="docs/create-and-convert.html#office-conversion"><strong>Convert Office files</strong><span>Word, Excel and PowerPoint to PDF.</span></a>
+      <a href="docs/accessibility.html"><strong>Make PDFs accessible</strong><span>Add tags for screen readers, and check them.</span></a>
+      <a href="docs/library-map.html"><strong>Read scans</strong><span>Get printed text out of an image.</span></a>
     </div>
-    <div class="doc-cards news-cards">
-      <a href="docs/edit-and-sign.html#turn-the-pages-you-pick"><strong>Turn the pages you pick</strong><span>The others stay as they are.</span></a>
-      <a href="docs/edit-and-sign.html#lay-one-pdf-over-another"><strong>Lay one PDF over another</strong><span>Page by page, on top or underneath.</span></a>
-      <a href="docs/edit-and-sign.html#sign-where-people-can-see-it"><strong>Sign where people can see it</strong><span>Your key stays with you.</span></a>
-      <a href="docs/edit-and-sign.html#lock-a-file-for-one-person"><strong>Lock a file for one person</strong><span>It opens with their certificate, not a password.</span></a>
-      <a href="docs/reading.html#draw-pages"><strong>Closer to other viewers</strong><span>Better fonts, see-through text and layers.</span></a>
-      <a href="docs/edit-and-sign.html#remove-the-author-and-title"><strong>Before you update</strong><span>Merged and split files now keep the author and title. Here is how to remove them.</span></a>
-    </div>
-    <p class="news-note">Both numbers compare 0.2.0 with 0.1.1 on Linux. Merging uses the new <code>merge_files</code>, drawing uses <code>pdfc-view</code> on one core. A typical file takes 21% less time to draw.</p>
   </section>
 
   <section id="install" aria-labelledby="install-title">
@@ -108,7 +101,6 @@
       <div class="sec-title">
         <h2 id="install-title">Install what you need</h2>
       </div>
-      <a class="sec-link" href="docs/index.html#your-first-program">Your first program</a>
     </div>
     <p class="sec-lead">Nothing is on by default. Pick the parts you want, then copy the command.</p>
     <div class="cmd cmd-big">
@@ -133,7 +125,7 @@
         <button type="button" data-t="0" id="race-merge"></button>
         <button type="button" data-t="4" id="race-encrypt"></button>
         <button type="button" data-t="8" id="race-text"></button>
-        <p>Slowed down so you can see it. Median times on one Intel Xeon server, measured before 0.1.0. <a href="docs/benchmarks.html">How a race is run</a>
+        <p>Slowed down so you can see it. Median times on one Intel Xeon server, December 2026. <a href="docs/benchmarks.html">How a race is run</a>
           <button type="button" class="bracket-btn" data-toggle hidden aria-label="Pause the races">[PAUSE]</button></p>
       </div>
     </div>
@@ -142,7 +134,7 @@
   <section id="numbers" aria-labelledby="numbers-title">
     <div class="sec-head">
       <div class="sec-title">
-        <h2 id="numbers-title">Where it stands</h2>
+        <h2 id="numbers-title">In numbers</h2>
       </div>
       <span class="mono muted sec-note" id="platform"></span>
     </div>

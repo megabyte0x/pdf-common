@@ -141,7 +141,6 @@
   // ---------- hero KPIs ----------
   const met = rows.filter((r) => r.ratio >= GOAL).length;
   const pct = Math.round((100 * met) / rows.length);
-  const worked = rows.filter((r) => r.before != null && r.before < GOAL && r.ratio >= GOAL).length;
   const medAll = median(rows.map((r) => r.ratio));
 
   if ($("#tiles")) $("#tiles").innerHTML = `
@@ -155,8 +154,8 @@
       <div class="lbl">MEDIAN SPEEDUP</div>
     </div>
     <div class="kpi">
-      <div class="val">+${worked}</div>
-      <div class="lbl">CROSSED 1.5&times; THIS ROUND</div>
+      <div class="val">72<span class="sub-val"> MB</span></div>
+      <div class="lbl">MEMORY TO MERGE 589 PDFS</div>
     </div>
     <div class="kpi">
       <div class="val">0</div>
@@ -164,11 +163,11 @@
     </div>
     <div class="kpi">
       <div class="val">380<span class="sub-val"> KB</span></div>
-      <div class="lbl">WASM BUNDLE, GZIPPED (0.2.0)</div>
+      <div class="lbl">WASM BUNDLE, GZIPPED</div>
     </div>
   `;
 
-  if ($("#platform")) $("#platform").textContent = `${D.meta.short}, before 0.1.0`;
+  if ($("#platform")) $("#platform").textContent = `${D.meta.short}, December 2026`;
 
   // ---------- hero beeswarm ----------
   function drawHeroSwarm() {

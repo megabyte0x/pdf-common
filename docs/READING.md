@@ -63,7 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **The same picture on every machine:** call `pdfc_view::allow_system_fonts(false)`, so that only the built-in fonts are used.
 - **Passwords:** `pdfc-view` opens only files that need none. Decrypt others first with `pdfc_ops::doc::open_with_password`.
 
-Version 0.2.0 draws 1,757 pages of 613 real files in 7.4 s, where 0.1.1 took 17.8 s (one core, Linux, `pdfc-view`). A typical file takes 21% less time. Scans and heavy pages gain the most, and a few files got slower.
+`pdfc-view` draws 1,757 pages of 613 real files in 7.4 s (one core, Linux).
 
 With `pdfc-render`, you supply the fonts that a file leaves out:
 
