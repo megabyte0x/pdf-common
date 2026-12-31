@@ -41,7 +41,7 @@
 <pre><code class="language-sh">cargo add pdfc --features pdf,signatures
 </code></pre>
 <h2 id="merge-many-files">Merge many files</h2>
-<p><code>merge_files</code> reads one file at a time and writes the result as it goes. Merging 589 files (290 MB) peaked at 72 MB of memory. The same merge took 1.2 GB in 0.1.1.</p>
+<p><code>merge_files</code> reads one file at a time and writes the result as it goes. Merging 589 files (290 MB) peaked at 72 MB of memory.</p>
 <pre><code class="language-rust">use pdfc::ops::merge::{MergeOptions, merge_files};
 use std::{fs::File, io::{BufWriter, Write}};
 
@@ -115,7 +115,7 @@ fn sign(
 <h2 id="lock-a-file-for-one-person">Lock a file for one person</h2>
 <p><code>doc::save_encrypted</code> locks a file with a password. <code>doc::save_encrypted_for</code> locks it for the holder of a certificate, so there is no password to share. See <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/PDF20.md#encryption-for-certificates">encryption for certificates</a>.</p>
 <h2 id="remove-the-author-and-title">Remove the author and title</h2>
-<p>Since 0.2.0, merged and split files keep the title, author and other information of their source. That can be personal data. To take it out:</p>
+<p>Merged and split files keep the title, author and other information of their source. That can be personal data. To take it out:</p>
 <pre><code class="language-rust">use pdfc::ops::{metadata, pages::edit_bytes};
 
 fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {

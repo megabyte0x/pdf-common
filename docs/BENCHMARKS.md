@@ -13,7 +13,7 @@ The goal for every crate is **1.5× faster** than that library, which means doin
 | Intel Xeon, 4 vCPUs, Linux (x86-64) | before 0.1.0, 2026-12-23 | **118 of 149** | [RESULTS-x86.md](benchmarks/RESULTS-x86.md) |
 | Apple M2 Pro, macOS (arm64) | older still, 2026-12-15 | 109 of 163 | [RESULTS.md](benchmarks/RESULTS.md) |
 
-**0.2.0 has not been raced against the other libraries yet.** It was checked against 0.1.1, with our own code on both sides: no benchmark here does more than 1.2% extra work, and drawing the pages of 613 real files takes 7.4 s instead of 17.8 s (`pdfc-view`, one core, Linux). `pdfc-view` is not among the races.
+**The races have not been run again since then.** Newer code is checked against our own older code: up to 0.2.0, no benchmark here does more than 1.2% extra work. `pdfc-view` is not among the races.
 
 The two machines run different processors and partly different references, so their numbers aren't directly comparable. Most of this round's speed-ups use Intel vector instructions; the Apple numbers need a fresh run on a Mac before they show this work.
 

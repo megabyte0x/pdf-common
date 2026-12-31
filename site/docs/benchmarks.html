@@ -65,7 +65,7 @@
 </tr>
 </tbody>
 </table></div>
-<p><strong>0.2.0 has not been raced against the other libraries yet.</strong> It was checked against 0.1.1, with our own code on both sides: no benchmark here does more than 1.2% extra work, and drawing the pages of 613 real files takes 7.4 s instead of 17.8 s (<code>pdfc-view</code>, one core, Linux). <code>pdfc-view</code> is not among the races.</p>
+<p><strong>The races have not been run again since then.</strong> Newer code is checked against our own older code: up to 0.2.0, no benchmark here does more than 1.2% extra work. <code>pdfc-view</code> is not among the races.</p>
 <p>The two machines run different processors and partly different references, so their numbers aren't directly comparable. Most of this round's speed-ups use Intel vector instructions; the Apple numbers need a fresh run on a Mac before they show this work.</p>
 <p>Every race that is still under 1.5× is listed with the measured reason in <a href="results-intel.html">Intel results</a> and on the <a href="../index.html">showcase site</a>.</p>
 <h2 id="how-to-read-a-number">How to read a number</h2>

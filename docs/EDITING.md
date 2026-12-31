@@ -8,7 +8,7 @@ cargo add pdfc --features pdf,signatures
 
 ## Merge many files
 
-`merge_files` reads one file at a time and writes the result as it goes. Merging 589 files (290 MB) peaked at 72 MB of memory. The same merge took 1.2 GB in 0.1.1.
+`merge_files` reads one file at a time and writes the result as it goes. Merging 589 files (290 MB) peaked at 72 MB of memory.
 
 ```rust
 use pdfc::ops::merge::{MergeOptions, merge_files};
@@ -104,7 +104,7 @@ fn sign(
 
 ## Remove the author and title
 
-Since 0.2.0, merged and split files keep the title, author and other information of their source. That can be personal data. To take it out:
+Merged and split files keep the title, author and other information of their source. That can be personal data. To take it out:
 
 ```rust
 use pdfc::ops::{metadata, pages::edit_bytes};
