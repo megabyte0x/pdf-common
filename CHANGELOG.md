@@ -9,6 +9,22 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - `pdfc-view` draws some heavy pages more exactly when `RenderOptions::refine` is set. Small pattern tiles that are turned or lie inside other tiles are looked up at many more places, and pixels where several shapes meet are drawn again with 81 samples on pages that take over a second.
 - With `RenderOptions::refine`, small curves no longer come out a little too small, thin lines that lie on themselves count once, faint colors on top of each other add up to the right color, and blend modes such as Difference are right at the edges of shapes. Pages whose drawing depends on such modes get more samples in the time there is.
 - `pdfc-view` counts the rows of shapes with thousands of edges four times as finely across and twice as finely down, in the same time or a little more.
+- On a Mac, `pdfc-view` draws Helvetica that is not embedded with Arial, as other viewers do. The euro sign of the Mac's own Helvetica is wider than its place in the text.
+- `pdfc-view` stretches an upright image to the whole pixels it fills, as other viewers do, and images that a page cuts in two meet without a light line between them.
+- With `RenderOptions::refine`, pages that depend on blend modes such as Difference are drawn up to 17 times instead of 9, each time moved a little. That comes closer in the same time than fewer drawings with more samples.
+
+### Fixed
+
+- `pdfc-view` draws these like the standard says:
+  - Letters of one text object that lie on each other in different colors, or that are turned both ways, no longer show through when they are half transparent.
+  - A tiling or shading pattern stays where it was set when a form uses it.
+  - A form that is used many times keeps the font size, spacing and text mode set around it.
+  - An image with a soft mask of its own ignores the one in the graphics state.
+  - The colors of a mesh in Lab are mixed in Lab.
+  - A spot color whose function jumps from one color to another shows no shade in between.
+  - A code that `/Differences` maps to `/.notdef` paints nothing and is as wide as a space.
+  - The operator `v` after a closed path starts from the first point of that path.
+  - CMYK without any ink is pure white, not one step darker.
 
 ## 0.2.0
 

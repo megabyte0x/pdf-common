@@ -680,6 +680,149 @@ fn a_clip_along_an_image_shows_no_seam() {
 }
 
 #[test]
+fn a_curve_after_a_closed_path_starts_where_that_began() {
+    // A line there and back, then `v` straight up from its first point.
+    let image = plain("", "10 10 m 90 10 l h 10 90 10 90 v f", &[]);
+    assert_eq!(at(&image, 30, 40), WHITE);
+}
+
+#[test]
+fn a_code_without_a_glyph_paints_nothing() {
+    let font = "/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold \
+                /Encoding << /Differences [65 /.notdef] >> >> >>";
+    let image = plain(font, "BT /F 80 Tf 20 20 Td (A) Tj ET", &[]);
+    assert!(image.rgb.iter().all(|v| *v == 255));
+    // It is as wide as a space: the stem of the next letter is 24 points on.
+    let image = plain(font, "BT /F 80 Tf 0 20 Td (AI) Tj ET", &[]);
+    assert_eq!(at(&image, 48 + 24, 40), [0; 3]);
+}
+
+#[test]
+fn an_ink_may_change_its_color_at_once() {
+    let function = "<< /FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1] /Length 47 >>\nstream\n\
+                    {0.5002 lt {1 0 0} {0 0 1} ifelse}             \nendstream";
+    let resources = "/ColorSpace << /S [/Separation /Spot /DeviceRGB 5 0 R] >>";
+    let content = "/S cs 0.5 sc 0 0 50 100 re f 0.5004 sc 50 0 50 100 re f";
+    let image = plain(resources, content, &[function]);
+    assert_eq!(at(&image, 20, 50), RED);
+    assert_eq!(at(&image, 80, 50), [0, 0, 255]);
+}
+
+#[test]
+fn no_ink_at_all_is_white() {
+    let image = plain("", "0 0 0 0 k 0 0 100 100 re f", &[]);
+    assert!(image.rgb.iter().all(|v| *v == 255));
+}
+
+#[test]
+fn the_soft_mask_of_an_image_takes_the_place_of_the_one_that_is_set() {
+    let image = "<< /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /SMask 6 0 R \
+                 /ColorSpace /DeviceGray /Filter /ASCIIHexDecode /Length 3 >>\nstream\n00>\nendstream";
+    let own = "<< /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 \
+               /ColorSpace /DeviceGray /Filter /ASCIIHexDecode /Length 3 >>\nstream\nFF>\nendstream";
+    // It lets nothing through.
+    let group = "<< /Subtype /Form /BBox [0 0 100 100] /Length 0 \
+                 /Group << /S /Transparency /CS /DeviceGray >> >>\nstream\n\nendstream";
+    let resources =
+        "/XObject << /I 5 0 R >> /ExtGState << /M << /SMask << /S /Luminosity /G 7 0 R >> >> >>";
+    let content = "/M gs 0 0 50 100 re f q 50 0 0 100 50 0 cm /I Do Q";
+    let image = plain(resources, content, &[image, own, group]);
+    assert_eq!(at(&image, 20, 50), WHITE);
+    assert_eq!(at(&image, 80, 50), [0; 3]);
+}
+
+#[test]
+fn a_pattern_lies_where_it_was_set() {
+    // Its red half is on the left of the page, also in a form that is moved.
+    let tile = "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 \
+                /YStep 100 /Resources << >> /Length 23 >>\nstream\n1 0 0 rg 0 0 50 100 re f\nendstream";
+    let form = "<< /Subtype /Form /BBox [0 0 100 100] /Matrix [1 0 0 1 30 0] /Length 17 >>\n\
+                stream\n0 0 60 100 re f  \nendstream";
+    let resources = "/Pattern << /P 5 0 R >> /XObject << /F 6 0 R >>";
+    let image = plain(resources, "/Pattern cs /P scn /F Do", &[tile, form]);
+    assert_eq!(at(&image, 20, 50), WHITE);
+    assert_eq!(at(&image, 40, 50), RED);
+    assert_eq!(at(&image, 60, 50), WHITE);
+}
+
+#[test]
+fn a_group_used_often_keeps_the_text_state_around_it() {
+    // Small enough, and used often enough, to be drawn from a picture.
+    let form = "<< /Subtype /Form /BBox [0 0 40 40] /Length 24 \
+                /Group << /S /Transparency /I true >> /Resources << >> >>\n\
+                stream\nBT 0 0 Td (A) Tj ET      \nendstream";
+    let resources = "/Font << /F 5 0 R >> /XObject << /X 8 0 R >>";
+    let mut content = String::from("/F 5 Tf ");
+    for _ in 0..12 {
+        content.push_str("/X Do ");
+    }
+    content.push_str("/F 30 Tf 1 0 0 1 50 50 cm /X Do");
+    let objects = [BLOCKS[0], BLOCKS[1], "null", form];
+    let image = plain(resources, &content, &objects);
+    assert_eq!(at(&image, 2, 2), [0; 3]);
+    assert_eq!(at(&image, 10, 10), WHITE);
+    assert_eq!(at(&image, 75, 75), [0; 3]);
+}
+
+#[test]
+fn colors_of_a_mesh_are_mixed_in_their_own_space() {
+    // From magenta to green, whose mean in Lab is gray.
+    let row = |x: &str, color: &str| format!("{x}{x}0000{color}{x}{x}FFFF{color}");
+    let data = format!("{}{}>", row("00", "C8FF80"), row("FF", "C80080"));
+    let mesh = format!(
+        "<< /ShadingType 5 /VerticesPerRow 2 /BitsPerCoordinate 16 /BitsPerComponent 8 \
+         /ColorSpace [/Lab << /WhitePoint [0.9505 1 1.089] /Range [-60 60 -60 60] >>] \
+         /Decode [0 100 0 100 0 100 -60 60 -60 60] /Filter /ASCIIHexDecode /Length {} >>\n\
+         stream\n{data}\nendstream",
+        data.len()
+    );
+    let image = plain("/Shading << /S 5 0 R >>", "/S sh", &[&mesh]);
+    let [r, g, b] = at(&image, 50, 50);
+    assert!(r.abs_diff(g) < 12 && g.abs_diff(b) < 12, "{r} {g} {b}");
+    let [r, g, _] = at(&image, 3, 50);
+    assert!(r > g.saturating_add(60), "{r} {g}");
+}
+
+#[test]
+fn letters_of_other_colors_do_not_show_through() {
+    // A red letter over a blue one, half transparent, in one text object.
+    let shown = |knockout: &str| {
+        let resources = format!(
+            "/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >> >> \
+             /ExtGState << /H << /ca 0.5 {knockout} >> >>"
+        );
+        let content = "/H gs BT /F 120 Tf 10 10 Td 0 0 1 rg (I) Tj \
+                       1 0 0 1 10 10 Tm 1 0 0 rg (I) Tj ET";
+        at(&plain(&resources, content, &[]), 46, 40)
+    };
+    let [r, g, b] = shown("");
+    assert!(
+        r > 250 && g.abs_diff(127) < 3 && b.abs_diff(127) < 3,
+        "{r} {g} {b}"
+    );
+    assert!(shown("/TK false")[0] < 200);
+}
+
+#[test]
+fn an_image_is_stretched_to_the_pixels_it_fills() {
+    // Two columns, dark and light, from 10.6 to 19.4: they fill nine pixels.
+    let image = "<< /Subtype /Image /Width 3 /Height 1 /BitsPerComponent 8 \
+                 /ColorSpace /DeviceGray /Filter /ASCIIHexDecode /Length 7 >>\nstream\n00FF00>\nendstream";
+    let image = plain(
+        "/XObject << /I 5 0 R >>",
+        "8.8 0 0 50 10.6 0 cm /I Do",
+        &[image],
+    );
+    let row: Vec<u8> = (9..22).map(|x| at(&image, x, 20)[0]).collect();
+    assert_eq!(row[0], 255);
+    assert_eq!(row[1], 0, "{row:?}");
+    // The first third ends at 13.33.
+    assert!(row[4] > 150, "{row:?}");
+    assert_eq!(row[10], 0, "{row:?}");
+    assert_eq!(row[11], 255);
+}
+
+#[test]
 fn the_default_spaces_stand_for_the_device_ones() {
     // Red by its numbers, and green by what the default space makes of it.
     let resources = "/ColorSpace << /DefaultRGB [/DeviceN [/a /b /c] /DeviceRGB 5 0 R] >>";

@@ -218,6 +218,15 @@ impl Image {
         }))
     }
 
+    /// Whether it says itself how much of it shows. Then the soft mask that is
+    /// set does not count.
+    pub(crate) fn has_soft_mask(&self) -> bool {
+        let d = &self.stream.dict;
+        !self.header.stencil
+            && (self.doc.get(d, b"SMask").stream().is_some()
+                || self.doc.int(d, b"SMaskInData").unwrap_or(0) > 0)
+    }
+
     pub(crate) const fn is_stencil(&self) -> bool {
         self.header.stencil
     }
@@ -2177,7 +2186,6 @@ impl Placed {
             (bounds[3] - bounds[1]) as usize,
         ];
         let swap = m[0] == 0.0 && m[3] == 0.0;
-        let place = self.matrix.bounds([0.0, 0.0, 1.0, 1.0]);
         // Where the image's left and right, top and bottom fall. Its first
         // row is at the top, where y is 1.
         let rel = |v: f64, k: usize| v - f64::from(bounds[k]);
@@ -2187,8 +2195,7 @@ impl Placed {
             (m[0] >= 0.0, 0, m[3] >= 0.0, 1)
         };
         let ends = |up: bool, k: usize| {
-            // Its own place, although it fills whole pixels.
-            let (a, b) = (rel(place[k], k), rel(place[k + 2], k));
+            let (a, b) = (rel(r[k], k), rel(r[k + 2], k));
             if up { [a, b] } else { [b, a] }
         };
         let u = ends(left, right);
