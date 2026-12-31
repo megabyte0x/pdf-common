@@ -506,6 +506,7 @@ dialog::backdrop { background: rgba(5, 28, 22, 0.66); }
 .doc-menu a[aria-current] { color: var(--mat-ink); font-weight: 700; }
 .doc-menu a[aria-current]::before { content: ""; display: inline-block; width: 9px; height: 13px; margin-right: 9px; background: var(--blade); }
 @media (hover: hover) { .doc-menu li a:hover { color: var(--mat-ink); } }
+.sheet, .doc-sheet { scrollbar-color: var(--rule-hi) var(--paper-2); }
 .doc-sheet { display: grid; grid-template-columns: minmax(0, 1fr) 190px; gap: 48px; align-items: start; }
 .doc-toc { position: sticky; top: 88px; max-height: calc(100vh - 110px); overflow-y: auto; font-size: 15.5px; }
 .doc-toc p { margin-bottom: 4px; font-weight: 700; }
@@ -524,8 +525,9 @@ dialog::backdrop { background: rgba(5, 28, 22, 0.66); }
 .doc-body li + li { margin-top: 6px; }
 .doc-body code { padding: 0.1em 0.32em; border-radius: 3px; background: var(--paper-2); font-size: 0.86em; }
 .doc-body .code { position: relative; margin: 20px 0 24px; }
-.doc-body pre { margin: 0; padding: 18px 20px; border-radius: 4px; background: var(--paper-2); overflow-x: auto; line-height: 1.55; }
+.doc-body pre { margin: 20px 0 24px; padding: 18px 20px; border-radius: 4px; background: var(--paper-2); overflow-x: auto; line-height: 1.55; }
 .doc-body pre code { padding: 0; background: none; font-size: 14.5px; }
+.doc-body .code pre { margin: 0; }
 .doc-body pre.one { padding-right: 96px; white-space: pre-wrap; }
 .doc-body .code .btn { position: absolute; top: 8px; right: 8px; padding: 6px 12px; min-width: 0; font-size: 14.5px; }
 .doc-body img { max-width: 100%; height: auto; padding: 12px; border-radius: 3px; background: #fff; }
@@ -593,7 +595,7 @@ dialog::backdrop { background: rgba(5, 28, 22, 0.66); }
   .row .track { min-height: 18px; }
 }
 @media (max-width: 600px) {
-  .doc-body pre:not(.one) { padding-top: 54px; }
+  .doc-body .code pre:not(.one) { padding-top: 54px; }
   .doc-table td:nth-child(2) { min-width: 170px; }
   .swarm-plot text { font-size: 20px; }
   body { font-size: 16.5px; background-position: 0 72px, 16px 0, 0 72px, 16px 0; }

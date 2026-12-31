@@ -214,7 +214,7 @@ SCRIPT = """// Theme switch, copy buttons, the small-screen menu and the reading
     });
     const pre = code.parentElement, box = document.createElement("div");
     box.className = "code";
-    pre.classList.toggle("one", !code.textContent.trimEnd().includes("\n"));
+    pre.classList.toggle("one", !code.textContent.trimEnd().includes(String.fromCharCode(10)));
     pre.replaceWith(box);
     box.append(pre, copy);
   });
