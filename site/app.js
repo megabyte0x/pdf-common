@@ -94,7 +94,7 @@
   function syncInstall() {
     const picked = Object.keys(installGroups).filter((g) => chosen.has(g));
     const cmd = `cargo add pdfc --features ${picked.join(",")}`;
-    $("#install-code").textContent = cmd;
+    $("#install-code").innerHTML = cmd.replace("--features", '<span class="nb">--features</span>');
     $("#install-copy").dataset.copy = cmd;
     document.querySelectorAll("#install-groups [data-f]").forEach((c) =>
       c.setAttribute("aria-pressed", String(chosen.has(c.dataset.f)))
@@ -102,7 +102,7 @@
   }
   const tick = `<span class="box"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l5 5L19.5 7"/></svg></span>`;
   $("#install-groups").innerHTML = Object.entries(installGroups)
-    .map(([g, [title, does, crates]]) => `<button type="button" class="part" data-f="${g}">${tick}<strong>${title}</strong><span class="does">${esc(does)}</span><small>${crates.split(" ").map((c) => "pdfc-" + c).join(", ")}</small></button>`)
+    .map(([g, [title, does, crates]]) => `<button type="button" class="part" data-f="${g}">${tick}<strong>${title}</strong><span class="does">${esc(does)}</span><small>${crates.split(" ").map((c) => `<span class="nb">pdfc-${c}</span>`).join(", ")}</small></button>`)
     .join("") +
     // pdfc-view is in no group, so it gets its own command.
     `<div class="part alone"><strong>Show any page</strong><span class="does">Draw it the way a viewer does, damaged files included. This part is added by itself</span><div class="cmd"><code>cargo add pdfc-view</code><button type="button" class="btn btn-copy" data-copy="cargo add pdfc-view" aria-label="Copy the command for pdfc-view">Copy</button></div></div>`;
