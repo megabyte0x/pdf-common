@@ -27,9 +27,11 @@ const FINE_AFTER: Duration = Duration::from_secs(4);
 /// A drawing with twice the samples on each side takes up to this many times
 /// as long.
 const FINER_TIMES: f64 = 5.0;
+/// The same where chance decided about samples.
+const CHANCE_TIMES: f64 = 8.0;
 /// Pairs of drawings that are averaged when there is no time for a finer one,
 /// and how far each pair is moved more than the one before, in samples.
-const SHIFT_PAIRS_MAX: u32 = 4;
+const SHIFT_PAIRS_MAX: u32 = 8;
 const SHIFT: [f64; 2] = [0.754_877_666, 0.569_840_291];
 /// Where chance told less than once for this many samples whether they have a
 /// shape, it made no difference.
@@ -867,18 +869,27 @@ impl Document {
         };
         let mut last = took;
         let mut more = Vec::new();
-        let mut pairs = SHIFT_PAIRS_MAX;
-        if took * FINER_TIMES < left() && fine * 2 <= most {
-            // It was easy: as fine again.
+        // Where chance had a part, drawings that are moved a little win more
+        // than a finer one in the same time.
+        let times = if chance.get() {
+            CHANCE_TIMES
+        } else {
+            FINER_TIMES
+        };
+        let easy = took * times < left() && fine * 2 <= most;
+        if easy {
+            // As fine again.
             if let Some(t) = add(fine * 2, [0.0; 2], &mut more, end) {
                 std::mem::swap(&mut sums, &mut more);
                 (fine, last) = (fine * 2, t);
             }
-            // That is enough, unless chance had a part in it.
-            if !chance.get() {
-                pairs = 0;
-            }
         }
+        // That is enough, unless chance had a part in it.
+        let pairs = if easy && !chance.get() {
+            0
+        } else {
+            SHIFT_PAIRS_MAX
+        };
         let mut count = fine * fine;
         // More drawings, each moved a little, by twos in opposite ways.
         // However many there are, their samples are spread evenly.
