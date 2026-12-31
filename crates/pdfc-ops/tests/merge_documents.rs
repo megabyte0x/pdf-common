@@ -684,6 +684,23 @@ fn utf16_field_names_are_renamed_in_utf16() {
     assert_eq!(second, [&wide[..], &[0, b'-', 0, b'2']].concat());
 }
 
+/// The same name in another encoding is the same name.
+#[test]
+fn field_names_clash_in_every_encoding() {
+    let form = |spelling: &[u8]| {
+        let mut form = draft("a", 1);
+        let id = form.field(0, "x", Dictionary::new());
+        let field = form.doc.get_dictionary_mut(id).unwrap();
+        field.set("T", Object::string_literal(spelling));
+        form
+    };
+    let spellings: [&[u8]; 3] = [b"Na", b"\xFE\xFF\0N\0a", b"\xEF\xBB\xBFNa"];
+    let forms = spellings.map(form);
+    let merged = merge(&[&forms[0], &forms[1], &forms[2]]);
+    let names = [0, 1, 2].map(|page| string(annotations(&merged, page)[0], "T"));
+    assert_eq!(names, ["Na", "Na-2", "Na-3"]);
+}
+
 fn script(code: &str) -> Object<'static> {
     dict([("S", name("JavaScript")), ("JS", text(code))]).into()
 }

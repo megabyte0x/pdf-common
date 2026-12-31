@@ -24,6 +24,7 @@
 //! A destination name that an input uses but never defines stays
 //! undefined: no other input may define it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use pdfc_core::{Dictionary, Document, Object, ObjectId, StringFormat};
@@ -31,7 +32,7 @@ use pdfc_core::{Dictionary, Document, Object, ObjectId, StringFormat};
 use crate::field_scripts::{FieldScripts, ScriptFacts};
 use crate::merge::MergeNoteKind;
 use crate::nametree::{read_name_tree, read_number_tree};
-use crate::text::decode_text;
+use crate::text::{decode_text, encode_text};
 
 /// Most bookmarks counted in one merge input.
 pub const MERGE_OUTLINE_ITEMS_MAX: usize = 1 << 18;
@@ -636,6 +637,15 @@ fn top_name(name: &[u8]) -> &[u8] {
     &name[..period.filter(|&end| end > empty).unwrap_or(name.len())]
 }
 
+/// A field name in the one form that [`encode_text`] gives it, because
+/// files write the same name in different encodings.
+fn one_spelling(name: &[u8]) -> Cow<'_, [u8]> {
+    if name.iter().all(|byte| (b' '..=b'~').contains(byte)) {
+        return name.into();
+    }
+    encode_text(&decode_text(name)).into()
+}
+
 /// `name` followed by `-N`, for the first `N` from `first` that `used`
 /// does not know. The suffix is written in the encoding of a text string.
 fn fresh_name(name: &[u8], first: usize, used: impl Fn(&[u8]) -> bool) -> Vec<u8> {
@@ -1215,22 +1225,20 @@ impl<'a> LevelOutput<'a> {
                 inherit.1 = form.quadding;
             }
         }
-        let own: HashSet<&[u8]> = form
+        let names: Vec<Option<Cow<'_, [u8]>>> = form
             .fields
             .iter()
-            .filter_map(|(_, name)| name.as_deref())
+            .map(|(_, name)| name.as_deref().map(one_spelling))
             .collect();
+        let own: HashSet<&[u8]> = names.iter().flatten().map(|name| &name[..]).collect();
         // Fields of one input that share a name are one field and stay one:
         // they get the same new name, and only names of earlier inputs
         // count as taken. The same goes for fields such as `quiz.1` and
         // `quiz.2`, whose names begin alike.
         let top_names: HashSet<&[u8]> = own.iter().map(|name| top_name(name)).collect();
         let mut fresh: BTreeMap<&[u8], Vec<u8>> = BTreeMap::new();
-        for (_, name) in &form.fields {
-            if let Some(name) = name
-                && output.names.contains(name)
-                && !fresh.contains_key(top_name(name))
-            {
+        for name in names.iter().flatten() {
+            if output.names.contains(&name[..]) && !fresh.contains_key(top_name(name)) {
                 let renamed = fresh_name(top_name(name), position, |candidate| {
                     output.names.contains(candidate)
                         || output.top_names.contains(candidate)
@@ -1241,7 +1249,7 @@ impl<'a> LevelOutput<'a> {
             }
         }
         let mut renamed = 0_usize;
-        for (id, name) in &form.fields {
+        for ((id, _), name) in form.fields.iter().zip(&names) {
             let edit = edits.objects.entry(*id).or_default();
             edit.appearance.clone_from(&inherit.0);
             edit.quadding = inherit.1;
