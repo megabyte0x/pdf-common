@@ -338,7 +338,8 @@ impl Space {
         };
         let data = filter::decode_plain(doc, s, PROFILE_BYTES_MAX);
         let intent = RenderingIntent::RelativeColorimetric;
-        let v = match IccTransform::parse(&data, intent) {
+        // With its darkest color as black, as other viewers have it.
+        let v = match IccTransform::parse_compensated(&data, intent, data.len()) {
             Ok(t) if n.is_none_or(|n| n == t.components() as i64) => {
                 let n = t.components();
                 // Profiles that say what the device spaces already mean.
