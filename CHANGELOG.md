@@ -10,7 +10,8 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - With `RenderOptions::refine`, small curves no longer come out a little too small, thin lines that lie on themselves count once, faint colors on top of each other add up to the right color, and blend modes such as Difference are right at the edges of shapes. Pages whose drawing depends on such modes get more samples in the time there is.
 - `pdfc-view` counts the rows of shapes with thousands of edges four times as finely across and twice as finely down, in the same time or a little more.
 - On a Mac, `pdfc-view` draws Helvetica that is not embedded with Arial, as other viewers do. The euro sign of the Mac's own Helvetica is wider than its place in the text.
-- `pdfc-view` stretches an upright image to the whole pixels it fills, as other viewers do, and images that a page cuts in two meet without a light line between them.
+- `pdfc-view` stretches an upright image to the whole pixels it fills, as other viewers do. A rectangular clip lets whole pixels through, so what a page cuts in two at one place meets without a light line between the parts.
+- `pdfc-view` converts colors with ICC profiles as other viewers do, with the darkest color of a printing profile as black. Dark CMYK pictures used to come out too light.
 - With `RenderOptions::refine`, pages that depend on blend modes such as Difference are drawn up to 17 times instead of 9, each time moved a little. That comes closer in the same time than fewer drawings with more samples.
 
 ### Fixed

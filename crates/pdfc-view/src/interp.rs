@@ -1872,10 +1872,25 @@ impl<'a, 'b> Interp<'a, 'b> {
 
     // ------------------------------------------------------------ clips
 
+    /// The whole pixels that a clip along the axes touches. What a page cuts
+    /// in two at one place, picture or not, is to meet without a seam.
+    fn whole(&self, r: [f64; 4]) -> [f64; 4] {
+        // Samples need none of this, and thin clips are often shapes.
+        if self.shared.fine > 0 || r[2] - r[0] < CUT_SIDE_MIN || r[3] - r[1] < CUT_SIDE_MIN {
+            return r;
+        }
+        [
+            (r[0] + 0.001).floor(),
+            (r[1] + 0.001).floor(),
+            (r[2] - 0.001).ceil(),
+            (r[3] - 0.001).ceil(),
+        ]
+    }
+
     fn clip_path(&mut self, even_odd: bool) {
         self.state.touch();
         if let Some(r) = self.as_rect() {
-            self.state.clip.rect = intersect(self.state.clip.rect, r);
+            self.state.clip.rect = intersect(self.state.clip.rect, self.whole(r));
             return;
         }
         let m = self.state.ctm;
@@ -2317,21 +2332,8 @@ impl<'a, 'b> Interp<'a, 'b> {
                 };
             }
         }
-        // Pictures cut in two at the same place are to meet without a seam: the
-        // clip lets whole pixels through, as the image fills them.
-        let now = self.state.clip.rect;
-        if snapped.is_some()
-            && !img.is_precise()
-            && self.shared.fine == 0
-            && now[2] - now[0] >= CUT_SIDE_MIN
-            && now[3] - now[1] >= CUT_SIDE_MIN
-        {
-            self.state.clip.rect = [
-                (now[0] + 0.001).floor(),
-                (now[1] + 0.001).floor(),
-                (now[2] - 0.001).ceil(),
-                (now[3] - 0.001).ceil(),
-            ];
+        if snapped.is_some() && !img.is_precise() {
+            self.state.clip.rect = self.whole(self.state.clip.rect);
         }
         self.image_in(img, snapped, b);
         self.state.clip.rect = clip;
