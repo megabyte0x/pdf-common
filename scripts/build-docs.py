@@ -63,7 +63,19 @@ THEME = """<script>
 })();
 </script>"""
 
-ICON = re.search(r'<link rel="icon"[^\n]*', (ROOT / "site/index.html").read_text(encoding="utf-8")).group(0)
+# The icon, bar and footer are the ones in races.html, so that every page has the same.
+SHELL = (ROOT / "site/races.html").read_text(encoding="utf-8")
+
+
+def shell(pattern):
+    part = re.search(pattern, SHELL, re.S).group(0).replace(' aria-current="page"', "")
+    part = re.sub(r'href="(?!https?:|#)', 'href="../', part)
+    return part.replace('href="../docs/', 'href="')
+
+
+NAV = shell(r'<nav class="topbar".*?</nav>').replace('<a class="keep" href="index.html"', '<a class="keep" href="index.html" aria-current="page"')
+FOOT = shell(r'<footer class="site-footer">.*?</footer>')
+ICON = re.search(r'<link rel="icon"[^\n]*', SHELL).group(0)
 
 
 def anchor(text, used):
@@ -144,45 +156,41 @@ def page(slug, title, contents, body, source):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(title)} — pdf-common docs</title>
+<title>{html.escape(title)} · pdf-common docs</title>
 {ICON}
 {THEME}
+<link rel="preload" href="../fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../style.css">
 </head>
 <body class="docs">
 <!-- Made by scripts/build-docs.py from {source}. Edit that file, not this one. -->
-<nav class="topbar" aria-label="Primary">
-  <div class="wrap topbar-inner">
-    <a class="brand" href="../index.html"><span class="brand-sq" aria-hidden="true"></span><span>PDF-COMMON</span></a>
-    <div class="nav-links">
-      <a href="../index.html#install">INSTALL</a>
-      <a href="../index.html#races">RACES</a>
-      <a class="keep" href="index.html" aria-current="page">DOCS</a>
-      <a class="keep" href="{REPO}" target="_blank" rel="noopener">GITHUB &#8599;</a>
-      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
-    </div>
-  </div>
-</nav>
+<a class="skip" href="#doc">Skip to the page</a>
+{NAV}
 <div class="wrap doc-layout">
-  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs">{menu}</nav></details>
-  <main class="doc-body">
+  <details class="doc-menu" open><summary>All guides</summary><nav aria-label="Docs">{menu}</nav></details>
+  <main class="doc-body" id="doc">
 {body}
 <p class="doc-source"><a href="{REPO}/blob/main/{source}">Edit this page on GitHub</a></p>
   </main>
   {toc}
 </div>
+{FOOT}
 <script src="docs.js"></script>
 </body>
 </html>
 """
 
 
-SCRIPT = """// Theme switch, copy buttons and the small-screen menu for the docs pages.
+SCRIPT = """// Theme switch, copy buttons, the small-screen menu and the reading place for the docs pages.
 (() => {
   "use strict";
   const root = document.documentElement;
   const btn = document.getElementById("theme-toggle");
-  const label = () => { btn.textContent = root.dataset.theme === "dark" ? "[LIGHT]" : "[DARK]"; };
+  const label = () => {
+    const dark = root.dataset.theme === "dark";
+    btn.textContent = dark ? "[LIGHT]" : "[DARK]";
+    btn.setAttribute("aria-label", dark ? "Switch to light colors" : "Switch to dark colors");
+  };
   label();
   btn.addEventListener("click", () => {
     const next = root.dataset.theme === "dark" ? "light" : "dark";
@@ -203,11 +211,31 @@ SCRIPT = """// Theme switch, copy buttons and the small-screen menu for the docs
       try {
         await navigator.clipboard.writeText(code.textContent.trimEnd());
         copy.textContent = "[COPIED]";
-        setTimeout(() => { copy.textContent = "[COPY]"; }, 1200);
+        setTimeout(() => { copy.textContent = "[COPY]"; }, 1400);
       } catch (_) {}
     });
-    code.parentElement.prepend(copy);
+    const pre = code.parentElement, box = document.createElement("div");
+    box.className = "code";
+    pre.classList.toggle("one", !code.textContent.trimEnd().includes(String.fromCharCode(10)));
+    if (pre.classList.contains("one")) code.innerHTML = code.innerHTML.replace(/--[\\w-]+/g, (m) => `<span class="nb">${m}</span>`);
+    pre.replaceWith(box);
+    box.append(pre, copy);
   });
+
+  // Mark the section being read in the list on the right.
+  const links = [...document.querySelectorAll(".doc-toc a")];
+  const heads = links.map((a) => document.getElementById(decodeURIComponent(a.hash.slice(1))));
+  let queued = false;
+  const mark = () => {
+    queued = false;
+    let at = -1;
+    heads.forEach((h, i) => { if (h && h.getBoundingClientRect().top < 140) at = i; });
+    links.forEach((a, i) => { if (i === at) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current"); });
+  };
+  if (links.length) {
+    addEventListener("scroll", () => { if (!queued) { queued = true; requestAnimationFrame(mark); } }, { passive: true });
+    mark();
+  }
 })();
 """
 
