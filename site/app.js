@@ -73,15 +73,19 @@
   // ---------- install command ----------
   // The groups are the features in crates/pdfc/Cargo.toml.
   const installGroups = {
-    pdf: ["Open, repair, decrypt, merge, split, edit and save PDFs", "core crypto ops"],
+    pdf: ["Open, repair, decrypt, merge, split, turn, overlay and save PDFs", "core crypto ops"],
     read: ["Extract text and outlines, and turn pages into images", "core content text render raster"],
     create: ["Build new PDFs with text, drawings, images and fonts", "build"],
+    accessibility: ["Read a PDF's tags, check it against PDF/UA, and tag a file that has none", "core ua"],
+    signatures: ["Check digital signatures and timestamps, and sign with a key that stays with you", "core sign"],
+    check: ["Check a PDF against the object model of PDF 2.0", "core check"],
     compress: ["Shrink PDFs and convert them to PDF/A", "compress"],
     images: ["JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles", "jpeg png webp jpx jbig2 ccitt color"],
     fonts: ["Fonts, text shaping and character encodings", "font shape encoding"],
     ocr: ["Read printed text from images", "ocr"],
     office: ["Convert DOCX, XLSX and PPTX to PDF, and write PowerPoint files", "office pptx"],
-    archives: ["DEFLATE, zlib and ZIP", "flate zip"],
+    archives: ["DEFLATE, zlib, Brotli and ZIP", "flate brotli zip"],
+    brotli: ["Brotli streams inside PDFs. Adds to pdf and read", "brotli"],
     web: ["Small HTTP server and HTML, SVG and MathML sanitizer", "http sanitize"],
   };
   if ($("#install-groups")) {
@@ -91,20 +95,29 @@
     const cmd = `cargo add pdfc --features ${picked.join(",")}`;
     $("#install-code").textContent = cmd;
     $("#install-copy").dataset.copy = cmd;
-    document.querySelectorAll("#install-groups button").forEach((c) =>
+    document.querySelectorAll("#install-groups [data-f]").forEach((c) =>
       c.setAttribute("aria-pressed", String(chosen.has(c.dataset.f)))
     );
   }
   $("#install-groups").innerHTML = Object.entries(installGroups)
     .map(([g, [does, crates]]) => `<button type="button" data-f="${g}"><strong>${g}</strong><span>${esc(does)}</span><small>${crates}</small></button>`)
-    .join("");
+    .join("") +
+    // pdfc-view is in no group, so it gets its own command.
+    `<div class="alone"><strong>pdfc-view</strong><span>Draw any page the way a viewer does, damaged files included. In no group, so add it by itself</span><small>cargo add pdfc-view</small><button type="button" class="bracket-btn" data-copy="cargo add pdfc-view">[COPY]</button></div>`;
+  wireCopy($("#install-groups"));
   $("#install-groups").addEventListener("click", (e) => {
     const b = e.target.closest("button");
-    if (!b) return;
+    if (!b || !b.dataset.f) return;
     const g = b.dataset.f;
     // At least one part stays picked, since pdfc is empty without any.
     if (!chosen.has(g)) chosen.add(g);
     else if (chosen.size > 1) chosen.delete(g);
+    // brotli does nothing without pdf or read.
+    if (chosen.has("brotli") && !chosen.has("pdf") && !chosen.has("read")) {
+      if (g === "brotli") chosen.add("pdf");
+      else chosen.delete("brotli");
+      if (!chosen.size) chosen.add(g);
+    }
     syncInstall();
   });
   syncInstall();
@@ -150,12 +163,12 @@
       <div class="lbl">EXTERNAL DEPS</div>
     </div>
     <div class="kpi">
-      <div class="val">566<span class="sub-val"> KB</span></div>
-      <div class="lbl">WASM BUNDLE</div>
+      <div class="val">380<span class="sub-val"> KB</span></div>
+      <div class="lbl">WASM BUNDLE, GZIPPED (0.2.0)</div>
     </div>
   `;
 
-  if ($("#platform")) $("#platform").textContent = D.meta.short;
+  if ($("#platform")) $("#platform").textContent = `${D.meta.short}, before 0.1.0`;
 
   // ---------- hero beeswarm ----------
   function drawHeroSwarm() {

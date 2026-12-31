@@ -26,8 +26,10 @@ REPO = "https://github.com/megabyte0x/pdf-common"
 PAGES = [
     ("Start", [("GETTING-STARTED.md", "index", "Get started")]),
     ("Guides", [
-        ("READING.md", "reading", "Read PDF pages"),
+        ("EDITING.md", "edit-and-sign", "Edit, merge and sign"),
+        ("READING.md", "reading", "Read and draw pages"),
         ("MEG-117.md", "create-and-convert", "Create, compress and convert"),
+        ("ACCESSIBILITY.md", "accessibility", "Accessible PDF"),
     ]),
     ("Reference", [
         ("LIBRARY_MAP.md", "library-map", "Library map"),

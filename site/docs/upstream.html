@@ -34,7 +34,7 @@
   </div>
 </nav>
 <div class="wrap doc-layout">
-  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="reading.html">Read PDF pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html" aria-current="page">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
+  <details class="doc-menu" open><summary>Docs menu</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="edit-and-sign.html">Edit, merge and sign</a></li><li><a href="reading.html">Read and draw pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li><li><a href="accessibility.html">Accessible PDF</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html" aria-current="page">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
   <main class="doc-body">
 <h1 id="checked-against-the-references-own-benchmarks">Checked against the references' own benchmarks</h1>
 <p>Our benchmark rows were written by us, so they could favour our code. To check them, each crate we worked on in December 2026 was also run through <strong>the reference library's own benchmark</strong>, on the reference's own inputs, with the same timing method on both sides. Where the reference ships no benchmark, the closest thing it does ship was used, and that is said below.</p>
@@ -107,12 +107,12 @@
 <tr>
 <td>pdfc-jpx</td>
 <td>hayro's <code>jpx_decode_bench</code> rule on its 208 conformance streams</td>
-<td>We decode 23 of them (the rest use features we don't support yet). On those 23: 2.21× in total, 1 stream under 1.5×.</td>
+<td>We decode 23 of them (the rest use features that <code>decode</code>, the strict decoder, refuses; <code>decode_image</code>, added in 0.1.1, was not timed). On those 23: 2.21× in total, 1 stream under 1.5×.</td>
 </tr>
 <tr>
 <td>pdfc-jbig2</td>
 <td>none: hayro removed its JBIG2 benchmark before 0.5.0</td>
-<td>On the 192 test streams that ship with hayro-jbig2, 61 decode in both decoders and <strong>we are slower on 60 of them (0.67× in total).</strong> No general JBIG2 speed claim should be made.</td>
+<td>On the 192 test streams that ship with hayro-jbig2, 61 decode in both decoders and <strong>we are slower on 60 of them (0.67× in total).</strong> This is the strict decoder; <code>decode_image</code>, added in 0.1.1, was not timed. No general JBIG2 speed claim should be made.</td>
 </tr>
 <tr>
 <td>pdfc-content, pdfc-render</td>
