@@ -29,6 +29,8 @@ All crates share one version. Until 1.0 the API can change between versions; cha
   - A code that `/Differences` maps to `/.notdef` paints nothing and is as wide as a space.
   - The operator `v` after a closed path starts from the first point of that path.
   - CMYK without any ink is pure white, not one step darker.
+- `pdfc-view` shows Group 3 fax scans of more than 16.7 million pixels, such as A4 at 600 dpi, and the rows before the first error of a damaged one. It used to leave them white. `pdfc_ccitt::decode_rows` is the function behind it.
+- `pdfc-view` no longer runs the instructions of large TrueType fonts whose letters do not need them. Some fonts that lost a part of their data came out with crushed letters.
 
 ## 0.2.0
 

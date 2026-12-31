@@ -543,33 +543,38 @@ pub(crate) fn fax(
             end_of_block: flag(b"EndOfBlock", true),
             black_is_1,
         };
-        let mut got = None;
-        // Files often lie about line ends and the end of the block.
-        for (eol, eob) in [
-            (p.end_of_line, p.end_of_block),
-            (p.end_of_line, !p.end_of_block),
-            (!p.end_of_line, p.end_of_block),
-            (!p.end_of_line, !p.end_of_block),
-        ] {
-            let q = pdfc_ccitt::Params {
-                end_of_line: eol,
-                end_of_block: eob,
-                rows: if eob { p.rows } else { rows },
-                ..p
+        if whole {
+            let decode = |eol: bool, eob: bool| {
+                let q = pdfc_ccitt::Params {
+                    end_of_line: eol,
+                    end_of_block: eob,
+                    rows: if eob { p.rows } else { rows },
+                    ..p
+                };
+                pdfc_ccitt::decode(data, columns, rows, q, DECODED_BYTES_MAX).ok()
             };
-            if let Ok((v, _)) = pdfc_ccitt::decode_with_recovery(
-                data,
-                columns,
-                rows,
-                q,
-                DECODED_BYTES_MAX,
-                if whole { 0 } else { u32::MAX },
-            ) {
-                got = Some(v);
-                break;
+            // Files often lie about line ends and the end of the block.
+            [false, true].iter().find_map(|&other| {
+                let eol = p.end_of_line != other;
+                decode(eol, p.end_of_block).or_else(|| decode(eol, !p.end_of_block))
+            })?
+        } else {
+            let decode = |eol: bool| {
+                let q = pdfc_ccitt::Params {
+                    end_of_line: eol,
+                    ..p
+                };
+                pdfc_ccitt::decode_rows(data, columns, rows, q, DECODED_BYTES_MAX).ok()
+            };
+            let first = decode(p.end_of_line)?;
+            if first.rows == rows {
+                first.samples
+            } else {
+                // Again without line ends, or with them.
+                let other = decode(!p.end_of_line).filter(|o| o.rows > first.rows);
+                other.unwrap_or(first).samples
             }
         }
-        got?
     };
     // What is missing is white paper.
     let white = if black_is_1 { 0 } else { 0xff };

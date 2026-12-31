@@ -231,6 +231,47 @@ fn rows_cross_fill_bands() {
 }
 
 #[test]
+fn viewers_get_pages_of_any_size_up_to_an_error() {
+    // A little more than the strict entry points take: 5000 by 3600 pixels.
+    let (w, h) = (5000, 3600);
+    let rows: Vec<Changes> = (0..h).map(|y| vec![y, y + 700]).collect();
+    let eol = "000000000001";
+    let mut codes = String::new();
+    let mut half = 0;
+    for (y, row) in rows.iter().enumerate() {
+        if y == h / 2 {
+            half = codes.len();
+        }
+        codes.push_str(eol);
+        encode_1d(&mut codes, row, w);
+    }
+    let params = Params {
+        columns: w as u32,
+        ..Params::default()
+    };
+    let (data, expected) = (pack(&codes), paint(&rows, w, false));
+    let size = expected.len();
+    let (w, h) = (w as u32, h as u32);
+    assert_eq!(decode(&data, w, h, params, size), Err(Error::Limit));
+    for end_of_line in [false, true] {
+        let params = Params {
+            end_of_line,
+            ..params
+        };
+        let all = decode_rows(&data, w, h, params, size).unwrap();
+        assert_eq!((all.rows, all.bits), (h, codes.len()));
+        assert_eq!(all.samples, expected);
+        // Broken off within a row, and with nothing at all.
+        let part = decode_rows(&data[..half / 8 + 4], w, h, params, size).unwrap();
+        assert_eq!(part.rows, h / 2);
+        assert_eq!(part.samples, expected[..size / 2]);
+        assert_eq!(decode_rows(&[], w, h, params, size).unwrap().rows, 0);
+        let result = decode_rows(&data, w, h, params, size - 1);
+        assert_eq!(result.map(|r| r.rows), Err(Error::Limit));
+    }
+}
+
+#[test]
 fn lookahead_is_zero_extended() {
     let data: Vec<u8> = (1..=20).map(|i: u8| i.wrapping_mul(77) | 1).collect();
     for len in 0..=data.len() {

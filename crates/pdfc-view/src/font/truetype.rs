@@ -26,6 +26,12 @@ const GLYPHS_MAX: usize = 1 << 16;
 const ASSEMBLER_BYTES_MIN: usize = 4096;
 /// Glyphs of a font that may be put together by shorter programs.
 const ASSEMBLED_GLYPHS_MIN: usize = 5000;
+/// Glyphs looked at for the number of their strokes.
+const LOOKED_AT_MAX: usize = 256;
+/// Contours of a glyph that may be put together from strokes.
+const STROKES_MIN: usize = 6;
+/// Less than one in so many such glyphs do not make a font of characters.
+const FEW: usize = 8;
 /// Glyphs tried with instructions and without them.
 const SAMPLES: usize = 9;
 /// How far instructions move points when a font depends on them, in ems.
@@ -258,15 +264,28 @@ impl TrueType {
                 let far = |(a, b): (&Point, &Point)| (a.x - b.x).abs().max((a.y - b.y).abs());
                 was.iter().zip(&now).map(far).fold(0.0, f64::max)
             };
-            // Taken from all over the font: its letters may be ordinary.
+            // Taken from all over the font, and only characters of several
+            // strokes: its letters are ordinary, and those of other fonts can
+            // go astray when a part of the font was left out.
             let drawn: Vec<usize> = (3..self.glyphs)
                 .filter(|&g| self.glyph_data(g as u32).is_some())
                 .collect();
-            let step = drawn.len().div_ceil(SAMPLES).max(1);
-            let mut moves: Vec<f64> = drawn.iter().step_by(step).map(|&g| moved(g)).collect();
+            let step = drawn.len().div_ceil(LOOKED_AT_MAX).max(1);
+            let strokes = |g: usize| self.load(g as u32, None).iter().filter(|p| p.end).count();
+            let looked_at = drawn.len().div_ceil(step);
+            let built: Vec<usize> = drawn
+                .into_iter()
+                .step_by(step)
+                .filter(|&g| strokes(g) >= STROKES_MIN)
+                .collect();
+            if built.len() * FEW < looked_at {
+                return None;
+            }
+            let step = built.len().div_ceil(SAMPLES).max(1);
+            let mut moves: Vec<f64> = built.iter().step_by(step).map(|&g| moved(g)).collect();
             moves.sort_by(|a, b| b.total_cmp(a));
-            let third = moves.get(moves.len() / 3)?;
-            (*third > MOVED_MIN * self.units).then_some(hinter)
+            let middle = moves.get(moves.len() / 2)?;
+            (*middle > MOVED_MIN * self.units).then_some(hinter)
         };
         self.hinter.get_or_init(make).as_ref()
     }

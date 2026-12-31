@@ -5,9 +5,10 @@
 //! an explicit exit within a row. [`decode_with_recovery`] optionally repairs
 //! EOL-framed Group 3 rows. [`decode_mmr`] always uses strict Group 4 decoding.
 //! Inputs are limited to 32 MiB, 16,384 pixels per side and 2²⁴ pixels total.
-//! [`decode_mmr_rows`] is the tolerant Group 4 entry point of viewers. It keeps
-//! the rows before an error and takes rows of up to 2²² pixels and any height
-//! that the caller's output budget allows.
+//! [`decode_mmr_rows`] is the tolerant Group 4 entry point of viewers, and
+//! [`decode_rows`] the one for every kind. They keep the rows before an error
+//! and take rows of up to 2²² pixels and any height that the caller's output
+//! budget allows.
 
 mod runs;
 #[cfg(test)]
@@ -282,10 +283,11 @@ pub fn decode_with_recovery(
     Ok((output, repaired))
 }
 
-/// Raw Group 4 rows decoded up to the first error.
+/// Rows decoded up to the first error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MmrRows {
-    /// MSB-first rows with black set and zero padding.
+    /// MSB-first rows. Those of [`decode_mmr_rows`] have black set and zero
+    /// padding.
     pub samples: Vec<u8>,
     /// Complete rows in `samples`, fewer than requested after an error.
     pub rows: u32,
@@ -307,6 +309,41 @@ pub fn decode_mmr_rows(
     height: u32,
     max_bytes: usize,
 ) -> Result<MmrRows, Error> {
+    up_to_error(data, width, height, None, max_bytes)
+}
+
+/// Decode rows of any kind up to the first error that cannot be repaired. In
+/// Group 3 with `end_of_line` set, a damaged row is replaced as in
+/// [`decode_with_recovery`], however many there are. Nothing is expected after
+/// the last row. The limits are those of [`decode_mmr_rows`].
+///
+/// # Errors
+/// Rejects empty dimensions, other columns than `width`, wider rows, inputs
+/// over 32 MiB and outputs over `max_bytes`.
+pub fn decode_rows(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    params: Params,
+    max_bytes: usize,
+) -> Result<MmrRows, Error> {
+    if params.columns != width {
+        return Err(Error::Malformed);
+    }
+    let params = Params {
+        end_of_block: false,
+        ..params
+    };
+    up_to_error(data, width, height, Some(params), max_bytes)
+}
+
+fn up_to_error(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    params: Option<Params>,
+    max_bytes: usize,
+) -> Result<MmrRows, Error> {
     if width == 0 || height == 0 {
         return Err(Error::Malformed);
     }
@@ -317,10 +354,12 @@ pub fn decode_mmr_rows(
     if data.len() > MAX_INPUT_BYTES || width > MAX_ROW_PIXELS || !fits {
         return Err(Error::Limit);
     }
+    let repairs = params.is_some_and(|p| p.k >= 0 && p.end_of_line);
+    let allowance = if repairs { u32::MAX } else { 0 };
     let (samples, bits, _) = if width <= u16::MAX.into() {
-        rows::<u16>(data, width, height, None, 0, true)?
+        rows::<u16>(data, width, height, params, allowance, true)?
     } else {
-        rows::<u32>(data, width, height, None, 0, true)?
+        rows::<u32>(data, width, height, params, allowance, true)?
     };
     debug_assert!(samples.len().is_multiple_of(stride));
     Ok(MmrRows {
@@ -478,7 +517,7 @@ fn rows<P: Position>(
                     changes = line.changes;
                 }
             }
-            Err(_) if partial => {
+            Err(_) if partial && allowance == 0 => {
                 decoded = y as usize;
                 break;
             }
@@ -487,7 +526,14 @@ fn rows<P: Position>(
                 let Some(p) = params.filter(|_| allowance > 0 && error == Error::Malformed) else {
                     return Err(error);
                 };
-                bits = resync(bits, p)?;
+                bits = match resync(bits, p) {
+                    Ok(bits) => bits,
+                    Err(_) if partial => {
+                        decoded = y as usize;
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                };
                 allowance -= 1;
                 // Repeat the last good row once, then continue with white.
                 if first || damaged {
