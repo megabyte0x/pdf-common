@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Every race — pdf-common</title>
+<title>Every race · pdfc</title>
 <meta name="description" content="All 149 pdf-common benchmark races against PDFium, qpdf, Skia, FreeType and other C and C++ libraries, to filter and sort.">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2314604f'/%3E%3Cpath d='M8 5h7v22H8z' fill='%23fff'/%3E%3Cpath d='M17 5h7v10h-7z' fill='%23fff'/%3E%3Cpath d='M17 17h7v10h-7z' fill='%23ffc21a'/%3E%3C/svg%3E">
 <script>
 (() => {
   try {
@@ -18,91 +18,82 @@
   } catch (_) {}
 })();
 </script>
+<link rel="preload" href="fonts/sofia-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<a class="skip" href="#benchmarks">Skip to the races</a>
 
 <nav class="topbar" aria-label="Primary">
   <div class="wrap topbar-inner">
-    <a class="brand" href="index.html">
-      <span class="brand-sq" aria-hidden="true"></span>
-      <span>PDF-COMMON</span>
-    </a>
+    <a class="brand" href="index.html" aria-label="pdfc, home"><svg viewBox="0 0 17 24" aria-hidden="true"><path d="M0 0h7.6v24H0zM9.4 0H17v11.1H9.4z" fill="currentColor"/><path d="M9.4 12.9H17V24H9.4z" fill="var(--blade)"/></svg><span>pdfc</span></a>
     <div class="nav-links">
-      <a href="index.html#install">INSTALL</a>
-      <a href="races.html" aria-current="page">RACES</a>
-      <a href="index.html#crates">CRATES</a>
-      <a class="keep" href="docs/index.html">DOCS</a>
-      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
-      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
+      <a href="index.html#install">Install</a>
+      <a href="races.html" aria-current="page">Races</a>
+      <a href="index.html#crates">Crates</a>
+      <a class="keep" href="docs/index.html">Docs</a>
+      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GitHub</a>
+      <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark colors"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="when-light" d="M19.5 14.2A8 8 0 0 1 9.8 4.5a8 8 0 1 0 9.7 9.7z"/><g class="when-dark"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"/></g></svg></button>
     </div>
   </div>
 </nav>
 
-<main class="wrap">
-  <section id="benchmarks" aria-labelledby="race-title">
-    <div class="sec-head">
-      <div class="sec-title">
-        <h1 id="race-title">Every race</h1>
-      </div>
-      <div class="view-switch" role="group" aria-label="View">
-        <button type="button" class="bracket-btn" data-view="chart" aria-pressed="true">[PLOT]</button>
-        <button type="button" class="bracket-btn" data-view="table" aria-pressed="false">[TABLE]</button>
-      </div>
-    </div>
+<main class="wrap page-top">
+  <header class="page-head">
+    <h1 id="race-title">Every race</h1>
+    <p>pdfc against the libraries it can stand in for, one job at a time. Measured on one Intel Xeon server on 23 and 24 December 2026. <a href="docs/benchmarks.html">How a race is run</a></p>
+  </header>
 
-    <p class="sec-lead">Measured on one Intel Xeon server on 23 and 24 December 2026. <a class="sec-link" href="docs/benchmarks.html">How a race is run</a></p>
-
+  <section class="sheet" id="benchmarks" aria-labelledby="race-title">
     <div class="controls-bar">
-      <div class="chips" id="group-chips" role="group" aria-label="Category"></div>
+      <div class="chips" id="group-chips" role="group" aria-label="Kind of job"></div>
       <div class="controls-right">
-        <input type="search" id="search-input" class="ctrl-in" placeholder="Filter…" autocomplete="off" spellcheck="false" aria-label="Filter benchmarks">
-        <select id="status-filter" class="ctrl-in" aria-label="Status">
-          <option value="all">STATUS: ALL</option>
-          <option value="pass">STATUS: &ge;1.5&times;</option>
-          <option value="mid">STATUS: 1&ndash;1.5&times;</option>
-          <option value="slower">STATUS: &lt;1&times;</option>
-          <option value="below">STATUS: &lt;1.5&times;</option>
-          <option value="moved">STATUS: CROSSED 1.5&times;</option>
+        <input type="search" id="search-input" class="ctrl-in" placeholder="Search races" autocomplete="off" spellcheck="false" aria-label="Search races">
+        <select id="status-filter" class="ctrl-in" aria-label="Show results">
+          <option value="all">All results</option>
+          <option value="pass">Faster by 1.5&times; or more</option>
+          <option value="mid">A little faster (1 to 1.5&times;)</option>
+          <option value="slower">Slower than the other</option>
+          <option value="below">Under 1.5&times;</option>
+          <option value="moved">Passed 1.5&times; after tuning</option>
         </select>
-        <select id="sort-select" class="ctrl-in" aria-label="Sort">
-          <option value="crate">SORT: CRATE</option>
-          <option value="fastest">SORT: FASTEST</option>
-          <option value="slowest">SORT: SLOWEST</option>
-          <option value="gain">SORT: GAIN</option>
+        <select id="sort-select" class="ctrl-in" aria-label="Order">
+          <option value="crate">By part</option>
+          <option value="fastest">Fastest first</option>
+          <option value="slowest">Slowest first</option>
+          <option value="gain">Biggest gain first</option>
         </select>
+        <div class="view-switch" role="group" aria-label="View">
+          <button type="button" data-view="chart" aria-pressed="true">Chart</button>
+          <button type="button" data-view="table" aria-pressed="false">Table</button>
+        </div>
       </div>
     </div>
-
-    <figure class="instrument">
-      <div class="inst-head">
-        <div class="inst-legend" id="race-legend"></div>
-        <div class="mono muted" id="result-count"></div>
-      </div>
-      <div id="race-chart" class="chart"></div>
-      <div id="race-table" class="table-view" hidden></div>
-    </figure>
+    <div class="chart-head">
+      <div class="legend" id="race-legend"></div>
+      <div id="result-count" role="status"></div>
+    </div>
+    <div id="race-chart" class="chart"></div>
+    <div id="race-table" class="table-view" hidden></div>
   </section>
 </main>
 
 <dialog id="detail" aria-labelledby="detail-title">
   <div class="dialog-chrome">
-    <span class="mono" id="detail-kicker"></span>
-    <form method="dialog"><button class="bracket-btn" aria-label="Close">[X]</button></form>
+    <span id="detail-kicker"></span>
+    <form method="dialog"><button class="icon-btn" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></form>
   </div>
   <div id="detail-body"></div>
 </dialog>
-
 <div id="tooltip" class="tooltip" role="status" hidden></div>
 
 <footer class="site-footer">
-  <div class="wrap">
-    <div class="footer-row">
-      <div class="footer-links">
-        <a href="docs/results-intel.html">X86-64</a>
-        <a href="docs/results-apple.html">APPLE M2</a>
-        <a href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB</a>
-      </div>
+  <div class="wrap footer-row">
+    <a class="brand" href="index.html" aria-label="pdfc, home"><svg viewBox="0 0 17 24" aria-hidden="true"><path d="M0 0h7.6v24H0zM9.4 0H17v11.1H9.4z" fill="currentColor"/><path d="M9.4 12.9H17V24H9.4z" fill="var(--blade)"/></svg><span>pdfc</span></a>
+    <div class="footer-links">
+      <a href="docs/results-intel.html">Results on Intel</a>
+      <a href="docs/results-apple.html">Results on Apple M2</a>
+      <a href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GitHub</a>
     </div>
   </div>
 </footer>

@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>pdf-common: building blocks for apps that work with PDFs</title>
+<title>pdfc: building blocks for apps that work with PDFs</title>
 <meta name="description" content="With pdfc, an app can open, read, show, create, sign and shrink PDFs. Free, written in Rust, and raced against PDFium, qpdf, Skia, FreeType, HarfBuzz, libjpeg-turbo, zlib and OpenSSL.">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2314604f'/%3E%3Cpath d='M8 5h7v22H8z' fill='%23fff'/%3E%3Cpath d='M17 5h7v10h-7z' fill='%23fff'/%3E%3Cpath d='M17 17h7v10h-7z' fill='%23ffc21a'/%3E%3C/svg%3E">
 <script>
 (() => {
   try {
@@ -18,189 +18,197 @@
   } catch (_) {}
 })();
 </script>
+<link rel="preload" href="fonts/sofia-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<a class="skip" href="#main">Skip to the content</a>
 
 <nav class="topbar" aria-label="Primary">
   <div class="wrap topbar-inner">
-    <a class="brand" href="#top">
-      <span class="brand-sq" aria-hidden="true"></span>
-      <span>PDF-COMMON</span>
-    </a>
+    <a class="brand" href="#top" aria-label="pdfc, home"><svg viewBox="0 0 17 24" aria-hidden="true"><path d="M0 0h7.6v24H0zM9.4 0H17v11.1H9.4z" fill="currentColor"/><path d="M9.4 12.9H17V24H9.4z" fill="var(--blade)"/></svg><span>pdfc</span></a>
     <div class="nav-links">
-      <a href="#install">INSTALL</a>
-      <a href="#races">RACES</a>
-      <a href="#crates">CRATES</a>
-      <a class="keep" href="docs/index.html">DOCS</a>
-      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB &#8599;</a>
-      <button type="button" class="bracket-btn" id="theme-toggle" aria-label="Toggle color theme">[DARK]</button>
+      <a href="#install">Install</a>
+      <a href="#races">Races</a>
+      <a href="#crates">Crates</a>
+      <a class="keep" href="docs/index.html">Docs</a>
+      <a class="keep" href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GitHub</a>
+      <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark colors"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="when-light" d="M19.5 14.2A8 8 0 0 1 9.8 4.5a8 8 0 1 0 9.7 9.7z"/><g class="when-dark"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"/></g></svg></button>
     </div>
   </div>
 </nav>
 
 <header class="hero" id="top">
-  <div class="wrap">
-    <div class="hero-grid">
-      <h1>Building blocks for apps<br>that work with PDFs.</h1>
-      <div class="hero-side">
+  <ol class="ruler" aria-hidden="true"><li>0</li><li>1</li><li>2</li><li>3</li><li>4</li><li>5</li><li>6</li><li>7</li><li>8</li><li>9</li><li>10</li><li>11</li><li>12</li><li>13</li><li>14</li><li>15</li><li>16</li><li>17</li><li>18</li><li>19</li><li>20</li><li>21</li><li>22</li><li>23</li><li>24</li><li>25</li><li>26</li><li>27</li><li>28</li><li>29</li><li>30</li><li>31</li><li>32</li><li>33</li></ol>
+  <!-- One sheet of paper, halved again and again, the way A4 becomes A5, A6 and A7. -->
+  <div class="cut">
+    <div class="piece piece-main">
+      <h1>Building blocks for apps that work with PDFs.</h1>
+      <div class="main-foot">
         <p>With pdfc, an app can open, read, show, create, sign and shrink PDFs. It is free, fast and written in Rust.</p>
         <div class="cmd">
           <code>cargo add pdfc --features pdf</code>
-          <button type="button" class="bracket-btn" data-copy="cargo add pdfc --features pdf">[COPY]</button>
+          <button type="button" class="btn btn-copy" data-copy="cargo add pdfc --features pdf" aria-label="Copy the install command">Copy</button>
         </div>
         <p class="hero-links"><a href="#install">Pick your parts</a><a href="#what">What it does</a></p>
       </div>
     </div>
-
-    <figure class="player" id="film" data-player>
-      <video src="media/film.mp4" data-small="media/film-small.mp4" poster="media/film.webp" width="1280" height="720" muted loop playsinline controls preload="none" aria-label="A film about pdf-common, 36 seconds. One PDF page comes apart into layers, a grid of Rust crates takes the place of the C and C++ libraries behind them, three jobs race against qpdf and PDFium, all 149 races are shown, and you pick the parts to install."></video>
-      <div class="chapters" role="group" aria-label="Scenes in the film">
-        <button type="button" data-t="0">One page</button>
-        <button type="button" data-t="8.5">The crates</button>
-        <button type="button" data-t="12">Merge</button>
-        <button type="button" data-t="16">Encrypt</button>
-        <button type="button" data-t="20">Read text</button>
-        <button type="button" data-t="24">149 races</button>
-        <button type="button" data-t="27.5">Install</button>
+    <div class="rest r1">
+      <div class="piece piece-pic"><img src="media/page/dunes.webp" width="1200" height="800" alt="" fetchpriority="high"></div>
+      <div class="rest r2">
+        <div class="piece piece-glyph">
+          <svg viewBox="-40 -40 604 900" aria-hidden="true"><path class="g-fill" d="M253 820Q129 820 74 789.5Q19 759 19 698Q19 662 37 632Q55 602 95 581L200 612Q178 621 168 635.5Q158 650 158 668Q158 695 180.5 705.5Q203 716 260 716Q325 717 346.5 706.5Q368 696 368 668Q368 649 358.5 639.5Q349 630 327 629L147 618Q105 614 79 590Q53 566 53 522Q53 489 68.5 463Q84 437 122 414L205 447Q186 454 178.5 464Q171 474 171 485Q171 497 179 502Q187 507 206 509L363 519Q439 524 471.5 560.5Q504 597 504 666Q504 747 444.5 783.5Q385 820 253 820ZM264 463Q162 463 112.5 420.5Q63 378 63 291Q63 202 112.5 159Q162 116 265 116Q368 116 416.5 159Q465 202 465 292Q465 379 416 421Q367 463 264 463ZM264 360Q303 360 318 344Q333 328 333 290Q333 252 318 235.5Q303 219 264 219Q226 219 210.5 235.5Q195 252 195 290Q195 328 210.5 344Q226 360 264 360ZM403 172L308 136Q310 99 313.5 67.5Q317 36 321 12Q324 0 333 0L424 0Q440 0 435 14Q423 49 415.5 87Q408 125 403 172Z"/><path class="g-hand" d="M253 820L129 820L74 789.5M74 789.5L19 759L19 698M19 698L19 662L37 632M37 632L55 602L95 581M200 612L178 621L168 635.5M168 635.5L158 650L158 668M158 668L158 695L180.5 705.5M180.5 705.5L203 716L260 716M260 716L325 717L346.5 706.5M346.5 706.5L368 696L368 668M368 668L368 649L358.5 639.5M358.5 639.5L349 630L327 629M147 618L105 614L79 590M79 590L53 566L53 522M53 522L53 489L68.5 463M68.5 463L84 437L122 414M205 447L186 454L178.5 464M178.5 464L171 474L171 485M171 485L171 497L179 502M179 502L187 507L206 509M363 519L439 524L471.5 560.5M471.5 560.5L504 597L504 666M504 666L504 747L444.5 783.5M444.5 783.5L385 820L253 820M264 463L162 463L112.5 420.5M112.5 420.5L63 378L63 291M63 291L63 202L112.5 159M112.5 159L162 116L265 116M265 116L368 116L416.5 159M416.5 159L465 202L465 292M465 292L465 379L416 421M416 421L367 463L264 463M264 360L303 360L318 344M318 344L333 328L333 290M333 290L333 252L318 235.5M318 235.5L303 219L264 219M264 219L226 219L210.5 235.5M210.5 235.5L195 252L195 290M195 290L195 328L210.5 344M210.5 344L226 360L264 360M308 136L310 99L313.5 67.5M313.5 67.5L317 36L321 12M321 12L324 0L333 0M424 0L440 0L435 14M435 14L423 49L415.5 87M415.5 87L408 125L403 172"/><path class="g-pts" d="M246 813h14v14h-14zM67 782.5h14v14h-14zM12 691h14v14h-14zM30 625h14v14h-14zM88 574h14v14h-14zM193 605h14v14h-14zM161 628.5h14v14h-14zM151 661h14v14h-14zM173.5 698.5h14v14h-14zM253 709h14v14h-14zM339.5 699.5h14v14h-14zM361 661h14v14h-14zM351.5 632.5h14v14h-14zM320 622h14v14h-14zM140 611h14v14h-14zM72 583h14v14h-14zM46 515h14v14h-14zM61.5 456h14v14h-14zM115 407h14v14h-14zM198 440h14v14h-14zM171.5 457h14v14h-14zM164 478h14v14h-14zM172 495h14v14h-14zM199 502h14v14h-14zM356 512h14v14h-14zM464.5 553.5h14v14h-14zM497 659h14v14h-14zM437.5 776.5h14v14h-14zM257 456h14v14h-14zM105.5 413.5h14v14h-14zM56 284h14v14h-14zM105.5 152h14v14h-14zM258 109h14v14h-14zM409.5 152h14v14h-14zM458 285h14v14h-14zM409 414h14v14h-14zM257 353h14v14h-14zM311 337h14v14h-14zM326 283h14v14h-14zM311 228.5h14v14h-14zM257 212h14v14h-14zM203.5 228.5h14v14h-14zM188 283h14v14h-14zM203.5 337h14v14h-14zM396 165h14v14h-14zM301 129h14v14h-14zM306.5 60.5h14v14h-14zM314 5h14v14h-14zM326 -7h14v14h-14zM417 -7h14v14h-14zM428 7h14v14h-14zM408.5 80h14v14h-14z"/></svg>
+        </div>
+        <div class="rest r3">
+          <div class="piece piece-ink">
+            <svg viewBox="0 0 220 110" aria-hidden="true"><path class="ink-line" d="M22 88H198"/><path class="ink-sign" pathLength="1" d="M30 78C38 40 52 18 60 22C70 28 48 70 40 84C52 58 74 44 78 54C82 66 60 80 62 68C66 52 88 50 92 58C96 68 88 78 96 76C108 72 116 44 120 30C124 18 134 18 130 34C126 52 112 74 118 80C126 84 138 60 146 56C152 54 148 72 156 74C168 76 176 58 198 50"/></svg>
+          </div>
+          <div class="rest r4">
+            <div class="piece piece-words" aria-hidden="true"><p>Cut a sheet in half and <mark>both halves</mark> keep its shape.</p></div>
+            <a class="piece piece-play" href="#film"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12.5-7.5z"/></svg><span>Watch the film</span></a>
+          </div>
+        </div>
       </div>
-      <figcaption>
-        <span>Pick a scene to jump to it.</span>
-        <span class="player-btns">
-          <button type="button" class="bracket-btn" data-sound hidden>[SOUND ON]</button>
-          <button type="button" class="bracket-btn" data-toggle hidden aria-label="Pause the film">[PAUSE]</button>
-        </span>
-      </figcaption>
-    </figure>
+    </div>
   </div>
 </header>
 
-<main class="wrap">
-  <section id="what" aria-labelledby="what-title">
-    <div class="sec-head">
-      <div class="sec-title">
-        <h2 id="what-title">What you can do with it</h2>
+<main id="main">
+  <section class="wrap jobs" id="what" aria-labelledby="what-title">
+    <div class="jobs-text">
+      <h2 id="what-title">What you can do with&nbsp;it</h2>
+      <div class="job-list" id="job-list">
+        <div class="job on" data-job="merge"><button type="button" aria-expanded="true" aria-controls="job-merge">Merge, split and turn pages</button><div class="job-more" id="job-merge"><p>A merge keeps bookmarks, links and form fields. <a href="docs/edit-and-sign.html">How to merge and split</a></p></div></div>
+        <div class="job" data-job="read"><button type="button" aria-expanded="false" aria-controls="job-read">Read the text</button><div class="job-more" id="job-read"><p>Every letter, with its place on the page. <a href="docs/reading.html#text-and-bookmarks">How to read text</a></p></div></div>
+        <div class="job" data-job="draw"><button type="button" aria-expanded="false" aria-controls="job-draw">Draw pages</button><div class="job-more" id="job-draw"><p>As images, the way a PDF viewer shows them. <a href="docs/reading.html#draw-pages">How to draw pages</a></p></div></div>
+        <div class="job" data-job="create"><button type="button" aria-expanded="false" aria-controls="job-create">Create PDFs</button><div class="job-more" id="job-create"><p>With text, drawings, images and your own fonts. <a href="docs/create-and-convert.html#creation">How to create a PDF</a></p></div></div>
+        <div class="job" data-job="shrink"><button type="button" aria-expanded="false" aria-controls="job-shrink">Make files smaller</button><div class="job-more" id="job-shrink"><p>Or convert them to PDF/A, to keep for years. <a href="docs/create-and-convert.html#compression">How to shrink a PDF</a></p></div></div>
+        <div class="job" data-job="sign"><button type="button" aria-expanded="false" aria-controls="job-sign">Sign and lock</button><div class="job-more" id="job-sign"><p>Your signing key stays with you. <a href="docs/edit-and-sign.html#sign-where-people-can-see-it">How to sign a PDF</a></p></div></div>
+        <div class="job" data-job="office"><button type="button" aria-expanded="false" aria-controls="job-office">Convert Office files</button><div class="job-more" id="job-office"><p>Word, Excel and PowerPoint to PDF. <a href="docs/create-and-convert.html#office-conversion">How to convert files</a></p></div></div>
+        <div class="job" data-job="tags"><button type="button" aria-expanded="false" aria-controls="job-tags">Make PDFs accessible</button><div class="job-more" id="job-tags"><p>Add tags for screen readers, and check them. <a href="docs/accessibility.html">How to add tags</a></p></div></div>
+        <div class="job" data-job="scan"><button type="button" aria-expanded="false" aria-controls="job-scan">Read scans</button><div class="job-more" id="job-scan"><p>Get printed text out of an image. <a href="docs/library-map.html">What it can read</a></p></div></div>
       </div>
-      <a class="sec-link" href="docs/index.html#your-first-program">Your first program</a>
+      <p class="jobs-more"><a href="docs/index.html#your-first-program">Write your first program</a></p>
     </div>
-    <div class="doc-cards">
-      <a href="docs/edit-and-sign.html"><strong>Merge, split and turn pages</strong><span>A merge keeps bookmarks, links and form fields.</span></a>
-      <a href="docs/reading.html#text-and-bookmarks"><strong>Read the text</strong><span>Every letter, with its place on the page.</span></a>
-      <a href="docs/reading.html#draw-pages"><strong>Draw pages</strong><span>As images, the way a PDF viewer shows them.</span></a>
-      <a href="docs/create-and-convert.html#creation"><strong>Create PDFs</strong><span>With text, drawings, images and your own fonts.</span></a>
-      <a href="docs/create-and-convert.html#compression"><strong>Make files smaller</strong><span>Or convert them to PDF/A, to keep for years.</span></a>
-      <a href="docs/edit-and-sign.html#sign-where-people-can-see-it"><strong>Sign and lock</strong><span>Your signing key stays with you.</span></a>
-      <a href="docs/create-and-convert.html#office-conversion"><strong>Convert Office files</strong><span>Word, Excel and PowerPoint to PDF.</span></a>
-      <a href="docs/accessibility.html"><strong>Make PDFs accessible</strong><span>Add tags for screen readers, and check them.</span></a>
-      <a href="docs/library-map.html"><strong>Read scans</strong><span>Get printed text out of an image.</span></a>
+    <div class="stage-col">
+      <div class="stage" id="stage" aria-hidden="true"><div class="stage-in">
+<div class="scene on" data-scene="merge"><div class="pg m2"></div><div class="pg m3"></div><div class="pg m1"></div></div>
+<div class="scene" data-scene="read"><div class="pg"><i class="hl" style="left:20.7px;top:29.4px;width:143.1px;height:29.2px;--i:0"></i><i class="hl" style="left:20.7px;top:63.7px;width:226.3px;height:29.2px;--i:1"></i></div><svg class="zoom" viewBox="0 0 680 600"><path d="M201 155L372 214M287 155L648 214"/></svg><div class="card"><div class="letters"><i style="left:0.0px;width:65.1px;--i:0"><b>p</b><small>320</small></i><i style="left:65.1px;width:61.2px;--i:1"><b>a</b><small>360</small></i><i style="left:126.4px;width:44.6px;--i:2"><b>r</b><small>398</small></i><i style="left:170.9px;width:48.1px;--i:3"><b>t</b><small>425</small></i><i style="left:218.9px;width:56.9px;--i:4"><b>s</b><small>455</small></i></div><p>Distance from the left edge, in points</p></div></div>
+<div class="scene" data-scene="draw"><div class="pg wire"><i style="left:22px;top:28px;width:140px;height:26px"></i><i style="left:22px;top:62px;width:224px;height:26px"></i><i class="x" style="left:22px;top:101px;width:256px;height:154px"></i><i style="left:22px;top:264px;width:122px;height:5px"></i><i style="left:22px;top:274px;width:118px;height:5px"></i><i style="left:22px;top:284px;width:90px;height:5px"></i><i style="left:154px;top:264px;width:122px;height:5px"></i><i style="left:154px;top:274px;width:100px;height:5px"></i><i class="x" style="left:155px;top:299px;width:122px;height:86px"></i></div><div class="paint"><div class="pg"></div></div><i class="scanline"></i></div>
+<div class="scene" data-scene="create"><div class="pg blank"><i class="slice" style="left:0px;top:0px;width:300px;height:99px;background-position:-0px -0px;--x:0px;--y:-90px;--r:-2deg;--i:0"></i><i class="slice" style="left:0px;top:99px;width:300px;height:160px;background-position:-0px -99px;--x:150px;--y:-20px;--r:3deg;--i:1"></i><i class="slice" style="left:0px;top:259px;width:150px;height:165px;background-position:-0px -259px;--x:-140px;--y:30px;--r:-4deg;--i:2"></i><i class="slice" style="left:150px;top:259px;width:150px;height:165px;background-position:-150px -259px;--x:130px;--y:80px;--r:4deg;--i:3"></i></div></div>
+<div class="scene" data-scene="shrink"><svg class="sizes" viewBox="0 0 680 600"><path d="M190 88h300v424h-300zM190 300h300M340 300v212"/><text x="478" y="112">A4</text><text x="478" y="324">A6</text></svg><div class="pg"></div></div>
+<div class="scene" data-scene="sign"><div class="window"><div class="pg"></div><svg viewBox="0 0 220 110"><path pathLength="1" d="M30 78C38 40 52 18 60 22C70 28 48 70 40 84C52 58 74 44 78 54C82 66 60 80 62 68C66 52 88 50 92 58C96 68 88 78 96 76C108 72 116 44 120 30C124 18 134 18 130 34C126 52 112 74 118 80C126 84 138 60 146 56C152 54 148 72 156 74C168 76 176 58 198 50"/></svg></div><svg class="seal" viewBox="0 0 120 120"><circle cx="60" cy="60" r="56"/><path class="shackle" d="M45 56V44a15 15 0 0 1 30 0v12"/><rect x="38" y="54" width="44" height="34" rx="4"/></svg></div>
+<div class="scene" data-scene="office"><div class="conv" style="top:14px;--i:0"><span class="src"><svg viewBox="0 0 96 128"><rect width="96" height="128" fill="#fff"/><rect x="12" y="14" width="50" height="9" fill="#2b5fb8"/><path d="M12 36h72M12 45h72M12 54h60M12 70h72M12 79h72M12 88h40" stroke="#8fa0b8" stroke-width="3"/></svg></span><em class="nm a">Word</em><i class="way"></i><span class="dst"><svg viewBox="0 0 96 128"><rect width="96" height="128" fill="#fff"/><rect x="12" y="14" width="50" height="9" fill="#2b5fb8"/><path d="M12 36h72M12 45h72M12 54h60M12 70h72M12 79h72M12 88h40" stroke="#8fa0b8" stroke-width="3"/></svg></span><em class="nm b">PDF</em></div><div class="conv" style="top:210px;--i:1"><span class="src"><svg viewBox="0 0 96 128"><rect width="96" height="128" fill="#fff"/><rect x="12" y="14" width="72" height="12" fill="#1d7a4b"/><path d="M12 26h72M12 40h72M12 54h72M12 68h72M12 82h72M12 96h72M12 26v70M36 26v70M60 26v70M84 26v70" stroke="#9cb8a8" stroke-width="1.6" fill="none"/><path d="M41 33h14M65 47h14M41 61h14M65 75h14M17 33h12M17 47h14M17 61h10M17 75h13" stroke="#6d8a7b" stroke-width="3"/></svg></span><em class="nm a">Excel</em><i class="way"></i><span class="dst"><svg viewBox="0 0 96 128"><rect width="96" height="128" fill="#fff"/><rect x="12" y="14" width="72" height="12" fill="#1d7a4b"/><path d="M12 26h72M12 40h72M12 54h72M12 68h72M12 82h72M12 96h72M12 26v70M36 26v70M60 26v70M84 26v70" stroke="#9cb8a8" stroke-width="1.6" fill="none"/><path d="M41 33h14M65 47h14M41 61h14M65 75h14M17 33h12M17 47h14M17 61h10M17 75h13" stroke="#6d8a7b" stroke-width="3"/></svg></span><em class="nm b">PDF</em></div><div class="conv" style="top:406px;--i:2"><span class="src land"><svg viewBox="0 0 128 96"><rect width="128" height="96" fill="#fff"/><rect x="12" y="14" width="64" height="11" fill="#c9502e"/><path d="M12 40h44M12 50h38M12 60h42" stroke="#c0a49b" stroke-width="3.4"/><rect x="72" y="58" width="9" height="22" fill="#e7b3a2"/><rect x="85" y="46" width="9" height="34" fill="#dc8a70"/><rect x="98" y="34" width="9" height="46" fill="#c9502e"/></svg></span><em class="nm a">PowerPoint</em><i class="way"></i><span class="dst land"><svg viewBox="0 0 128 96"><rect width="128" height="96" fill="#fff"/><rect x="12" y="14" width="64" height="11" fill="#c9502e"/><path d="M12 40h44M12 50h38M12 60h42" stroke="#c0a49b" stroke-width="3.4"/><rect x="72" y="58" width="9" height="22" fill="#e7b3a2"/><rect x="85" y="46" width="9" height="34" fill="#dc8a70"/><rect x="98" y="34" width="9" height="46" fill="#c9502e"/></svg></span><em class="nm b">PDF</em></div></div>
+<div class="scene" data-scene="tags"><div class="pg"></div><div class="tagbox"><i class="tag" style="left:20px;top:24px;width:232px;height:72px;--i:0"><b>1</b><span>Heading</span></i><i class="tag l" style="left:22px;top:101px;width:256px;height:154px;--i:1"><b>2</b><span>Picture: dunes at sunrise</span></i><i class="tag l" style="left:22px;top:260px;width:122px;height:74px;--i:2"><b>3</b><span>Paragraph</span></i><i class="tag" style="left:154px;top:260px;width:124px;height:36px;--i:3"><b>4</b><span>Paragraph</span></i><i class="tag" style="left:154px;top:298px;width:124px;height:88px;--i:4"><b>5</b><span>Figure: paper sizes</span></i></div></div>
+<div class="scene" data-scene="scan"><div class="pg gray"></div><i class="lamp"></i><div class="typed"><p style="--i:0">A page is made of parts</p><p style="--i:1">A page looks like one thing.</p><p style="--i:2">Inside the file it is a set of</p><p style="--i:3">parts: words, pictures, shapes</p><p style="--i:4">and fonts.</p><p style="--i:5">Cut a sheet in half and both</p><p style="--i:6">halves keep its shape.</p></div></div>
+      </div></div>
+      <p class="stage-note">This page was made and drawn with pdfc. <a href="media/page/sample.pdf">Open the PDF</a></p>
     </div>
   </section>
 
-  <section id="install" aria-labelledby="install-title">
-    <div class="sec-head">
-      <div class="sec-title">
-        <h2 id="install-title">Install what you need</h2>
-      </div>
-    </div>
-    <p class="sec-lead">Nothing is on by default. Pick the parts you want, then copy the command.</p>
-    <div class="cmd cmd-big">
-      <code id="install-code">cargo add pdfc --features pdf</code>
-      <button type="button" class="bracket-btn" id="install-copy" data-copy="cargo add pdfc --features pdf">[COPY]</button>
-    </div>
-    <div class="groups" id="install-groups" role="group" aria-label="Parts to install"></div>
+  <section class="wrap film-sec" id="film" aria-labelledby="film-title">
+    <h2 id="film-title">One page, taken apart</h2>
+    <figure class="player" data-player>
+      <video src="media/film.mp4" data-small="media/film-small.mp4" poster="media/film.webp" width="1280" height="720" muted loop playsinline controls preload="none" aria-label="A film about pdf-common, 36 seconds. One PDF page comes apart into layers, a grid of Rust crates takes the place of the C and C++ libraries behind them, three jobs race against qpdf and PDFium, all 149 races are shown, and you pick the parts to install."></video>
+      <figcaption>
+        <div class="chapters" role="group" aria-label="Scenes in the film">
+          <button type="button" data-t="0">One page</button>
+          <button type="button" data-t="8.5">The crates</button>
+          <button type="button" data-t="12">Merge</button>
+          <button type="button" data-t="16">Encrypt</button>
+          <button type="button" data-t="20">Read text</button>
+          <button type="button" data-t="24">149 races</button>
+          <button type="button" data-t="27.5">Install</button>
+        </div>
+        <div class="player-btns">
+          <button type="button" class="icon-btn" data-sound data-on="false" aria-label="Turn the sound on" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path class="when-off" d="M16 9.5l5 5M21 9.5l-5 5"/><path class="when-on" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg></button>
+          <button type="button" class="icon-btn" data-toggle data-on="true" aria-label="Pause the film" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path class="when-on" d="M8.5 5.5v13M15.5 5.5v13"/><path class="when-off" d="M8 5.5v13l10.5-6.5z"/></svg></button>
+        </div>
+      </figcaption>
+    </figure>
   </section>
 
-  <section id="races" aria-labelledby="races-title">
-    <div class="sec-head">
-      <div class="sec-title">
-        <h2 id="races-title">Three jobs, side by side</h2>
+  <section class="wrap" id="install" aria-labelledby="install-title">
+    <div class="sheet install">
+      <div class="install-head">
+        <h2 id="install-title">Take only the parts you need</h2>
+        <p>Pick what your app has to do, then copy the command into your Rust project. Nothing else is added.</p>
       </div>
-      <a class="sec-link" href="races.html">All 149 races</a>
-    </div>
-    <div class="stage" data-player>
-      <div class="stage-video">
-        <video src="media/races.mp4" poster="media/races.webp" width="1280" height="720" muted loop playsinline controls preload="none" aria-label="Three animated races, slowed down: merging two PDFs, encrypting one, and reading the text on a page. pdf-common finishes first in each."></video>
+      <div class="cmd cmd-big">
+        <code id="install-code">cargo add pdfc --features pdf</code>
+        <button type="button" class="btn btn-copy" id="install-copy" data-copy="cargo add pdfc --features pdf" aria-label="Copy the install command">Copy</button>
       </div>
-      <div class="stage-list" role="group" aria-label="Pick a race">
-        <button type="button" data-t="0" id="race-merge"></button>
-        <button type="button" data-t="4" id="race-encrypt"></button>
-        <button type="button" data-t="8" id="race-text"></button>
-        <p>Slowed down so you can see it. Median times on one Intel Xeon server, December 2026. <a href="docs/benchmarks.html">How a race is run</a>
-          <button type="button" class="bracket-btn" data-toggle hidden aria-label="Pause the races">[PAUSE]</button></p>
-      </div>
-    </div>
-  </section>
-
-  <section id="numbers" aria-labelledby="numbers-title">
-    <div class="sec-head">
-      <div class="sec-title">
-        <h2 id="numbers-title">In numbers</h2>
-      </div>
-      <span class="mono muted sec-note" id="platform"></span>
-    </div>
-    <div class="kpi-grid" id="tiles"></div>
-    <div class="instrument">
-      <div class="inst-head">
-        <span>ALL 149 RACES &middot; LOG SPEEDUP</span>
-        <span class="inst-legend">
-          <span><i class="swatch pass"></i>&ge;1.5&times;</span>
-          <span><i class="swatch mid"></i>1&ndash;1.5&times;</span>
-          <span><i class="swatch fail"></i>&lt;1&times;</span>
-        </span>
-      </div>
-      <div id="hero-swarm" class="swarm-plot"></div>
+      <div class="groups" id="install-groups" role="group" aria-label="Parts to install"></div>
     </div>
   </section>
 
-  <section id="crates" aria-labelledby="crates-title">
+  <section class="wrap races-sec" id="races" aria-labelledby="races-title">
     <div class="sec-head">
-      <div class="sec-title">
-        <h2 id="crates-title">22 benchmarked crates</h2>
-      </div>
-      <span class="mono muted sec-note">CLICK ANY CELL TO INSPECT</span>
+      <h2 id="races-title">The shorter strip is faster</h2>
+      <p>The same job, done by pdfc and by a library that many apps use today. Each strip is as long as the time it took.</p>
     </div>
-    <div class="cards" id="cards"></div>
+    <div class="strips" id="strips"></div>
+    <div class="strips-foot">
+      <p>Slowed down so you can see it. Typical (median) times on one Intel Xeon server, December 2026. <a href="docs/benchmarks.html">How a race is run</a></p>
+      <button type="button" class="btn btn-line" id="replay">Race again</button>
+    </div>
   </section>
 
-  <section id="docs" aria-labelledby="docs-title">
-    <div class="sec-head">
-      <div class="sec-title">
-        <h2 id="docs-title">Documentation</h2>
+  <section class="wrap" id="numbers" aria-labelledby="numbers-title">
+    <div class="sheet numbers">
+      <div class="num-head">
+        <h2 id="numbers-title">Every race, won and lost</h2>
+        <p id="num-lead"></p>
       </div>
-      <a class="sec-link" href="docs/index.html">All docs</a>
+      <figure class="plot">
+        <div id="hero-swarm" class="swarm-plot"></div>
+        <figcaption><span class="legend" id="swarm-legend"></span><a href="races.html">Look through all 149 races</a></figcaption>
+      </figure>
+      <ul class="facts">
+        <li>Merging 589 PDFs in one go takes <b>72&nbsp;MB</b> of memory.</li>
+        <li>The version for web browsers is a <b>380&nbsp;KB</b> download.</li>
+        <li>It needs <b>no code</b> from anyone else.</li>
+      </ul>
+      <div id="crates" class="crates">
+        <h3>The 22 parts we raced</h3>
+        <p class="sub">Each part (a &ldquo;crate&rdquo; in Rust) against the library it can stand in for. 1&times; is the same speed, 2&times; is twice as fast. <span id="platform"></span></p>
+        <div class="crate-table" id="cards"></div>
+      </div>
     </div>
-    <div class="doc-cards">
-      <a href="docs/index.html"><strong>Get started</strong><span>Install, and merge and read your first PDF.</span></a>
-      <a href="docs/reading.html"><strong>Read and draw pages</strong><span>Text, bookmarks and page images.</span></a>
+  </section>
+
+  <section class="wrap docs-sec" id="docs" aria-labelledby="docs-title">
+    <h2 id="docs-title">Guides</h2>
+    <div class="doc-index">
+      <a class="doc-start" href="docs/index.html"><strong>Get started</strong><span>Install pdfc, then merge and read your first PDF.</span></a>
       <a href="docs/edit-and-sign.html"><strong>Edit, merge and sign</strong><span>Merge, turn, overlay, sign and lock PDFs.</span></a>
+      <a href="docs/reading.html"><strong>Read and draw pages</strong><span>Text, bookmarks and page images.</span></a>
       <a href="docs/create-and-convert.html"><strong>Create, compress and convert</strong><span>New PDFs, smaller PDFs, PDF/A and Office files.</span></a>
       <a href="docs/accessibility.html"><strong>Accessible PDF</strong><span>Files that work with screen readers, and checks against PDF/UA.</span></a>
-      <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/PDF20.md" target="_blank" rel="noopener"><strong>PDF 2.0 &#8599;</strong><span>How much of the standard is covered.</span></a>
       <a href="docs/library-map.html"><strong>Library map</strong><span>What each crate stands in for, and how far it goes.</span></a>
       <a href="docs/benchmarks.html"><strong>Benchmarks, in plain words</strong><span>How the races are run and what they don't show.</span></a>
-      <a href="https://docs.rs/pdfc-core" target="_blank" rel="noopener"><strong>API reference &#8599;</strong><span>Every function, crate by crate, on docs.rs.</span></a>
+      <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/PDF20.md" target="_blank" rel="noopener"><strong>PDF 2.0</strong><span>How much of the standard is covered. On GitHub.</span></a>
+      <a href="https://docs.rs/pdfc-core" target="_blank" rel="noopener"><strong>API reference</strong><span>Every function, crate by crate. On docs.rs.</span></a>
     </div>
   </section>
 </main>
 
 <dialog id="detail" aria-labelledby="detail-title">
   <div class="dialog-chrome">
-    <span class="mono" id="detail-kicker"></span>
-    <form method="dialog"><button class="bracket-btn" aria-label="Close">[X]</button></form>
+    <span id="detail-kicker"></span>
+    <form method="dialog"><button class="icon-btn" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></form>
   </div>
   <div id="detail-body"></div>
 </dialog>
-
 <div id="tooltip" class="tooltip" role="status" hidden></div>
 
 <footer class="site-footer">
-  <div class="wrap">
-    <div class="footer-row">
-      <div class="footer-links">
-        <a href="docs/results-intel.html">X86-64</a>
-        <a href="docs/results-apple.html">APPLE M2</a>
-        <a href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GITHUB</a>
-      </div>
+  <div class="wrap footer-row">
+    <a class="brand" href="index.html" aria-label="pdfc, home"><svg viewBox="0 0 17 24" aria-hidden="true"><path d="M0 0h7.6v24H0zM9.4 0H17v11.1H9.4z" fill="currentColor"/><path d="M9.4 12.9H17V24H9.4z" fill="var(--blade)"/></svg><span>pdfc</span></a>
+    <div class="footer-links">
+      <a href="docs/results-intel.html">Results on Intel</a>
+      <a href="docs/results-apple.html">Results on Apple M2</a>
+      <a href="https://github.com/megabyte0x/pdf-common" target="_blank" rel="noopener">GitHub</a>
     </div>
   </div>
 </footer>

@@ -1,9 +1,9 @@
-// Theme switch, copy buttons and the small-screen menu for the docs pages.
+// Theme switch, copy buttons, the small-screen menu and the reading place for the docs pages.
 (() => {
   "use strict";
   const root = document.documentElement;
   const btn = document.getElementById("theme-toggle");
-  const label = () => { btn.textContent = root.dataset.theme === "dark" ? "[LIGHT]" : "[DARK]"; };
+  const label = () => btn.setAttribute("aria-label", root.dataset.theme === "dark" ? "Switch to light colors" : "Switch to dark colors");
   label();
   btn.addEventListener("click", () => {
     const next = root.dataset.theme === "dark" ? "light" : "dark";
@@ -18,15 +18,30 @@
   document.querySelectorAll("pre > code").forEach((code) => {
     const copy = document.createElement("button");
     copy.type = "button";
-    copy.className = "bracket-btn";
-    copy.textContent = "[COPY]";
+    copy.className = "btn";
+    copy.textContent = "Copy";
     copy.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(code.textContent.trimEnd());
-        copy.textContent = "[COPIED]";
-        setTimeout(() => { copy.textContent = "[COPY]"; }, 1200);
+        copy.textContent = "Copied";
+        setTimeout(() => { copy.textContent = "Copy"; }, 1400);
       } catch (_) {}
     });
     code.parentElement.prepend(copy);
   });
+
+  // Mark the section being read in the list on the right.
+  const links = [...document.querySelectorAll(".doc-toc a")];
+  const heads = links.map((a) => document.getElementById(decodeURIComponent(a.hash.slice(1))));
+  let queued = false;
+  const mark = () => {
+    queued = false;
+    let at = -1;
+    heads.forEach((h, i) => { if (h && h.getBoundingClientRect().top < 140) at = i; });
+    links.forEach((a, i) => { if (i === at) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current"); });
+  };
+  if (links.length) {
+    addEventListener("scroll", () => { if (!queued) { queued = true; requestAnimationFrame(mark); } }, { passive: true });
+    mark();
+  }
 })();

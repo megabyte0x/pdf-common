@@ -1,4 +1,4 @@
-// pdf-common benchmark instrument. Plain DOM + SVG, zero dependencies.
+// The front page and races.html. Plain DOM and SVG, no dependencies.
 (() => {
   "use strict";
   const D = window.PDFC;
@@ -6,7 +6,8 @@
 
   const GOAL = 1.5;
   const tier = (v) => (v >= GOAL ? "pass" : v >= 1 ? "mid" : "fail");
-  const tierColor = (v) => (v >= GOAL ? "var(--ink)" : v >= 1 ? "var(--mid)" : "var(--fail)");
+  const tierColor = (v) => (v >= GOAL ? "var(--fast)" : v >= 1 ? "var(--near)" : "var(--slow)");
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");
   const $ = (s) => document.querySelector(s);
   const esc = (s) =>
     String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -39,32 +40,32 @@
 
   // ---------- theme ----------
   const themeBtn = $("#theme-toggle");
-  function syncThemeLabel() {
-    if (!themeBtn) return;
-    const isDark = document.documentElement.dataset.theme === "dark";
-    themeBtn.textContent = isDark ? "[LIGHT]" : "[DARK]";
-  }
-  syncThemeLabel();
-  if (themeBtn) {
-    themeBtn.addEventListener("click", () => {
-      const root = document.documentElement;
-      const next = root.dataset.theme === "dark" ? "light" : "dark";
-      root.dataset.theme = next;
-      root.style.colorScheme = next;
-      syncThemeLabel();
-      try { localStorage.setItem("pdfc-theme", next); } catch (_) {}
-    });
-  }
+  const labelTheme = () =>
+    themeBtn.setAttribute("aria-label", document.documentElement.dataset.theme === "dark" ? "Switch to light colors" : "Switch to dark colors");
+  labelTheme();
+  themeBtn.addEventListener("click", () => {
+    const root = document.documentElement;
+    const next = root.dataset.theme === "dark" ? "light" : "dark";
+    root.dataset.theme = next;
+    root.style.colorScheme = next;
+    labelTheme();
+    try { localStorage.setItem("pdfc-theme", next); } catch (_) {}
+  });
 
   function wireCopy(root) {
     root.querySelectorAll("[data-copy]").forEach((btn) => {
+      let timer = 0;
       btn.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(btn.dataset.copy);
-          const orig = btn.textContent;
-          btn.textContent = "[COPIED]";
-          setTimeout(() => (btn.textContent = orig), 1200);
-        } catch (_) {}
+          btn.textContent = "Copied";
+        } catch (_) {
+          // Without the clipboard, select the command so that a keyboard copy works.
+          getSelection().selectAllChildren(btn.parentElement.querySelector("code"));
+          btn.textContent = "Selected";
+        }
+        clearTimeout(timer);
+        timer = setTimeout(() => (btn.textContent = "Copy"), 1400);
       });
     });
   }
@@ -73,20 +74,20 @@
   // ---------- install command ----------
   // The groups are the features in crates/pdfc/Cargo.toml.
   const installGroups = {
-    pdf: ["Open, repair, decrypt, merge, split, turn, overlay and save PDFs", "core crypto ops"],
-    read: ["Extract text and outlines, and turn pages into images", "core content text render raster"],
-    create: ["Build new PDFs with text, drawings, images and fonts", "build"],
-    accessibility: ["Read a PDF's tags, check it against PDF/UA, and tag a file that has none", "core ua"],
-    signatures: ["Check digital signatures and timestamps, and sign with a key that stays with you", "core sign"],
-    check: ["Check a PDF against the object model of PDF 2.0", "core check"],
-    compress: ["Shrink PDFs and convert them to PDF/A", "compress"],
-    images: ["JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles", "jpeg png webp jpx jbig2 ccitt color"],
-    fonts: ["Fonts, text shaping and character encodings", "font shape encoding"],
-    ocr: ["Read printed text from images", "ocr"],
-    office: ["Convert DOCX, XLSX and PPTX to PDF, and write PowerPoint files", "office pptx"],
-    archives: ["DEFLATE, zlib, Brotli and ZIP", "flate brotli zip"],
-    brotli: ["Brotli streams inside PDFs. Adds to pdf and read", "brotli"],
-    web: ["Small HTTP server and HTML, SVG and MathML sanitizer", "http sanitize"],
+    pdf: ["Edit PDF files", "Open, repair, merge, split, turn, stamp and save them", "core crypto ops"],
+    read: ["Read and draw pages", "Get the text and bookmarks, and turn pages into images", "core content text render raster"],
+    create: ["Create PDFs", "With text, drawings, images and fonts", "build"],
+    accessibility: ["Accessibility", "Read, add and check the tags that screen readers use", "core ua"],
+    signatures: ["Signatures", "Check signatures and timestamps, and sign with a key that stays with you", "core sign"],
+    check: ["Check files", "See whether a PDF follows the rules of PDF 2.0", "core check"],
+    compress: ["Smaller files", "Shrink PDFs, or convert them to PDF/A to keep for years", "compress"],
+    images: ["Images", "JPEG, PNG, WebP, JPEG 2000, JBIG2 and fax images, and color profiles", "jpeg png webp jpx jbig2 ccitt color"],
+    fonts: ["Fonts", "Read fonts, and lay out text in many scripts", "font shape encoding"],
+    ocr: ["Scans", "Read printed text from images", "ocr"],
+    office: ["Office files", "Turn Word, Excel and PowerPoint files into PDF, and write PowerPoint files", "office pptx"],
+    archives: ["Archives", "ZIP files, and data packed with DEFLATE, zlib or Brotli", "flate brotli zip"],
+    brotli: ["Brotli in PDFs", "A newer way to pack a PDF. Adds to pdf and read", "brotli"],
+    web: ["Web", "A small web server, and a cleaner for HTML, SVG and MathML you don't trust", "http sanitize"],
   };
   if ($("#install-groups")) {
   const chosen = new Set(["pdf"]);
@@ -99,11 +100,12 @@
       c.setAttribute("aria-pressed", String(chosen.has(c.dataset.f)))
     );
   }
+  const tick = `<span class="box"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l5 5L19.5 7"/></svg></span>`;
   $("#install-groups").innerHTML = Object.entries(installGroups)
-    .map(([g, [does, crates]]) => `<button type="button" data-f="${g}"><strong>${g}</strong><span>${esc(does)}</span><small>${crates}</small></button>`)
+    .map(([g, [title, does, crates]]) => `<button type="button" class="part" data-f="${g}">${tick}<strong>${title}</strong><span class="does">${esc(does)}</span><small>${g}: ${crates}</small></button>`)
     .join("") +
     // pdfc-view is in no group, so it gets its own command.
-    `<div class="alone"><strong>pdfc-view</strong><span>Draw any page the way a viewer does, damaged files included. In no group, so add it by itself</span><small>cargo add pdfc-view</small><button type="button" class="bracket-btn" data-copy="cargo add pdfc-view">[COPY]</button></div>`;
+    `<div class="part alone"><strong>Show any page</strong><span class="does">Draw it the way a viewer does, damaged files included. This part is added by itself</span><div class="cmd"><code>cargo add pdfc-view</code><button type="button" class="btn btn-copy" data-copy="cargo add pdfc-view" aria-label="Copy the command for pdfc-view">Copy</button></div></div>`;
   wireCopy($("#install-groups"));
   $("#install-groups").addEventListener("click", (e) => {
     const b = e.target.closest("button");
@@ -138,53 +140,38 @@
   }
   function hideTip() { tip.hidden = true; }
 
-  // ---------- hero KPIs ----------
-  const met = rows.filter((r) => r.ratio >= GOAL).length;
-  const pct = Math.round((100 * met) / rows.length);
-  const medAll = median(rows.map((r) => r.ratio));
+  // ---------- the score, in words ----------
+  if ($("#num-lead")) {
+    const n = (f) => rows.filter((r) => f(r.ratio)).length;
+    const met = n((v) => v >= GOAL);
+    const won = n((v) => v > 1);
+    const crates = [...new Set(rows.map((r) => r.crate))].map((c) => [c, median(rows.filter((r) => r.crate === c).map((r) => r.ratio))]);
+    const [weak, at] = crates.sort((a, b) => a[1] - b[1])[0];
+    $("#num-lead").textContent =
+      `pdfc was faster in ${won} of ${rows.length} races, and at least ${GOAL} times as fast in ${met} of them. ` +
+      `It was slower in ${n((v) => v < 1)}. Its weakest part is ${weak}, at ${x2(at)} the speed of ${D.crates[weak].replaces}.`;
+    $("#platform").textContent = `Measured on an ${D.meta.short}, in December 2026.`;
+  }
+  const legend = [["", "Faster by 1.5\u00d7 or more"], ["mid", "A little faster"], ["fail", "Slower"]]
+    .map(([c, t]) => `<span><i class="swatch ${c}"></i>${t}</span>`).join("");
 
-  if ($("#tiles")) $("#tiles").innerHTML = `
-    <div class="kpi">
-      <div class="val">${met}<span class="sub-val">/${rows.length}</span></div>
-      <div class="lbl">&ge;1.5&times; GOAL (${pct}%)</div>
-      <div class="kpi-bar" aria-hidden="true"><i style="width:${pct}%"></i></div>
-    </div>
-    <div class="kpi">
-      <div class="val">${esc(x2(medAll))}</div>
-      <div class="lbl">MEDIAN SPEEDUP</div>
-    </div>
-    <div class="kpi">
-      <div class="val">72<span class="sub-val"> MB</span></div>
-      <div class="lbl">MEMORY TO MERGE 589 PDFS</div>
-    </div>
-    <div class="kpi">
-      <div class="val">0</div>
-      <div class="lbl">EXTERNAL DEPS</div>
-    </div>
-    <div class="kpi">
-      <div class="val">380<span class="sub-val"> KB</span></div>
-      <div class="lbl">WASM BUNDLE, GZIPPED</div>
-    </div>
-  `;
-
-  if ($("#platform")) $("#platform").textContent = `${D.meta.short}, December 2026`;
-
-  // ---------- hero beeswarm ----------
+  // ---------- every race as a dot ----------
   function drawHeroSwarm() {
-    const W = 1120, H = 132, padL = 24, padR = 24, top = 14, bot = 26;
+    const narrow = innerWidth < 700;
+    const W = narrow ? 480 : 1120, H = narrow ? 300 : 236, padL = 8, padR = 14, top = 6, bot = 40;
     const midY = top + (H - top - bot) / 2;
-    const lo = 0.2, hi = 60;
+    const lo = 0.24, hi = 60;
     const X = (v) =>
       padL + ((W - padL - padR) * (Math.log10(Math.min(Math.max(v, lo), hi)) - Math.log10(lo))) /
         (Math.log10(hi) - Math.log10(lo));
 
-    const R = 4.2, minD = R * 2 + 1.4;
+    const R = narrow ? 6.6 : 7, minD = R * 2 + 1;
     const placed = [];
     const sorted = rows.map((r, i) => ({ r, i, x: X(r.ratio) })).sort((a, b) => a.x - b.x);
     sorted.forEach((p) => {
       let bestY = midY;
       let found = false;
-      for (let step = 0; step <= 44; step++) {
+      for (let step = 0; step <= 70; step++) {
         const offsets = step === 0 ? [0] : [step * 2.2, -step * 2.2];
         for (const dy of offsets) {
           const cy = midY + dy;
@@ -203,106 +190,132 @@
       placed.push({ ...p, y: bestY });
     });
 
-    const ticks = [0.25, 0.5, 1, 1.5, 3, 10, 30, 60];
-    let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Distribution of all 149 benchmark speedups">`;
-    s += `<rect x="${padL}" y="${top - 4}" width="${Math.max(0, X(1) - padL)}" height="${H - top - bot + 6}" fill="var(--fail-zone)"/>`;
-    s += `<rect x="${X(1)}" y="${top - 4}" width="${Math.max(0, X(GOAL) - X(1))}" height="${H - top - bot + 6}" fill="var(--mid-zone)"/>`;
-    ticks.forEach((t) => {
+    const ticks = narrow
+      ? [[0.5, "half"], [1, "same speed"], [3, "3\u00d7"], [10, "10\u00d7"], [60, "60\u00d7+"]]
+      : [[0.25, "a quarter"], [0.5, "half as fast"], [1, "same speed"], [1.5, "1.5\u00d7"], [3, "3\u00d7 as fast"], [10, "10\u00d7"], [30, "30\u00d7"], [60, "60\u00d7 or more"]];
+    let s = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="All ${rows.length} races, from slower on the left to faster on the right">`;
+    ticks.forEach(([t, name]) => {
       const xt = X(t).toFixed(1);
-      const stroke = t === GOAL ? "var(--accent)" : t === 1 ? "var(--ink-3)" : "var(--grid)";
-      const dash = t === GOAL ? ' stroke-dasharray="3 3"' : "";
-      s += `<line x1="${xt}" x2="${xt}" y1="${top - 4}" y2="${H - bot + 2}" stroke="${stroke}"${dash}/>`;
-      s += `<text x="${xt}" y="${H - 7}" text-anchor="middle" fill="${t === GOAL ? "var(--accent)" : "var(--ink-2)"}" font-family="var(--mono)" font-size="10.5" font-weight="${t === GOAL ? "600" : "400"}">${t === 60 ? "60\u00d7+" : t + "\u00d7"}</text>`;
+      s += `<line x1="${xt}" x2="${xt}" y1="0" y2="${H - bot + 8}" stroke="${t === 1 ? "var(--ink)" : "var(--rule)"}" stroke-width="${t === 1 ? 1.5 : 1}"/>`;
+      s += `<text x="${xt}" y="${H - 8}" text-anchor="${t === 60 ? "end" : t === 0.25 ? "start" : "middle"}"${t === 1 ? ' style="fill:var(--ink);font-weight:700"' : ""}>${name}</text>`;
     });
     placed.forEach((p) => {
-      const fill = tierColor(p.r.ratio);
-      s += `<circle class="dot" data-i="${p.i}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${R}" fill="${fill}" stroke="var(--bg)" stroke-width="1"/>`;
+      const r = p.r;
+      s += `<circle class="dot" data-i="${p.i}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${R}" fill="${tierColor(r.ratio)}"/>`;
     });
     s += `</svg>`;
     $("#hero-swarm").innerHTML = s;
+    $("#swarm-legend").innerHTML = legend;
 
+    // The dots are for a pointer; the crate table below and races.html hold the same races for the keyboard.
     $("#hero-swarm").querySelectorAll(".dot").forEach((c) => {
       const r = rows[+c.dataset.i];
-      const html = `${esc(r.crate)} / ${esc(r.label)}<br>${x2(r.ratio)} vs ${esc(r.ref_lib)} (${time(r.ours_us)} vs ${time(r.ref_us)})`;
-      c.addEventListener("mouseenter", (e) => showTip(e, html));
+      c.addEventListener("mouseenter", (e) => showTip(e, raceTip(r)));
       c.addEventListener("mousemove", moveTip);
       c.addEventListener("mouseleave", hideTip);
       c.addEventListener("click", () => openDetail(r));
     });
   }
+  const raceTip = (r) =>
+    `<b>${x2(r.ratio)}</b> ${esc((D.crates[r.crate] || {}).job || r.crate)}<br>${esc(r.label)}<br>${time(r.ours_us)}, and ${time(r.ref_us)} for ${esc(r.ref_lib)}`;
 
-  // ---------- the three races beside the reel ----------
-  const reel = [
-    { el: "#race-merge", id: "merge-2x/text-400p/pdfc-ops", title: "Merge two 400-page PDFs" },
-    { el: "#race-encrypt", id: "encrypt-aes256/text-400p/pdfc-ops", title: "Encrypt 400 pages" },
-    { el: "#race-text", id: "extract/45-lines/pdfc-text", title: "Read the text on a page" },
+  // ---------- three jobs as strips of paper ----------
+  // Both strips grow at the same pace, so each one takes as long as its job did, slowed down.
+  const strips = [
+    { id: "merge-2x/text-400p/pdfc-ops", title: "Merge two 400-page PDFs", ref: "qpdf" },
+    { id: "encrypt-aes256/text-400p/pdfc-ops", title: "Lock 400 pages with a password", ref: "qpdf" },
+    { id: "extract/45-lines/pdfc-text", title: "Read the text on a page", ref: "PDFium" },
   ];
-  function drawReel() {
-    reel.forEach(({ el, id, title }) => {
-      const r = rows.find((x) => x.id === id);
-      const slow = Math.max(r.ours_us, r.ref_us);
-      const lane = (name, us, cls) =>
-        `<span class="race-lane ${cls}"><span class="race-meta"><span>${esc(name)}</span><span>${time(us)}</span></span><i style="width:${Math.max(1, (100 * us) / slow).toFixed(1)}%"></i></span>`;
-      $(el).innerHTML =
-        `<span class="race-top"><strong>${esc(title)}</strong><b>${x2(r.ratio)}</b></span>` +
-        lane(r.crate, r.ours_us, "ours") + lane(r.ref_lib, r.ref_us, "ref");
-    });
-  }
-
-  // ---------- architectural crate grid with inline dot strips ----------
-  function drawCards() {
-    const names = [...new Set(rows.map((r) => r.crate))];
-    const lo = 0.2, hi = 40;
-    const X = (v) =>
-      4 + (172 * (Math.log10(Math.min(Math.max(v, lo), hi)) - Math.log10(lo))) /
-        (Math.log10(hi) - Math.log10(lo));
-    const xOne = X(1).toFixed(1);
-    const xGoal = X(GOAL).toFixed(1);
-
-    $("#cards").innerHTML = names
-      .map((n) => {
-        const c = D.crates[n] || { replaces: "" };
-        const rs = rows.filter((r) => r.crate === n);
-        const m = rs.filter((r) => r.ratio >= GOAL).length;
-        const med = median(rs.map((r) => r.ratio));
-        const medTier = tier(med);
-        const dots = rs
-          .map((r) => {
-            const cx = X(r.ratio).toFixed(1);
-            const fill = tierColor(r.ratio);
-            return `<circle cx="${cx}" cy="10" r="3" fill="${fill}" stroke="var(--bg)" stroke-width="0.8"/>`;
-          })
-          .join("");
-        const strip =
-          `<svg viewBox="0 0 180 20" aria-hidden="true">` +
-          `<rect x="4" y="7" width="${Math.max(0, xOne - 4)}" height="6" fill="var(--fail-zone)"/>` +
-          `<rect x="${xOne}" y="7" width="${Math.max(0, xGoal - xOne)}" height="6" fill="var(--mid-zone)"/>` +
-          `<line x1="4" y1="10" x2="176" y2="10" stroke="var(--grid)" stroke-width="1.5"/>` +
-          `<line x1="${xOne}" y1="4" x2="${xOne}" y2="16" stroke="var(--ink-3)" stroke-width="0.9"/>` +
-          `<line x1="${xGoal}" y1="2" x2="${xGoal}" y2="18" stroke="var(--accent)" stroke-width="1.1"/>` +
-          dots +
-          `</svg>`;
-        return `<button type="button" class="card" data-c="${esc(n)}">
-          <div class="card-top">
-            <h3>${esc(n)}</h3>
-            <span class="med${medTier === "pass" ? "" : " " + medTier}">${x2(med)}</span>
-          </div>
-          <div class="sub">
-            <span class="vs">vs ${esc(c.replaces)}</span>
-            <span>${m}/${rs.length}</span>
-          </div>
-          <div class="strip">${strip}</div>
-        </button>`;
+  const SLOWEST = 2600; // milliseconds on screen for the slower strip
+  function drawStrips() {
+    $("#strips").innerHTML = strips
+      .map(({ id, title, ref }) => {
+        const r = rows.find((x) => x.id === id);
+        const slow = Math.max(r.ours_us, r.ref_us);
+        const pow = 10 ** Math.floor(Math.log10(slow / 3));
+        const step = [1, 2, 5, 10].map((k) => k * pow).find((k) => slow / k <= 6.5);
+        const ticks = [];
+        for (let t = 0; t <= slow * 0.97; t += step) ticks.push(t);
+        const unit = (us) => (us >= 1000 || slow >= 1000 ? +(us / 1000).toFixed(1) + " ms" : +us.toFixed(0) + " \u00b5s");
+        const lane = (name, us, cls) => {
+          const w = (100 * us) / slow;
+          const names = `<span>${esc(name)}</span><span class="t">${time(us)}</span>`;
+          return `<div class="lane ${cls}" style="--t:${Math.max(60, (SLOWEST * us) / slow).toFixed(0)}ms"><div class="strip" style="width:${w.toFixed(2)}%"></div>` +
+            (w > 40 ? `<div class="tag-in" style="right:${(100 - w).toFixed(2)}%">${names}</div>` : `<div class="tag-out" style="left:${w.toFixed(2)}%">${esc(name)} <span class="t">&nbsp;${time(us)}</span></div>`) +
+            `</div>`;
+        };
+        return `<div class="race"><div><h3>${esc(title)}</h3><p class="won"><b>${x2(r.ratio)}</b> as fast</p></div>
+          <div class="lanes">${lane("pdfc", r.ours_us, "ours")}${lane(ref, r.ref_us, "ref")}
+          <div class="axis" aria-hidden="true">${ticks.map((t) => `<i style="left:${((100 * t) / slow).toFixed(2)}%">${t ? unit(t) : "0"}</i>`).join("")}</div></div></div>`;
       })
       .join("");
 
-    $("#cards").addEventListener("click", (e) => {
-      const b = e.target.closest(".card");
-      if (!b) return;
-      const n = b.dataset.c;
-      const rs = rows.filter((r) => r.crate === n).sort((a, b2) => b2.ratio - a.ratio);
-      openDetail(rs[0]);
+    const lanes = [...document.querySelectorAll(".lanes")];
+    const run = (el) => { el.classList.remove("wait", "run"); void el.offsetWidth; el.classList.add("run"); };
+    if (calm.matches) { $("#replay").hidden = true; return; }
+    lanes.forEach((el) => {
+      if (el.getBoundingClientRect().top > innerHeight) el.classList.add("wait");
+      const io = new IntersectionObserver(([e]) => { if (e.isIntersecting) { io.disconnect(); run(el); } }, { threshold: 0.6 });
+      io.observe(el);
     });
+    $("#replay").addEventListener("click", () => lanes.forEach(run));
+  }
+
+  // ---------- one line per crate ----------
+  function drawCards() {
+    const lo = 0.24, hi = 60, W = 300;
+    const X = (v) => 6 + ((W - 12) * (Math.log10(Math.min(Math.max(v, lo), hi)) - Math.log10(lo))) / (Math.log10(hi) - Math.log10(lo));
+    const names = Object.keys(D.crates).filter((n) => rows.some((r) => r.crate === n));
+    const order = [...new Set(names.map(crateGroup))];
+    $("#cards").innerHTML = order
+      .map((g) => `<h4 class="crate-group">${esc(g)}</h4>` + names.filter((n) => crateGroup(n) === g).map((n) => {
+        const c = D.crates[n];
+        const rs = rows.filter((r) => r.crate === n);
+        const med = median(rs.map((r) => r.ratio));
+        const dots = rs.map((r) => `<circle cx="${X(r.ratio).toFixed(1)}" cy="11" r="5" fill="${tierColor(r.ratio)}" stroke="var(--paper)"/>`).join("");
+        return `<button type="button" class="crate" data-c="${esc(n)}">
+          <span class="does">${esc(c.job)}<small>${esc(n)}</small></span>
+          <span class="vs">against ${esc(c.replaces)}</span>
+          <svg viewBox="0 0 ${W} 22" preserveAspectRatio="xMinYMid meet" aria-hidden="true"><path d="M0 11H${W}" stroke="var(--rule)"/><path d="M${X(1).toFixed(1)} 0V22" stroke="var(--ink)" stroke-width="1.5"/>${dots}</svg>
+          <span class="med${med < 1 ? " fail" : ""}">${x2(med)}</span>
+        </button>`;
+      }).join(""))
+      .join("");
+
+    $("#cards").addEventListener("click", (e) => {
+      const b = e.target.closest(".crate");
+      if (b) openDetail(rows.filter((r) => r.crate === b.dataset.c).sort((a, z) => z.ratio - a.ratio)[0]);
+    });
+  }
+
+  // ---------- nine jobs, one page ----------
+  function wireJobs() {
+    const stage = $("#stage"), list = $("#job-list");
+    const jobs = [...list.querySelectorAll(".job")];
+    const scenes = [...stage.querySelectorAll(".scene")];
+    new ResizeObserver(([e]) => stage.style.setProperty("--s", e.contentRect.width / 680)).observe(stage);
+    const play = (scene) => { scene.classList.remove("play"); void scene.offsetWidth; scene.classList.add("play"); };
+    const show = (name, again) => {
+      const was = list.querySelector(".job.on").dataset.job;
+      if (was === name && !again) return;
+      jobs.forEach((j) => {
+        const on = j.dataset.job === name;
+        j.classList.toggle("on", on);
+        j.querySelector("button").setAttribute("aria-expanded", String(on));
+      });
+      scenes.forEach((s) => {
+        const on = s.dataset.scene === name;
+        s.classList.toggle("on", on);
+        if (on) play(s);
+        else s.classList.remove("play");
+      });
+    };
+    list.addEventListener("click", (e) => {
+      const b = e.target.closest("button");
+      if (b) show(b.parentElement.dataset.job, true);
+    });
+    const io = new IntersectionObserver(([e]) => { if (e.isIntersecting) { io.disconnect(); play(stage.querySelector(".scene.on")); } }, { threshold: 0.5 });
+    io.observe(stage);
   }
 
   // ---------- filters & main chart ----------
@@ -329,11 +342,11 @@
   $("#search-input").addEventListener("input", (e) => { searchQuery = e.target.value.trim().toLowerCase(); renderBenchmarks(); });
   $("#status-filter").addEventListener("change", (e) => { statusFilter = e.target.value; renderBenchmarks(); });
   $("#sort-select").addEventListener("change", (e) => { sortMode = e.target.value; renderBenchmarks(); });
-  document.querySelectorAll(".view-switch .bracket-btn").forEach((btn) => {
+  document.querySelectorAll(".view-switch button").forEach((btn) => {
     btn.addEventListener("click", () => {
       viewMode = btn.dataset.view;
       document
-        .querySelectorAll(".view-switch .bracket-btn")
+        .querySelectorAll(".view-switch button")
         .forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === viewMode)));
       $("#race-chart").hidden = viewMode !== "chart";
       $("#race-table").hidden = viewMode !== "table";
@@ -364,122 +377,65 @@
 
   function renderBenchmarks() {
     const vis = visibleRows();
-    const visMet = vis.filter((r) => r.ratio >= GOAL).length;
-    $("#result-count").textContent = `${vis.length} ROWS / ${visMet} \u22651.5\u00d7`;
-    $("#race-legend").innerHTML =
-      `<span><i class="swatch pass"></i>NOW \u22651.5\u00d7</span>` +
-      `<span><i class="swatch mid"></i>1\u20131.5\u00d7</span>` +
-      `<span><i class="swatch fail"></i>&lt;1\u00d7</span>` +
-      `<span><i class="swatch before"></i>BEFORE</span>`;
+    $("#result-count").textContent = `${vis.length} ${vis.length === 1 ? "race" : "races"}, ${vis.filter((r) => r.ratio >= GOAL).length} of them at 1.5\u00d7 or more`;
+    $("#race-legend").innerHTML = legend + `<span><i class="swatch before"></i>Before tuning</span>`;
     drawChart(vis);
     drawTable(vis);
   }
 
-  function drawChart(vis) {
-    if (!vis.length) {
-      $("#race-chart").innerHTML = `<div class="empty-state">NO MATCHING ROWS</div>`;
-      return;
-    }
-    const W = 1100, L = 330, R = 84, rowH = 22, headH = 28, top = 26;
-    const grouped = sortMode === "crate";
-    let sections;
-    if (grouped) {
-      const byCrate = new Map();
-      vis.forEach((r) => {
-        if (!byCrate.has(r.crate)) byCrate.set(r.crate, []);
-        byCrate.get(r.crate).push(r);
-      });
-      sections = [...byCrate.entries()].map(([crate, rs]) => ({
-        title: crate,
-        meta: (D.crates[crate] && D.crates[crate].replaces) ? `vs ${D.crates[crate].replaces}` : "",
-        rows: [...rs].sort((a, b) => b.ratio - a.ratio),
-      }));
-    } else {
-      sections = [{ title: null, meta: "", rows: vis }];
-    }
-
-    let h = top;
-    sections.forEach((sec) => { if (sec.title) h += headH; h += sec.rows.length * rowH; });
-    h += 28;
-
-    const allVals = vis.flatMap((r) => [r.ratio, r.before ?? r.ratio]);
-    const lo = 0.1, CAP = 60, hi = Math.min(CAP, Math.max(10, ...allVals) * 1.15);
-    const X = (v) =>
-      L + ((W - L - R) * (Math.log10(Math.min(Math.max(v, lo), hi)) - Math.log10(lo))) /
-        (Math.log10(hi) - Math.log10(lo));
-    const ticks = [0.1, 0.25, 0.5, 1, 1.5, 3, 10, 30].filter((t) => t <= hi);
-
-    let s = `<svg viewBox="0 0 ${W} ${h}" role="img" aria-label="Benchmark speedups, log scale">`;
-    s += `<rect class="below-zone" x="${X(lo)}" y="${top - 6}" width="${Math.max(0, X(1) - X(lo))}" height="${h - top - 18}"/>`;
-    s += `<rect class="mid-zone" x="${X(1)}" y="${top - 6}" width="${Math.max(0, X(GOAL) - X(1))}" height="${h - top - 18}"/>`;
-    s += `<g class="axis">`;
-    ticks.forEach((t) => {
-      const cls = t === GOAL ? "goal" : t === 1 ? "parity" : "gridline";
-      const xt = X(t).toFixed(1);
-      s += `<line class="${cls}" x1="${xt}" x2="${xt}" y1="${top - 6}" y2="${h - 24}"/>`;
-      s += `<text x="${xt}" y="${h - 8}" text-anchor="middle">${t}\u00d7</text>`;
-    });
-    s += `<text class="goal-label" x="${(X(GOAL) + 5).toFixed(1)}" y="${top - 10}">1.5\u00d7</text></g>`;
-
-    let y = top;
-    sections.forEach((sec) => {
-      if (sec.title) {
-        y += headH;
-        s += `<text class="crate-label" x="8" y="${y - 7}">${esc(sec.title)}</text>`;
-        if (sec.meta) s += `<text class="crate-meta" x="${L - 12}" y="${y - 7}" text-anchor="end">${esc(sec.meta)}</text>`;
-      }
-      sec.rows.forEach((r) => {
-        const cy = y + rowH / 2;
-        const i = rows.indexOf(r);
-        const label = grouped ? r.label : `${r.crate} / ${r.label}`;
-        const shortLabel = label.length > 42 ? label.slice(0, 40) + "\u2026" : label;
-        const xNow = X(r.ratio);
-        const t = tier(r.ratio);
-        const dotColor = tierColor(r.ratio);
-        s += `<g class="row" tabindex="0" data-i="${i}" role="button" aria-label="${esc(r.crate)} ${esc(r.label)}: ${x2(r.ratio)}">`;
-        s += `<rect class="hit" x="0" y="${y}" width="${W}" height="${rowH}"/>`;
-        s += `<text class="rowlabel" x="${L - 12}" y="${cy + 4}" text-anchor="end">${esc(shortLabel)}</text>`;
-        if (r.before != null) {
-          const xBef = X(r.before);
-          s += `<line x1="${xBef.toFixed(1)}" x2="${xNow.toFixed(1)}" y1="${cy}" y2="${cy}" stroke="var(--ink-3)" stroke-width="1.5"/>`;
-          s += `<circle cx="${xBef.toFixed(1)}" cy="${cy}" r="3.6" fill="var(--bg)" stroke="var(--ink-3)" stroke-width="1.5"/>`;
-        }
-        s += `<circle cx="${xNow.toFixed(1)}" cy="${cy}" r="4.6" fill="${dotColor}" stroke="var(--bg)" stroke-width="1.2"/>`;
-        const xMax = Math.max(xNow, r.before != null ? X(r.before) : xNow);
-        const tx = Math.min(xMax + 10, W - R + 8);
-        s += `<text x="${tx.toFixed(1)}" y="${cy + 4}" class="ratio-text${t === "pass" ? "" : " " + t}">${r.ratio > hi ? "\u2192 " : ""}${x2(r.ratio)}</text>`;
-        s += `</g>`;
-        y += rowH;
-      });
-    });
-    s += `</svg>`;
-    $("#race-chart").innerHTML = s;
-
-    document.querySelectorAll("#race-chart .row").forEach((g) => {
-      const r = rows[+g.dataset.i];
-      const deltaStr = r.before != null ? `<br>${x2(r.before)} \u2192 ${x2(r.ratio)}` : "";
-      const html = `${esc(r.crate)} / ${esc(r.label)}<br>${x2(r.ratio)} vs ${esc(r.ref_lib)} (${time(r.ours_us)} vs ${time(r.ref_us)})${deltaStr}`;
-      g.addEventListener("mouseenter", (e) => showTip(e, html));
-      g.addEventListener("mousemove", moveTip);
-      g.addEventListener("mouseleave", hideTip);
-      g.addEventListener("click", () => openDetail(r));
-      g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDetail(r); } });
+  // Nothing matches: say so, and give a way back.
+  function empty(box) {
+    box.innerHTML = `<div class="empty-state"><p>No race matches this search.</p><button type="button" class="btn">Show all races</button></div>`;
+    box.querySelector("button").addEventListener("click", () => {
+      $("#search-input").value = searchQuery = "";
+      $("#status-filter").value = statusFilter = "all";
+      $("#group-chips .chip").click();
     });
   }
 
+  function drawChart(vis) {
+    const box = $("#race-chart");
+    if (!vis.length) return empty(box);
+    const lo = 0.24, hi = 60;
+    const X = (v) => (100 * (Math.log10(Math.min(Math.max(v, lo), hi)) - Math.log10(lo))) / (Math.log10(hi) - Math.log10(lo));
+    const one = X(1);
+    const row = (r) => {
+      const i = rows.indexOf(r), t = tier(r.ratio), x = X(r.ratio);
+      const was = r.before != null && Math.abs(X(r.before) - x) > 0.7 ? `<i class="was" style="left:${X(r.before).toFixed(2)}%"></i>` : "";
+      return `<button type="button" class="row ${t}" data-i="${i}" aria-label="${esc(r.crate)} ${esc(r.label)}: ${x2(r.ratio)}">` +
+        `<span class="label">${esc(sortMode === "crate" ? r.label : r.crate + " " + r.label)}</span>` +
+        `<span class="track"><i class="bar" style="left:${Math.min(one, x).toFixed(2)}%;width:${Math.max(0.4, Math.abs(x - one)).toFixed(2)}%"></i>${was}</span>` +
+        `<span class="val">${x2(r.ratio)}</span></button>`;
+    };
+    const axis = `<div class="chart-axis" aria-hidden="true"><div>` +
+      [[0.5, "half"], [1, "same speed"], [3, "3\u00d7"], [10, "10\u00d7"], [30, "30\u00d7"]].map(([v, n]) => `<i style="left:${X(v).toFixed(2)}%">${n}</i>`).join("") + `</div></div>`;
+    let body;
+    if (sortMode === "crate") {
+      const names = Object.keys(D.crates).filter((n) => vis.some((r) => r.crate === n));
+      body = names.map((n) => `<h2>${esc(D.crates[n].job)} <small>${esc(n)}, against ${esc(D.crates[n].replaces)}</small></h2>` +
+        vis.filter((r) => r.crate === n).sort((a, b) => b.ratio - a.ratio).map(row).join("")).join("");
+    } else body = vis.map(row).join("");
+    box.style.setProperty("--one", one.toFixed(2) + "%");
+    box.innerHTML = axis + body;
+  }
+  if ($("#race-chart")) {
+    const box = $("#race-chart");
+    const at = (e) => { const g = e.target.closest(".row"); return g && rows[+g.dataset.i]; };
+    box.addEventListener("click", (e) => { const r = at(e); if (r) openDetail(r); });
+    box.addEventListener("mousemove", (e) => { const r = at(e); if (r) showTip(e, raceTip(r)); else hideTip(); });
+    box.addEventListener("mouseleave", hideTip);
+  }
+
   function drawTable(vis) {
-    if (!vis.length) {
-      $("#race-table").innerHTML = `<div class="empty-state">NO MATCHING ROWS</div>`;
-      return;
-    }
+    if (!vis.length) return empty($("#race-table"));
     $("#race-table").innerHTML =
-      `<table><thead><tr><th>Crate</th><th>Race</th><th>Ref</th><th class="num">Ours</th><th class="num">Ref</th><th class="num">Before</th><th class="num">Speedup</th></tr></thead><tbody>` +
+      `<table><thead><tr><th>Part</th><th>Race</th><th>Against</th><th class="num">pdfc</th><th class="num">The other</th><th class="num">Before tuning</th><th class="num">Speed</th></tr></thead><tbody>` +
       vis
         .map((r) => {
           const i = rows.indexOf(r);
           const t = tier(r.ratio);
           const cls = t === "pass" ? "ratio-good" : t === "mid" ? "ratio-mid" : "ratio-bad";
-          return `<tr data-i="${i}" tabindex="0"><td class="crate-cell">${esc(r.crate)}</td><td class="mono">${esc(r.label)}</td><td class="muted mono">${esc(r.ref_lib)}</td><td class="num">${time(r.ours_us)}</td><td class="num">${time(r.ref_us)}</td><td class="num muted">${r.before != null ? x2(r.before) : "\u2013"}</td><td class="num ${cls}">${x2(r.ratio)}</td></tr>`;
+          return `<tr data-i="${i}" tabindex="0"><td class="mono">${esc(r.crate)}</td><td class="mono">${esc(r.label)}</td><td class="muted mono">${esc(r.ref_lib)}</td><td class="num">${time(r.ours_us)}</td><td class="num">${time(r.ref_us)}</td><td class="num muted">${r.before != null ? x2(r.before) : "\u2013"}</td><td class="num ${cls}">${x2(r.ratio)}</td></tr>`;
         })
         .join("") +
       `</tbody></table>`;
@@ -496,36 +452,30 @@
   function openDetail(r) {
     const c = D.crates[r.crate] || {};
     const maxT = Math.max(r.ours_us, r.ref_us);
-    const bar = (label, us, color) =>
-      `<div class="barrow"><span>${esc(label)}</span><span class="track"><span class="fill" style="display:block;width:${Math.max(1.5, (100 * us) / maxT)}%;background:${color}"></span></span><span class="val">${time(us)}</span></div>`;
+    const bar = (label, us, cls) =>
+      `<div class="barrow"><span>${esc(label)}</span><span><span class="fill ${cls}" style="width:${Math.max(0.6, (100 * us) / maxT)}%"></span></span><span class="val">${time(us)}</span></div>`;
     const t = tier(r.ratio);
-    const status =
-      t === "pass"
-        ? `<span class="tag good">\u2265 1.5\u00d7</span>`
-        : t === "mid"
-        ? `<span class="tag mid">1\u20131.5\u00d7</span>`
-        : `<span class="tag warn">&lt; 1\u00d7</span>`;
     const others = rows.filter((o) => o.crate === r.crate).sort((a, b) => b.ratio - a.ratio);
     const benchCmd = `cargo bench --locked -p pdfc-bench --features industry-refs --bench ${r.bench}`;
 
-    $("#detail-kicker").textContent = `${r.crate.toUpperCase()} / ${(c.job || "").toUpperCase()}`;
+    $("#detail-kicker").textContent = c.job || r.crate;
     let html = `<div class="detail">`;
     html += `<h3 id="detail-title">${esc(r.label)}</h3>`;
-    html += `<div class="speed-row"><span class="speed">${x2(r.ratio)}</span><span class="mono muted">vs ${esc(r.ref_lib)}</span>${status}</div>`;
-    html += `<div class="bars">${bar("pdf-common", r.ours_us, "var(--ink)")}${bar(r.ref_lib, r.ref_us, "var(--ink-3)")}</div>`;
-    if (r.before != null) html += `<p class="mono" style="font-size:12px">BEFORE: ${x2(r.before)} \u2192 NOW: ${x2(r.ratio)}${r.apple != null ? ` / APPLE M2: ${x2(r.apple)}` : ""}</p>`;
-    if (r.note) html += `<div class="callout"><h4 style="margin-top:0">Note</h4><p style="margin-bottom:0">${esc(r.note)}</p></div>`;
-    if (r.parked) html += `<div class="callout ${t === "mid" ? "mid" : "warn"}"><h4 style="margin-top:0;color:${t === "mid" ? "var(--mid)" : "var(--fail)"}">Why under 1.5\u00d7</h4><p style="margin-bottom:0">${esc(r.parked)}</p></div>`;
-    if (c.how) html += `<h4>Optimization</h4><p>${esc(c.how)}</p>`;
-    if (c.upstream) html += `<h4>${esc(c.upstream_name || "Upstream benchmark")}</h4><p>${esc(c.upstream)}</p>`;
+    html += `<div class="speed-row"><span class="speed${t === "fail" ? " fail" : ""}">${x2(r.ratio)}</span><span>the speed of ${esc(r.ref_lib)}</span></div>`;
+    html += `<div class="bars">${bar(r.crate, r.ours_us, "ours")}${bar(r.ref_lib, r.ref_us, "")}</div>`;
+    if (r.before != null) html += `<p>It was ${x2(r.before)} before tuning.${r.apple != null ? ` On an Apple M2 it is ${x2(r.apple)}.` : ""}</p>`;
+    if (r.note) html += `<div class="callout"><h4>Note</h4><p>${esc(r.note)}</p></div>`;
+    if (r.parked) html += `<div class="callout"><h4>Why under 1.5\u00d7</h4><p>${esc(r.parked)}</p></div>`;
+    if (c.how) html += `<h4>What made it faster</h4><p>${esc(c.how)}</p>`;
+    if (c.upstream) html += `<h4>${esc(c.upstream_name ? `Measured with ${c.upstream_name}` : "On its own tests")}</h4><p>${esc(c.upstream)}</p>`;
     if (others.length > 1) {
-      html += `<h4>${esc(r.crate)} (${others.length} races)</h4><div class="siblings">` +
+      html += `<h4>All ${others.length} races of ${esc(r.crate)}</h4><div class="siblings">` +
         others.map((o) => `<a href="#${encodeURIComponent(o.id)}" class="sib-link${o.id === r.id ? " active" : ""}" data-i="${rows.indexOf(o)}"><span>${esc(o.label)}</span><span>${x2(o.ratio)}</span></a>`).join("") +
         `</div>`;
     }
     const addCmd = `cargo add ${r.crate}`;
-    html += `<div class="cmd-bar"><code>${esc(addCmd)}</code><button type="button" class="bracket-btn" data-copy="${esc(addCmd)}">[COPY]</button></div>`;
-    html += `<div class="cmd-bar"><code>${esc(benchCmd)}</code><button type="button" class="bracket-btn" data-copy="${esc(benchCmd)}">[COPY]</button></div>`;
+    html += `<div class="cmd"><code>${esc(addCmd)}</code><button type="button" class="btn btn-copy" data-copy="${esc(addCmd)}">Copy</button></div>`;
+    html += `<div class="cmd"><code>${esc(benchCmd)}</code><button type="button" class="btn btn-copy" data-copy="${esc(benchCmd)}">Copy</button></div>`;
     html += `</div>`;
 
     $("#detail-body").innerHTML = html;
@@ -540,7 +490,7 @@
   dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
 
   // ---------- video players ----------
-  // The film and the race reel always start by themselves, silently, and can be paused.
+  // The film always starts by itself, silently, and can be paused.
   // Workers static assets answer Range requests with the whole file, which Safari
   // refuses to play as video, so each file is fetched once and played from a blob.
   function wirePlayers() {
@@ -581,7 +531,7 @@
       video.addEventListener("seeked", mark);
 
       const label = () => {
-        toggle.textContent = me.wanted ? "[PAUSE]" : "[PLAY]";
+        toggle.dataset.on = me.wanted; // the icon follows this
         toggle.setAttribute("aria-label", toggle.getAttribute("aria-label").replace(/^\w+/, me.wanted ? "Pause" : "Play"));
       };
       me.sync = () => {
@@ -608,7 +558,8 @@
         sound.hidden = false;
         sound.addEventListener("click", () => {
           video.muted = !video.muted;
-          sound.textContent = video.muted ? "[SOUND ON]" : "[SOUND OFF]";
+          sound.dataset.on = !video.muted;
+          sound.setAttribute("aria-label", video.muted ? "Turn the sound on" : "Turn the sound off");
           if (!video.muted) start(0);
         });
       }
@@ -628,7 +579,8 @@
   // Init
   // The home page and races.html share this file, so draw only what the page holds.
   if ($("#hero-swarm")) drawHeroSwarm();
-  if ($("#race-merge")) drawReel();
+  if ($("#strips")) drawStrips();
+  if ($("#stage")) wireJobs();
   if ($("#cards")) drawCards();
   if ($("#race-chart")) renderBenchmarks();
   wirePlayers();
