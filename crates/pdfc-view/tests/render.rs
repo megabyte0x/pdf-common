@@ -200,6 +200,44 @@ fn refining_closes_seams() {
     }
 }
 
+// Tiles much smaller than a pixel, turned and one inside of the other, give
+// the color of what they cover on average.
+#[test]
+fn refined_small_tiles_keep_their_color() {
+    let outer = "/Pattern cs /Q scn 0 0 3 3 re f";
+    let inner = "0 0 1 rg 0 0 0.35 0.7 re f";
+    let tile = |step: f64, matrix: &str, resources: &str, content: &str| {
+        format!(
+            "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 {step} {step}] \
+             /XStep {step} /YStep {step} /Matrix [{matrix}] /Resources << {resources} >> /Length {} >>\n\
+             stream\n{content}\nendstream",
+            content.len()
+        )
+    };
+    let first = tile(
+        6.0,
+        "0.8 0.6 -0.6 0.8 1.3 2.1",
+        "/Pattern << /Q 6 0 R >>",
+        outer,
+    );
+    let second = tile(0.7, "0.6 0.3 -0.3 0.6 0.4 0.7", "", inner);
+    let content = "/Pattern cs /P scn 0 0 100 100 re f";
+    let options = RenderOptions {
+        refine: Some(Duration::from_secs(60)),
+        ..RenderOptions::default()
+    };
+    let made = file("/Pattern << /P 5 0 R >>", content, &[&first, &second], true);
+    let image = draw(made, 100, &options);
+    // A quarter of the page is covered by tiles that are half blue.
+    let sum = |c: usize| -> f64 {
+        let all = image.rgb.iter().skip(c).step_by(3);
+        all.map(|v| f64::from(*v)).sum::<f64>() / 10_000.0
+    };
+    for (c, wanted) in [(0, 255.0 * 0.875), (1, 255.0 * 0.875), (2, 255.0)] {
+        assert!((sum(c) - wanted).abs() < 1.5, "{c}: {}", sum(c));
+    }
+}
+
 #[test]
 fn an_image_is_used_again() {
     let doc = Arc::new(Document::open(file("", "1 0 0 rg 10 10 30 30 re f", &[], true)).unwrap());

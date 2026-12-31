@@ -155,6 +155,10 @@ pub(crate) struct Shared {
     pub(crate) meetings: u64,
     /// A pattern inside of another is too small to paint its copies.
     pub(crate) patterns: bool,
+    /// There are meshes of colors.
+    pub(crate) meshes: bool,
+    /// What is left for textures that samples are looked up in.
+    pub(crate) texels_left: usize,
 }
 
 /// Where finished batches go.
@@ -197,6 +201,8 @@ pub(crate) struct Interp<'a, 'b> {
     marks: Vec<bool>,
     hidden: u32,
     depth: u32,
+    // Pixels here to a sample of the page: more within a pattern's texture.
+    dense: f64,
     // Whether something was blended other than normally since the last look.
     blended: bool,
     // Whether batches before this one left marks.
@@ -379,6 +385,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             marks: Vec::new(),
             hidden: 0,
             depth,
+            dense: 1.0,
             blended: false,
             marked: false,
             named: None,
@@ -394,8 +401,8 @@ impl<'a, 'b> Interp<'a, 'b> {
 
     /// An interpreter that makes a list of its own.
     fn child(&mut self, ctm: Matrix, view: Box4, clip: [f64; 4]) -> Interp<'_, 'static> {
-        let depth = self.depth + 1;
-        Interp::new(
+        let (depth, dense) = (self.depth + 1, self.dense);
+        let mut sub = Interp::new(
             self.doc.clone(),
             self.shared,
             self.layers.clone(),
@@ -406,7 +413,9 @@ impl<'a, 'b> Interp<'a, 'b> {
             view,
             clip,
             depth,
-        )
+        );
+        sub.dense = dense;
+        sub
     }
 
     /// Hands over what is left.
@@ -1442,6 +1451,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                 return Some(p.clone());
             }
             let s = Shading::load(&doc, &doc.get(&d, b"Shading"), None)?;
+            self.shared.meshes |= s.is_mesh();
             // Patterns inside a form start from the form, not from the page.
             let back = self.back.filter(|_| self.base_user == Matrix::IDENTITY);
             let back = back.map(|b| Back { then: own, ..b });
@@ -1452,7 +1462,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let Obj::Stream(s) = &p else {
             return None;
         };
-        let tile = Tile::read(&doc, s, m, self.shared.fine > 0)?;
+        let tile = Tile::read(&doc, s, m, self.shared.fine, self.dense)?;
         let color = tile.uncolored.then_some(rgb);
         self.tile(&tile, color)
     }
@@ -1477,19 +1487,20 @@ impl<'a, 'b> Interp<'a, 'b> {
                 Some(c) => c,
                 None => {
                     let at = tile.square();
-                    let list = self.tile_list(tile, at.matrix, at.view, color)?;
-                    let c = at.average(&list, tile);
+                    let list = self.tile_list(tile, (at.matrix, at.view), f64::MAX, color)?;
+                    let c = at.average(&list);
                     self.shared.tiles.put_average(average_key, c);
                     c
                 }
             };
             Paint::Shader(Arc::new(tile::Flat(c)))
         } else if plan.texture {
-            let at = tile.texture(self.view);
-            let list = self.tile_list(tile, at.matrix, at.view, color)?;
+            let at = tile.texture(&mut self.shared.texels_left);
+            let dense = tile.density(&at);
+            let list = self.tile_list(tile, (at.matrix, at.view), dense, color)?;
             Paint::Shader(Arc::new(at.placed(list, tile)))
         } else {
-            let list = self.tile_list(tile, tile.matrix, plan.cell_view, color)?;
+            let list = self.tile_list(tile, (tile.matrix, plan.cell_view), self.dense, color)?;
             Paint::Shader(Arc::new(tile.copies(list, self.view)))
         };
         self.shared.tiles.put(key, Some(paint.clone()));
@@ -1499,11 +1510,12 @@ impl<'a, 'b> Interp<'a, 'b> {
     fn tile_list(
         &mut self,
         tile: &Tile,
-        m: Matrix,
-        view: Box4,
+        (m, view): (Matrix, Box4),
+        dense: f64,
         color: Option<Rgb>,
     ) -> Option<Arc<List>> {
         let mut sub = self.child(m, view, view.map(f64::from));
+        sub.dense = dense;
         if let Some(rgb) = color {
             sub.state.fill.rgb = rgb;
             sub.state.stroke.rgb = rgb;
@@ -1863,6 +1875,16 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     /// Clips to a box in user space.
+    /// Paints only in these rectangles, in pixels.
+    pub(crate) fn only(&mut self, path: Path) {
+        let shape = ClipShape::Path {
+            path,
+            matrix: Matrix::IDENTITY,
+            even_odd: false,
+        };
+        self.add_clip(shape, self.view.map(f64::from));
+    }
+
     fn clip_box(&mut self, b: [f64; 4]) {
         self.state.touch();
         let m = self.state.ctm;
@@ -1977,6 +1999,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                 then: self.state.user,
                 ..b
             });
+            self.shared.meshes |= s.is_mesh();
             let p = Paint::Shader(Arc::new(s.placed(m, bounds, false).found_by(back)));
             self.shaded = Some((s, at, p.clone()));
             p

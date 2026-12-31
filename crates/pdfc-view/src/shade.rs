@@ -183,6 +183,11 @@ impl Shading {
         })
     }
 
+    /// Whether it is painted as a whole first, as large as it shows.
+    pub(crate) const fn is_mesh(&self) -> bool {
+        matches!(self.geometry, Geometry::Mesh(_))
+    }
+
     /// Ready to paint. `matrix` goes from the shading's space to pixels and
     /// `view` is where it can be seen.
     pub(crate) fn placed(
@@ -245,6 +250,10 @@ impl Shade for Placed {
         if let Geometry::Mesh(m) = &self.shading.geometry {
             self.mesh.get_or_init(|| self.paint_mesh(m));
         }
+    }
+
+    fn by_middles(&self) -> bool {
+        true
     }
 
     fn row(&self, x: i32, y: i32, cov: &[f32], out: &mut [Px], scratch: &mut ShadeScratch) {
