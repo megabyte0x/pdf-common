@@ -108,7 +108,7 @@ svg { display: block; }
 /* ---------- sections ---------- */
 main > section { padding-top: clamp(88px, 10.5vw, 152px); }
 main > section.band { margin-top: clamp(88px, 10.5vw, 152px); padding-block: clamp(72px, 8.5vw, 124px); }
-.sec-head { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 20px 64px; align-items: end; margin-bottom: clamp(32px, 4vw, 56px); }
+.sec-head { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 20px 56px; align-items: end; margin-bottom: clamp(32px, 4vw, 56px); }
 .sec-head p { max-width: 34em; padding-bottom: 0.3em; color: var(--ink-2); }
 
 /* ---------- nine jobs, one page ---------- */
@@ -128,7 +128,7 @@ main > section.band { margin-top: clamp(88px, 10.5vw, 152px); padding-block: cla
 .job.on .job-more > p { padding-bottom: 14px; }
 .more { margin-top: 22px; }
 .stage-col { position: sticky; top: 88px; }
-.stage { position: relative; width: 100%; aspect-ratio: 680 / 600; overflow: hidden; background: #000000; box-shadow: 0 0 0 1px var(--stage-edge, transparent); }
+.stage { position: relative; width: 100%; aspect-ratio: 680 / 600; overflow: hidden; background: #000000; color: #ffffff; box-shadow: 0 0 0 1px var(--stage-edge, transparent); }
 :root[data-theme="dark"] .stage { --stage-edge: var(--rule); }
 .stage-in { position: absolute; left: 0; top: 0; width: 680px; height: 600px; transform-origin: 0 0; transform: scale(var(--s, 1)); }
 .stage-note { margin-top: 12px; font-size: 15px; color: var(--ink-2); }
@@ -152,12 +152,12 @@ main > section.band { margin-top: clamp(88px, 10.5vw, 152px); padding-block: cla
 .letters small { position: absolute; left: 0; top: 144px; font: 500 14px/1 var(--mono); }
 .card p { font-size: 14px; text-align: center; color: #555; }
 
-.wire { left: 8px; top: 40px; background: transparent; box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.75); }
+.wire { left: 40px; top: 44px; background: transparent; box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.75); }
 .wire i { position: absolute; box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.6); }
 .wire i.x { background: linear-gradient(to top right, transparent calc(50% - 0.8px), rgba(255, 255, 255, 0.5) 50%, transparent calc(50% + 0.8px)); }
-.paint { position: absolute; left: 334px; top: 126px; width: 338px; height: 434px; }
+.paint { position: absolute; left: 302px; top: 122px; width: 338px; height: 434px; }
 .paint .pg { left: 10px; top: 10px; }
-.scanline { position: absolute; left: 334px; top: 136px; width: 346px; height: 3px; background: var(--blade); opacity: 0; }
+.scanline { position: absolute; left: 302px; top: 132px; width: 348px; height: 3px; background: var(--blade); opacity: 0; }
 
 .blank { background-image: none; }
 .slice { position: absolute; background: url("media/page/page.webp") no-repeat; background-size: 328px 424px; }
