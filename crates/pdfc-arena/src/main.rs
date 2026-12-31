@@ -59,16 +59,18 @@ fn main() -> ExitCode {
             let scale = side / w.max(h);
             let px = |v: f64| (v * scale).round().max(1.0) as u32;
             (image.width, image.height) = (px(w), px(h));
-            doc.render_into(&page, &mut image, &options)?;
-            Ok((w, h))
+            let whole = doc.render_in_time(&page, &mut image, &options)?;
+            Ok((w, h, whole))
         });
         match drawn {
-            Ok((w, h)) => {
+            Ok((w, h, whole)) => {
                 println!(
-                    "{{\"paso\":\"pagina\",\"n\":{n},\"s\":{},\"pt\":[{w},{h}],\"px\":[{},{}]}}",
+                    "{{\"paso\":\"pagina\",\"n\":{n},\"s\":{},\"pt\":[{w},{h}],\"px\":[{},{}]{}}}",
                     start.elapsed().as_secs_f64(),
                     image.width,
-                    image.height
+                    image.height,
+                    // The arena's word for a page that ran out of time.
+                    if whole { "" } else { ",\"parcial\":true" }
                 );
                 let head = format!("P6\n{} {}\n255\n", image.width, image.height);
                 let saved =

@@ -4,7 +4,7 @@ ROOT = os.getcwd(); ARENA = os.path.join(ROOT, 'target/pdf-arena/arena')
 sys.path[:0] = [ARENA + '/medir', ARENA]; os.chdir(ARENA)
 import numpy as np
 import arena, reales, internet, sorpresa, types
-SEED = 77001; READERS = ['pdf-common', 'emipdf']
+SEED = 647351059; READERS = ["pdf-common"]
 t0 = time.time()
 def say(*a): print('[%d s]' % (time.time() - t0), *a, flush=True)
 def png(a):

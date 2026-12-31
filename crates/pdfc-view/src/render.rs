@@ -552,6 +552,20 @@ impl Document {
         image: &mut Bitmap,
         options: &RenderOptions,
     ) -> Result<(), Error> {
+        self.render_on(page, image, options, false).map(|_| ())
+    }
+
+    /// Like [`Document::render_into`], and tells whether all of the page is
+    /// there: `false` when [`RenderOptions::time_limit`] came first.
+    ///
+    /// # Errors
+    /// [`Error::PageSize`] when a side is zero or too large.
+    pub fn render_in_time(
+        self: &Arc<Self>,
+        page: &Page,
+        image: &mut Bitmap,
+        options: &RenderOptions,
+    ) -> Result<bool, Error> {
         self.render_on(page, image, options, false)
     }
 
@@ -590,7 +604,7 @@ impl Document {
                         [w, h].map(|v| (v * scale).round().max(1.0) as u32);
                     self.render_on(&page, &mut image, &options, true)
                 });
-                each(number, drawn.map(|()| &image));
+                each(number, drawn.map(|_| &image));
             }
         };
         std::thread::scope(|s| {
@@ -600,14 +614,15 @@ impl Document {
         });
     }
 
-    // `here` when this thread has the stack to read a page.
+    // `here` when this thread has the stack to read a page. Tells whether all
+    // of the page is there.
     fn render_on(
         self: &Arc<Self>,
         page: &Page,
         image: &mut Bitmap,
         options: &RenderOptions,
         here: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let (width, height) = (image.width, image.height);
         if width == 0 || height == 0 || width > SIDE_MAX || height > SIDE_MAX {
             return Err(Error::PageSize);
@@ -630,7 +645,7 @@ impl Document {
             self.pass(page, whole, limit, enough, options, to)
         };
         let mut rgb = std::mem::take(&mut first.rgb);
-        let mut finer = false;
+        let (mut finer, mut complete) = (false, first.complete);
         let pixels = f64::from(width) * f64::from(height);
         if let Some(more) = options.refine
             && first.complete
@@ -645,10 +660,11 @@ impl Document {
             let limit = options
                 .time_limit
                 .map(|t| (begun + t).max(Instant::now() + t / 32));
-            rgb = self.pass(page, whole, limit, u64::MAX, options, rgb).rgb;
+            let last = self.pass(page, whole, limit, u64::MAX, options, rgb);
+            (rgb, complete) = (last.rgb, last.complete);
         }
         image.rgb = rgb;
-        Ok(())
+        Ok(complete)
     }
 
     // Draws the page again with many samples in each pixel, as many as there

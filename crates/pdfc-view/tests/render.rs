@@ -642,7 +642,14 @@ fn a_long_page_stops_at_its_time_limit() {
         time_limit: Some(Duration::from_millis(300)),
         ..RenderOptions::default()
     };
-    draw(file, 100, &options);
+    let doc = Arc::new(Document::open(file).unwrap());
+    let mut image = Bitmap {
+        width: 100,
+        height: 100,
+        ..Bitmap::default()
+    };
+    let page = doc.page(1).unwrap();
+    assert!(!doc.render_in_time(&page, &mut image, &options).unwrap());
     assert!(begun.elapsed() < Duration::from_secs(20));
 }
 
