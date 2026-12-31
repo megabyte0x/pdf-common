@@ -44,7 +44,7 @@ WORK = os.path.join(ROOT, "target", "pdf-arena")
 ARENA = os.path.join(WORK, "arena")
 ENTRY = os.path.join(ROOT, "crates", "pdfc-arena", "entry")
 ARENA_URL = "https://github.com/devruso-php-caca/pdf-arena.git"
-ARENA_COMMIT = "3e543aaf1645747d1cec504ecb688acbaf247a24"
+ARENA_COMMIT = "02d1fa5a3d427e0da9ddcd521c8616f534a41b03"
 READER = "pdf-common"
 # Files of a few megabytes at most, in about the order of their cost.
 QUICK = ["babel", "oraculo", "firmamento", "enigma", "guiones", "ovillo", "cebolla", "fractal"]

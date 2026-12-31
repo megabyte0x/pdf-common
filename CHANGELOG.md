@@ -25,7 +25,7 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - `metadata::read_object_xmp` and `set_object_xmp` read and write the metadata of a single page, font, image or other object.
 - **Pairing two files page by page.** `overlay_pages` in `pdfc-ops` draws page 1 of one document over or under page 1 of another, and so on; `overlay_pairs` takes any pairs you list. When the overlay runs out of pages the rest stay as they are, or get its last page, or start again from its first. Fonts and pictures that several pages share are copied once. Links, notes and form fields of the overlaid pages are not carried over.
 - **Turning chosen pages.** `rotate_pages` in `pdfc-ops` turns some or all pages of an opened document, by an angle or to one. It takes password-protected and repaired files, which `rotate_pdf_right_angle` refuses.
-- `pdfc_view::Document::render_pages` draws many pages with one on every thread, which is quicker than one page after another. `RenderOptions::scale` draws a page at an exact scale from its upper left corner.
+- `pdfc_view::Document::render_pages` draws many pages with one on every thread, which is quicker than one page after another. `RenderOptions::scale` draws a page at an exact scale from its upper left corner. `render_in_time` tells whether the time limit cut a page short.
 - `pdfc_flate::zlib_decompress_split` unpacks one large stream on several threads, and `zlib_decompress_buffers` hands over the buffers it unpacks into, without a copy. Both are for streams of many megabytes that others wait for.
 
 ### Speed, memory and size
