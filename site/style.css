@@ -254,7 +254,7 @@ h1 {
   text-align: left;
   cursor: pointer;
 }
-.groups [data-f]:hover { background: var(--surface); }
+.groups [data-f]:not([aria-pressed="true"]):hover { background: var(--surface); }
 .groups strong { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 14px; font-weight: 600; }
 .groups [data-f] strong::after { content: "+"; color: var(--ink-3); font-weight: 400; }
 .groups span { font-size: 13px; line-height: 1.4; color: var(--ink-2); }
