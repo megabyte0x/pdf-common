@@ -4,11 +4,6 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 
 ## Unreleased
 
-### Fixed
-
-- **Merged forms: scripts follow renamed fields.** When two files have a field `Name`, a merge renames the later one to `Name-2`. The scripts, buttons and signature locks of that file now use the new name too, also where a script puts the name together while it runs. Functions that both files define get separate names, so each file's scripts keep working on its own fields. `MergeNoteKind::ScriptsNotFollowed` counts scripts that may still use an old name.
-- A merge also sees that two fields have the same name when the files write it in different encodings.
-
 ### Changed
 
 - Where a file writes full names such as `quiz.1.a` on its top-level fields, a merge now renames them at the beginning, to `quiz-2.1.a` instead of `quiz.1.a-2`, so that scripts still find `quiz.1`.
@@ -22,6 +17,8 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 
 ### Fixed
 
+- **Merged forms: scripts follow renamed fields.** When two files have a field `Name`, a merge renames the later one to `Name-2`. The scripts, buttons and signature locks of that file now use the new name too, also where a script puts the name together while it runs. Functions that both files define get separate names, so each file's scripts keep working on its own fields. `MergeNoteKind::ScriptsNotFollowed` counts scripts that may still use an old name.
+- A merge also sees that two fields have the same name when the files write it in different encodings.
 - `pdfc-view` draws these like the standard says:
   - Letters of one text object that lie on each other in different colors, or that are turned both ways, no longer show through when they are half transparent.
   - A tiling or shading pattern stays where it was set when a form uses it.
@@ -32,6 +29,8 @@ All crates share one version. Until 1.0 the API can change between versions; cha
   - A code that `/Differences` maps to `/.notdef` paints nothing and is as wide as a space.
   - The operator `v` after a closed path starts from the first point of that path.
   - CMYK without any ink is pure white, not one step darker.
+- `pdfc-view` shows Group 3 fax scans of more than 16.7 million pixels, such as A4 at 600 dpi, and the rows before the first error of a damaged one. It used to leave them white. `pdfc_ccitt::decode_rows` is the function behind it.
+- `pdfc-view` no longer runs the instructions of large TrueType fonts whose letters do not need them. Some fonts that lost a part of their data came out with crushed letters.
 
 ## 0.2.0
 
