@@ -24,7 +24,7 @@
   --accent: #00a800;
   --pass: #00a800;
   --near: #8fd48f;
-  --fail: #d93636;
+  --fail: #cc2b2b;
   --other: #b4b4b4;
 }
 :root[data-theme="dark"], .band {
