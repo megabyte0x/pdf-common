@@ -15,6 +15,13 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - `pdfc-view` converts colors with ICC profiles as other viewers do, with the darkest color of a printing profile as black. Dark CMYK pictures used to come out too light.
 - With `RenderOptions::refine`, pages that depend on blend modes such as Difference are drawn up to 17 times instead of 9, each time moved a little. That comes closer in the same time than fewer drawings with more samples.
 
+### Speed
+
+Times on an x86-64 server core; other processors gain less or nothing where a line names instructions.
+
+- `pdfc-crypto` checks signatures 1.7 to 4.5 times as fast. ECDSA and Ed25519 gained on every processor; RSA, P-256 and Ed448 gain more with the 52-bit integer instructions of AVX-512. Opening an RSA key takes a third of the time.
+- SHA-1 uses the SHA instructions of x86-64 processors (4.6 times as fast), and SHA-3 uses AVX-512 (1.7 times).
+
 ### Fixed
 
 - **Merged forms: scripts follow renamed fields.** When two files have a field `Name`, a merge renames the later one to `Name-2`. The scripts, buttons and signature locks of that file now use the new name too, also where a script puts the name together while it runs. Functions that both files define get separate names, so each file's scripts keep working on its own fields. `MergeNoteKind::ScriptsNotFollowed` counts scripts that may still use an old name.
