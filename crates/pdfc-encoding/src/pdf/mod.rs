@@ -4,6 +4,7 @@
 
 mod builtin;
 mod glyph;
+mod short;
 mod text_string;
 
 pub use builtin::BuiltinEncoding;
