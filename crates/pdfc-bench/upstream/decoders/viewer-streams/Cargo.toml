@@ -1,0 +1,22 @@
+[package]
+name = "viewer-streams"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# `decode_image`, the lenient decoders of pdfc-jpx and pdfc-jbig2 that
+# pdfc-view draws with, against hayro's decoders and the C libraries most
+# viewers use (OpenJPEG and jbig2dec, linked from /opt/refs).
+# Kept out of the main workspace.
+[workspace]
+
+[dependencies]
+pdfc-jpx = { path = "../../../../pdfc-jpx" }
+pdfc-jbig2 = { path = "../../../../pdfc-jbig2" }
+hayro-jpeg2000 = { version = "=0.6.0", default-features = false, features = ["std", "simd"] }
+hayro-jbig2 = { version = "=0.5.0", default-features = false, features = ["std", "simd"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3

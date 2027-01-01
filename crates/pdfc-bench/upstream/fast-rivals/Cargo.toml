@@ -1,0 +1,23 @@
+[package]
+name = "fast-rivals"
+description = "pdf-common against the fastest libraries for a job, where the `pdfc-bench` target is the most used one: zlib-ng, libdeflate, simdutf, AWS-LC, OpenSSL 4 and libwebp 1.6."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# Its harness and inputs.
+pdfc-bench = { path = "../.." }
+pdfc-flate = { path = "../../../pdfc-flate" }
+pdfc-encoding = { path = "../../../pdfc-encoding" }
+pdfc-crypto = { path = "../../../pdfc-crypto" }
+pdfc-webp = { path = "../../../pdfc-webp" }
+aws-lc-rs = "=1.20.0"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+
+# Kept out of the main workspace: it links C libraries from /opt.
+[workspace]

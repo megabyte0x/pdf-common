@@ -4,20 +4,24 @@ pdf-common rebuilds the libraries that PDF software depends on, in Rust, with no
 
 The goal for every crate is **1.5× faster** than that library, which means doing the same work in two-thirds of the time or less.
 
-![On Intel x86-64, 91 of 122 races now reach 1.5x, up from 55](benchmarks/x86-overview.svg)
+![Races won by at least 1.5x on Intel x86-64, in 0.1.0 and now](benchmarks/x86-overview.svg)
 
 ## Where things stand
 
 | Machine | Code | Races at 1.5× or better | Details |
 | --- | --- | --- | --- |
-| Intel Xeon, 4 vCPUs, Linux (x86-64) | before 0.1.0, 2026-12-23 | **118 of 149** | [RESULTS-x86.md](benchmarks/RESULTS-x86.md) |
+| Intel Xeon, 4 vCPUs, Linux (x86-64) | `main` `d0b475f` (0.2.0 plus three changes), 2027-01-01 | **145 of 193** | [RESULTS-x86.md](benchmarks/RESULTS-x86.md) |
 | Apple M2 Pro, macOS (arm64) | older still, 2026-12-15 | 109 of 163 | [RESULTS.md](benchmarks/RESULTS.md) |
 
-**The races have not been run again since then.** Newer code is checked against our own older code: up to 0.2.0, no benchmark here does more than 1.2% extra work. `pdfc-view` is not among the races.
+**What changed since the run of 2026-12-23** (118 of 149): 44 races were added, for work that is new since then or whose reference wasn't installed, and 29 of those reach 1.5×. Of the same 149 races, 116 reach it now. That run was on a different Xeon, and 0.1.0 was raced again on the new one: 116 of the 149 reach 1.5× now against 117 in 0.1.0, and eight rows that looked slower took the same time as in 0.1.0 when the two were run in turns. The references were updated to their newest versions.
 
-The two machines run different processors and partly different references, so their numbers aren't directly comparable. Most of this round's speed-ups use Intel vector instructions; the Apple numbers need a fresh run on a Mac before they show this work.
+Of the 193 races, 166 are faster than the reference and 27 are slower or level. Most of the slow ones are new: checking signatures, SHA-1 and SHA-3, short text strings and opening encrypted files.
 
-Every race that is still under 1.5× is listed with the measured reason in [RESULTS-x86.md](benchmarks/RESULTS-x86.md) and on the [showcase site](../site/index.html).
+**On real files:** `pdfc-view` and the other whole-file jobs are raced on 612 real PDFs in [UPSTREAM.md](benchmarks/UPSTREAM.md#whole-jobs-on-real-pdfs), which also says how many files each tool gets right.
+
+The two machines run different processors and partly different references, so their numbers aren't directly comparable. Many of the speed-ups use Intel vector instructions, and the Apple code paths have changed since; those numbers need a fresh run on a Mac.
+
+Every race that is still under 1.5× is listed in [RESULTS-x86.md](benchmarks/RESULTS-x86.md), with a note on why where we know.
 
 ## How to read a number
 
@@ -27,9 +31,9 @@ Every race that is still under 1.5× is listed with the measured reason in [RESU
 - **1×** means a tie.
 - **0.5×** means pdf-common took twice as long.
 
-Each race is one job (for example "decode this 4 MB PNG") run by both libraries on the same input. The chart below shows every race that was under 1.5× before this round or still is: the orange dot is before, the blue dot is now.
+Each race is one job (for example "decode this 4 MB PNG") run by both libraries on the same input. The chart below shows every race that was under 1.5× in 0.1.0 or is now: the orange dot is 0.1.0, the blue dot is now, both on the same machine.
 
-![Speedup per race before and after this round of work](benchmarks/x86-rows.svg)
+![Speedup per race in 0.1.0 and now](benchmarks/x86-rows.svg)
 
 ## What we race against
 
@@ -47,7 +51,7 @@ On the Linux machine, glibc's memory allocator was set to a fixed large-allocati
 
 ## Checked against the references' own benchmarks
 
-Our races are written by us, so we also ran each reworked crate through **the reference library's own benchmark**, on its own inputs. Most crates are still faster there, but often by less, and a few are slower (JPEG on tiny images, PNG on png's own corpus, JBIG2). Full results and what not to claim: [UPSTREAM.md](benchmarks/UPSTREAM.md).
+Our races are written by us, so we also ran the crates through **the reference libraries' own benchmarks**, on their own inputs. Most crates are still faster there, but often by less, and a few are slower (JPEG on tiny images, strict JBIG2, some path filling in Skia's tests). The same page compares with the fastest library for a job where that isn't the most used one: libdeflate, simdutf and OpenSSL 4.1 take away most of the lead. Full results, the list of slow spots and what not to claim: [UPSTREAM.md](benchmarks/UPSTREAM.md).
 
 ## What the speed is worth
 
@@ -60,14 +64,14 @@ The pdf-common side needs nothing but Rust. The references are system libraries 
 ```sh
 export PKG_CONFIG_PATH=/path/to/refs/lib/pkgconfig      # zlib 1.4, OpenSSL 3.5.10, FreeType 2.15.0,
 export OPENSSL_DIR=/path/to/refs                         # HarfBuzz 15.2.0, LittleCMS 2.20,
-export LD_LIBRARY_PATH=/path/to/refs/lib                 # libjpeg-turbo 3.2.1, qpdf 12.4.3
+export LD_LIBRARY_PATH=/path/to/refs/lib                 # libjpeg-turbo 3.2.2, qpdf 12.4.4
 export PDFC_PDFIUM_LIB=$PWD/target/pdfium/lib/libpdfium.so   # from scripts/fetch-pdfium.sh
 cargo bench --locked -p pdfc-bench --features industry-refs --bench png   # one group
 ```
 
 Optional extras: `tesseract` on `PATH` and `PDFC_OCR_MODEL` for OCR; `PDFC_FONT_DIR` with Arial, Times New Roman and Courier New (or metric-compatible stand-ins) for the font pages; Python with pypdfium2 for the PDFium font-page reference; Node with pdf-lib and pptxgenjs, Ghostscript and LibreOffice for the creation and Office rows. Missing references are skipped and reported.
 
-To rebuild the tables, charts and site from your own runs:
+To rebuild the tables and charts from your own runs (add `--site` for the site's race data):
 
 ```sh
 mkdir -p run1 && cargo bench ... --bench <group> > run1/<group>.log   # one log per group

@@ -1,4 +1,4 @@
-//! Industry-standard `qpdf` 12.4.3 reference operations for PDF load,
+//! Industry-standard `qpdf` 12.4.4 reference operations for PDF load,
 //! merge, rotate, size analysis, split, extract, delete and encrypt.
 
 #![allow(clippy::missing_errors_doc)]

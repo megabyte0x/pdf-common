@@ -2,7 +2,7 @@
 
 This page turns benchmark ratios into things people pay for: waiting time, server bills, battery and risk. Every number is either measured in this repo (with the file it comes from) or quoted from a public source (linked). Where we haven't measured something, we say so instead of estimating.
 
-All pdf-common measurements are from the Intel Xeon run on 2026-12-23 in [benchmarks/RESULTS-x86.md](benchmarks/RESULTS-x86.md), unless a line says otherwise. That is code from before 0.1.0.
+All pdf-common measurements are from the Intel Xeon run of 2027-01-01 in [benchmarks/RESULTS-x86.md](benchmarks/RESULTS-x86.md), unless a line says otherwise.
 
 ## 1. Less waiting
 
@@ -10,11 +10,11 @@ A speedup of 2× means the same job finishes in half the time. Some examples fro
 
 | Job | pdf-common | Industry library | Source row |
 | --- | ---: | ---: | --- |
-| Read text from a scanned page (OCR) | 0.66 s | Tesseract 1.74 s | `ocr-page-14px-sans` |
-| Encrypt a 400-page PDF with AES-256 | 3.0 ms | qpdf 26.2 ms | `encrypt-aes256/text-400p` |
-| Merge two 400-page PDFs | 3.4 ms | qpdf 11.9 ms | `merge-2x/text-400p` |
-| Decompress 4 MB of text | 2.7 ms | zlib 11.0 ms | `zlib-decompress/text-4MB` |
-| Clean 1 MB of untrusted HTML | 11.4 ms | ammonia 27.3 ms | `sanitize-article-1m` |
+| Read text from a scanned page (OCR) | 0.58 s | Tesseract 1.10 s | `ocr-page-14px-sans` |
+| Encrypt a 400-page PDF with AES-256 | 2.0 ms | qpdf 17.0 ms | `encrypt-aes256/text-400p` |
+| Merge two 400-page PDFs | 3.7 ms | qpdf 20.4 ms | `merge-2x/text-400p` |
+| Decompress 4 MB of text | 2.1 ms | zlib 8.3 ms | `zlib-decompress/text-4MB` |
+| Clean 1 MB of untrusted HTML | 8.7 ms | ammonia 20.9 ms | `sanitize-article-1m` |
 
 Measured times are for one call on one machine. Your times will differ with the processor and the input, but the ratio is what carries over best.
 
@@ -27,9 +27,9 @@ Cloud compute is billed by time:
 
 So for work that keeps a CPU busy, a call that takes half as long costs half as much compute. The per-request fee doesn't change.
 
-**Worked example (OCR).** From the row above, one core reads one page in 0.66 s with pdf-common and 1.74 s with Tesseract. That is about **5,400 pages per core-hour against about 2,070**: the same pages need roughly 38% of the CPU time. The saving on a bill depends on how much of a request is OCR versus other work, which we haven't measured.
+**Worked example (OCR).** From the row above, one core reads one page in 0.58 s with pdf-common and 1.10 s with Tesseract. That is about **6,200 pages per core-hour against about 3,270**: the same pages need roughly 52% of the CPU time. The saving on a bill depends on how much of a request is OCR versus other work, which we haven't measured.
 
-**Where the saving doesn't apply.** Some wins use more than one core at once: JPEG decoding and WebP decoding of large frames (see the notes in [RESULTS-x86.md](benchmarks/RESULTS-x86.md)). Those cut waiting time, but the total CPU time is about the same or higher, so they don't lower a bill that charges for CPU time. On one core, JPEG decoding of large images measured 0.81–1.11× against libjpeg-turbo ([UPSTREAM.md](benchmarks/UPSTREAM.md)).
+**Where the saving doesn't apply.** Some wins use more than one core at once: JPEG decoding and WebP decoding of large frames (see the notes in [RESULTS-x86.md](benchmarks/RESULTS-x86.md)). Those cut waiting time, but the total CPU time is about the same or higher, so they don't lower a bill that charges for CPU time. On one core, JPEG decoding of large images measured 0.60–0.97× against libjpeg-turbo ([UPSTREAM.md](benchmarks/UPSTREAM.md)).
 
 ## 3. Battery on phones and laptops
 

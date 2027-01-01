@@ -1,5 +1,5 @@
 #!/bin/sh
-# Times qpdf 12.4.3 and pdfc-core the way qpdf's own `performance_check`
+# Times qpdf 12.4.4 and pdfc-core the way qpdf's own `performance_check`
 # script does: wall time of the whole process, one discarded warm-up run,
 # then the mean of N runs, per input file. Two commands:
 #   load : `qpdf --show-npages in.pdf`  vs  `pdfc-core-qpdf-cli --show-npages in.pdf`

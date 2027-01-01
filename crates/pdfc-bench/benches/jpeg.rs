@@ -1,4 +1,4 @@
-//! pdfc-jpeg against libjpeg-turbo 3.2.1 (target, `industry-refs`) and jpeg-encoder (Rust context).
+//! pdfc-jpeg against libjpeg-turbo 3.2.2 (target, `industry-refs`) and jpeg-encoder (Rust context).
 #![allow(missing_docs, clippy::expect_used)]
 
 use std::hint::black_box;

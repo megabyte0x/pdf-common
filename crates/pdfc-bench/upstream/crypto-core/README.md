@@ -12,7 +12,7 @@ two scripts. Results and what they mean are in
 | `loadfloor/` | The heap allocations of one `pdfc-core` load replayed on their own, next to the real load and qpdf's load |
 
 All commands assume the pinned reference libraries in `/opt/refs` (OpenSSL
-3.5.10, qpdf 12.4.3) and an x86-64 Linux machine. Paths are relative to this
+3.5.10, qpdf 12.4.4) and an x86-64 Linux machine. Paths are relative to this
 directory.
 
 ## 1. OpenSSL's benchmark: `openssl speed`
@@ -41,7 +41,7 @@ speed/target/release/pdfc-crypto-speed md5|sha256|sha512|aes-256-cbc-decrypt N 2
 
 ## 2. qpdf's benchmark: `performance_check`
 
-qpdf 12.4.3 ships `performance_check`, a Perl script that runs the `qpdf`
+qpdf 12.4.4 ships `performance_check`, a Perl script that runs the `qpdf`
 executable on every PDF in a directory and reports the mean wall time of 20
 runs after one warm-up run. Its default corpus (the
 `qpdf/performance-test-files` repository) is not one of the fixtures this
@@ -71,9 +71,9 @@ run, and times two commands:
 accepts it too:
 
 ```sh
-perl /path/to/qpdf-12.4.3/performance_check --executable qpdf-cli/target/release/pdfc-core-qpdf-cli \
+perl /path/to/qpdf-12.4.4/performance_check --executable qpdf-cli/target/release/pdfc-core-qpdf-cli \
   --dir /tmp/pdf-fixtures --test 'no arguments'
-perl /path/to/qpdf-12.4.3/performance_check --executable /opt/refs/bin/qpdf \
+perl /path/to/qpdf-12.4.4/performance_check --executable /opt/refs/bin/qpdf \
   --dir /tmp/pdf-fixtures --test 'no arguments'
 ```
 

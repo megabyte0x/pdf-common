@@ -1,5 +1,5 @@
 //! Compare identical page programs, excluding PDF loading on both sides.
-//! Target: `PDFium` chromium/8206 (via `pdfium-render`, enabled when
+//! Target: `PDFium` chromium/8244 (via `pdfium-render`, enabled when
 //! `PDFC_PDFIUM_LIB` is set). Rust context: `lopdf` / `lopdf + tiny-skia`.
 #![allow(clippy::expect_used, clippy::print_stdout)]
 use lopdf::{Document as Reference, content::Content};

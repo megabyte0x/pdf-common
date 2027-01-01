@@ -1,4 +1,4 @@
-//! pdfc-core / pdfc-ops against qpdf 12.4.3 (target, `industry-refs`) and lopdf 0.48 (Rust context).
+//! pdfc-core / pdfc-ops against qpdf 12.4.4 (target, `industry-refs`) and lopdf 0.48 (Rust context).
 #![allow(missing_docs, clippy::expect_used)]
 
 use std::hint::black_box;

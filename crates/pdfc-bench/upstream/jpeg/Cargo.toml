@@ -1,4 +1,4 @@
-# tjbench's method (libjpeg-turbo 3.2.1, src/tjbench.c) applied to
+# tjbench's method (libjpeg-turbo 3.2.2, src/tjbench.c) applied to
 # pdfc-jpeg, so its numbers line up with upstream's own benchmark. Its own
 # workspace: it is not part of the pdf-common build.
 [package]

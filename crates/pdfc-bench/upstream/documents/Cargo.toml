@@ -1,0 +1,24 @@
+[package]
+name = "pdfc-docs"
+description = "Whole-file jobs (draw, read text, merge, split, rotate, compress, encrypt) on real PDFs: pdf-common beside other libraries, in process, and as a command to time beside other programs."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+pdfc-core = { path = "../../../pdfc-core" }
+pdfc-ops = { path = "../../../pdfc-ops" }
+pdfc-text = { path = "../../../pdfc-text" }
+pdfc-view = { path = "../../../pdfc-view" }
+pdfc-compress = { path = "../../../pdfc-compress" }
+hayro = { version = "=0.10.0", features = ["embed-fonts", "embed-cmaps"] }
+pdfium-render = { version = "=0.9.8", default-features = false, features = ["pdfium_latest", "thread_safe"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+
+# A standalone workspace: this harness is not part of pdf-common's workspace.
+[workspace]

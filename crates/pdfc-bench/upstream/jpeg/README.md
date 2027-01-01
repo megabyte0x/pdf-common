@@ -1,4 +1,4 @@
-# pdfc-jpeg against libjpeg-turbo's own benchmark (`tjbench` 3.2.1)
+# pdfc-jpeg against libjpeg-turbo's own benchmark (`tjbench` 3.2.2)
 
 `tjbench` is the benchmark that ships with libjpeg-turbo (`src/tjbench.c`).
 For each test it runs the operation back to back for a warm-up period, then
@@ -39,15 +39,15 @@ Differences that remain, by design of the two libraries:
 ## Commands
 
 ```sh
-# libjpeg-turbo 3.2.1, built from its release tarball (tjbench is built with it)
+# libjpeg-turbo 3.2.2, built from its release tarball (tjbench is built with it)
 export PATH=/opt/refs/bin:$PATH LD_LIBRARY_PATH=/opt/refs/lib
-tjbench 2>&1 | head -3        # usage text of 3.2.1
+tjbench 2>&1 | head -3        # usage text of 3.2.2
 
 cd crates/pdfc-bench/upstream/jpeg
 cargo build --release          # its own workspace; std-only except jpeg-encoder for make-inputs
 mkdir -p /tmp/jpeg-inputs && target/release/make-inputs /tmp/jpeg-inputs
 sha256sum /tmp/jpeg-inputs/*  # compare with the table above
-./run.sh /path/to/libjpeg-turbo-3.2.1 /tmp/jpeg-inputs 3 > run.txt
+./run.sh /path/to/libjpeg-turbo-3.2.2 /tmp/jpeg-inputs 3 > run.txt
 python3 summarize.py run.txt
 ```
 

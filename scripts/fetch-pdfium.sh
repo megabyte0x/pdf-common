@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Downloads and verifies PDFium chromium/8206 from bblanchon/pdfium-binaries
+# Downloads and verifies PDFium chromium/8244 from bblanchon/pdfium-binaries
 # and unpacks the library into target/pdfium/.
 #
 # Usage:
 #   scripts/fetch-pdfium.sh            # auto-detect current platform
 #   scripts/fetch-pdfium.sh all        # fetch both mac-arm64 and linux-x64
 
-RELEASE="chromium/8206"
+RELEASE="chromium/8244"
 BASE_URL="https://github.com/bblanchon/pdfium-binaries/releases/download/${RELEASE}"
 OUT_DIR="target/pdfium"
 
-SHA_MAC_ARM64="ff8b91a67548f723170700a4b6ca68d4facf40c12996b503f33b7a8b440fbc45"
-SHA_LINUX_X64="d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89"
+SHA_MAC_ARM64="507d694c4da611fd9209459644ec85742db0f134baed0fd547f349fa55b334e7"
+SHA_LINUX_X64="ad5d71bf468039425f6022ddcb1e4e30059dba4f5b72c65a22cd1f9b4d9aff44"
 
 sha256_file() {
     if command -v shasum >/dev/null 2>&1; then

@@ -1,4 +1,4 @@
-//! The subset of the `qpdf` command line that qpdf 12.4.3's `performance_check`
+//! The subset of the `qpdf` command line that qpdf 12.4.4's `performance_check`
 //! script and `run-qpdf-perf.sh` use, implemented with `pdfc-core`:
 //!
 //! * `--help=all`: prints nothing (so `performance_check` drops

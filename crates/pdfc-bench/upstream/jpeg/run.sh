@@ -4,7 +4,7 @@
 #   <bench input dir> holds letter.ppm (the jpeg bench's 1700x2200 page) and
 #   the jpeg_decode bench's files: baseline-420.jpg, gray.jpg,
 #   progressive-420.jpg (see README.md).
-# tjbench must be the 3.2.1 build on PATH; LD_LIBRARY_PATH must find its
+# tjbench must be the 3.2.2 build on PATH; LD_LIBRARY_PATH must find its
 # libturbojpeg. Each run: 1 s warm-up, 3 s timed, one thread.
 set -eu
 SRC=$1

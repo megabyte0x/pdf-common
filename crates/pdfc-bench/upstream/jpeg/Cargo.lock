@@ -10,15 +10,15 @@ checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
 
 [[package]]
 name = "pdfc-flate"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "pdfc-jpeg"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "pdfc-png"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pdfc-flate",
 ]
