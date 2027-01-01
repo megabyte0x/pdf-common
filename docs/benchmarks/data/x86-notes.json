@@ -51,5 +51,8 @@
  },
  "render/images-icc-transparency/pdfc-render": {
   "note": "4 of 501,000 pixels differ by one level from 0.2.0."
+ },
+ "png-decode/rgb8-photo-interlaced/pdfc-png": {
+  "parked": "Right at the line: 1.44-1.60x across three runs, 1.62x the night before. Our time did not grow."
  }
 }

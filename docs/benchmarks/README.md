@@ -2,7 +2,7 @@
 
 Start with the plain-language guide: [../BENCHMARKS.md](../BENCHMARKS.md). This page holds the charts.
 
-## Intel Xeon, Linux x86-64 (2027-01-01, `main` `d0b475f`)
+## Intel Xeon, Linux x86-64 (2027-01-01, `main` `6110ff6`)
 
 Speedup = reference time ÷ pdf-common time. The target is 1.5×. Tables: [RESULTS-x86.md](RESULTS-x86.md). The references' own benchmarks: [UPSTREAM.md](UPSTREAM.md).
 
