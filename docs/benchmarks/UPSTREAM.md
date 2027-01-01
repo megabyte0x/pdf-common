@@ -37,7 +37,18 @@ Whole files against pdfblood 0.7.1, on 37 to 49 of the 200 Ubuntu files, best of
 
 Reading the text uses the new `TextReader`, which reads a font once for the whole file. What comes out is the same as before, so the shares of right pages below still hold. What holds the other jobs back is compressing the rewritten objects, which is now about as fast as libdeflate, and one allocation for every name, string and list of a file.
 
-Splitting still has a weak spot: where all pages share one list of pictures, each page file gets all of them. One file of 14 MB with 153 pages becomes 2 GB, against 24 MB with pdfblood.
+Splitting had a weak spot until the change after `840130d`: where all pages share one list of pictures, each page file got all of them. Now a page file keeps what its content names:
+
+| Split into pages, 195 of the 200 Ubuntu files | At `840130d` | After | pdfblood 0.7.1 |
+| --- | ---: | ---: | ---: |
+| Size of all page files | 3,825 MB | 1,312 MB | 1,308 MB |
+| A file of 14 MB with 153 pages (`massxpert2-doc`) | 2,060 MB, 667 ms | 24 MB, 45 ms | 24 MB, 56 ms |
+| A file with 63 pages (`previsat`) | 452 MB | 9.8 MB | 10.5 MB |
+| Time against pdfblood: total, typical | 1.17×, 1.29× | 1.29×, 1.23× | |
+
+Times are of whole programs on one core, best of 3, on another day than the table above. Finding out what a page uses means unpacking its content, so an ordinary file splits more slowly than before: by 5% as a program, and by 10% (14% typically) inside one process. Pages with large drawings lose the most, such as 2 to 19 ms for 31 of them. What is left of the difference in size is mostly content that the source stores unpacked: pdfblood packs it, and we copy it as it is.
+
+The 16,818 page files of the 605 test files that split, and 23,310 more parts (three pages each, and files with unused resources added), draw the same as before the change in MuPDF and PDFium, apart from rounding in MuPDF, and have the same text.
 
 ## The references' own benchmarks
 
