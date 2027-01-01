@@ -398,9 +398,11 @@ mod tests {
     #[test]
     fn both_powers_agree() {
         let mut rng = crate::test_util::Rng(7);
+        // 1088 and 1920 bits leave no room in 64-bit limbs and little in
+        // limbs of 52 bits.
         for bits in [
-            1024usize, 1025, 1039, 1663, 2047, 2048, 2049, 2078, 2079, 3072, 3073, 3326, 3327,
-            4095, 4096, 4097,
+            1024usize, 1025, 1039, 1088, 1663, 1920, 2047, 2048, 2049, 2078, 2079, 3072, 3073,
+            3326, 3327, 4095, 4096, 4097,
         ] {
             for pattern in 0..3 {
                 let len = bits.div_ceil(8);
@@ -422,10 +424,10 @@ mod tests {
                 let mut bases = vec![vec![0; n.len()], largest.clone()];
                 largest[0] ^= 2;
                 bases.push(largest);
-                for round in 0..6 {
+                for round in 0..24 {
                     let limb = |_| match rng.next() {
-                        bits if round >= 3 && bits % 4 == 0 => 0,
-                        bits if round >= 3 && bits % 4 == 1 => u64::MAX,
+                        bits if round >= 12 && bits % 4 == 0 => 0,
+                        bits if round >= 12 && bits % 4 == 1 => u64::MAX,
                         bits => bits,
                     };
                     let base: Vec<u64> = (0..n.len()).map(limb).collect();
@@ -440,6 +442,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Before its last subtraction this result has one bit more than the
+    /// modulus, which fills its 64-bit limbs.
+    #[test]
+    fn a_result_may_be_longer_than_the_modulus_at_first() {
+        const ONES: u64 = u64::MAX;
+        let key = RsaPublicKey::new(&[0xff; 128], &[3]).unwrap();
+        let mut base = vec![ONES; 16];
+        (base[6], base[8], base[9], base[10]) = (0, 0xb05a_62e1_fe31_19c7, 0, 0);
+        let power = key.power(&base);
+        assert_eq!(power[..3], [0, ONES, 0]);
+        assert_eq!(power, key.power_portable(&base));
     }
 
     #[test]

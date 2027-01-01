@@ -107,9 +107,12 @@ impl Power {
                 _ => self.power::<10>(&base, exponent),
             }
         };
-        let mut out = join(&power, modulus.limbs());
-        // Below 2n: see `product`.
-        if bigint::compare(&out, modulus.value()) != Ordering::Less {
+        // Below 2n (see `product`), which can take one bit more than n has
+        // limbs for.
+        let limbs = modulus.limbs();
+        let mut out = join(&power, limbs + 1);
+        let above = out.pop() != Some(0);
+        if above || bigint::compare(&out, modulus.value()) != Ordering::Less {
             bigint::sub_assign(&mut out, modulus.value());
         }
         out
