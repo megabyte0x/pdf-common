@@ -199,4 +199,4 @@ These all start from a wheel or a system package for each job, and the usual tro
 
 ### Size
 
-The Linux x86-64 wheel is 6.3 MB, with the fonts and tables for drawing pages without embedded fonts. For comparison, on January 1, 2027: pikepdf 3.0 MB, pypdfium2 4.1 MB, tesserocr 5.6 MB and PyMuPDF 69 MB.
+A wheel is 5.7 to 6.4 MB, with the fonts and tables for drawing pages without embedded fonts. For comparison, on January 1, 2027: pikepdf 3.0 MB, pypdfium2 4.1 MB, tesserocr 5.6 MB and PyMuPDF 69 MB.

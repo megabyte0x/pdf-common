@@ -6,7 +6,7 @@ name: Python
 
 on:
   push:
-    branches: [main, claude/meg-168-python-package-jexipf]
+    branches: [main]
   pull_request:
   merge_group:
   workflow_dispatch:
