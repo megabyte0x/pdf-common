@@ -174,7 +174,7 @@ pub(crate) mod p256 {
 
     pub(crate) type Element = Lanes<5>;
 
-    /// Products of tight factors below 2^257.1, loose and below 2^256.3.
+    /// Products of tight factors below 2^257.1, loose and below 2^256.4.
     #[inline]
     #[target_feature(enable = "avx512f,avx512vl,avx512ifma,avx2")]
     pub(crate) fn mul(a: &Element, b: &Element) -> Element {
@@ -276,8 +276,9 @@ pub(crate) mod p448 {
         limbs!(|index| c[index + 9])
     }
 
-    /// The same numbers modulo p in tight limbs, above 0 and below 2^453,
-    /// from loose ones between -2^451 and 2^452.
+    /// The same numbers modulo p in tight limbs, above 0 and below 2^454,
+    /// from loose ones between -2^451 and 2^453.5. Below 2^453 from ones
+    /// below 2^452, such as a product.
     #[inline]
     #[target_feature(enable = "avx512f,avx512vl,avx512ifma,avx2")]
     pub(crate) fn tight(mut a: Element) -> Element {
