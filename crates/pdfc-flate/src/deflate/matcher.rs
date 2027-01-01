@@ -204,15 +204,15 @@ impl<const LINKS: usize> Chains<LINKS> {
                 }
             }
         }
-        let mut links = [candidates.chain; LINKS];
-        let mut next_link = LINKS - 1;
+        let mut candidate = candidates.chain;
+        // The link after `candidate`, where the one before it holds both.
+        let mut cached = None;
         let reach = pos.min(DISTANCE_MAX);
         let mut last_dist = 0;
         // What a longer match has as the four bytes that end at index `best`.
         let mut tail = load_u32(data, pos + best - 3);
         // Every link must lead strictly farther back than the one before.
         for _ in 0..search.max_chain.max(1) {
-            let candidate = links[next_link];
             let dist = (pos as u32).wrapping_sub(candidate) as usize;
             if dist <= last_dist || dist > reach {
                 break;
@@ -235,11 +235,15 @@ impl<const LINKS: usize> Chains<LINKS> {
                     tail = load_u32(data, pos + best - 3);
                 }
             }
-            next_link += 1;
-            if next_link == LINKS {
-                links = self.prev[candidate as usize & self.prev_mask];
-                next_link = 0;
-            }
+            candidate = if let Some(link) = cached.take() {
+                link
+            } else {
+                let links = self.prev[candidate as usize & self.prev_mask];
+                if LINKS == 2 {
+                    cached = Some(links[1]);
+                }
+                links[0]
+            };
         }
         if best_dist == 0 || (best < SHORT_MATCH_LENGTH && best_dist > SHORT_MATCH_DISTANCE_MAX) {
             (0, 0)
