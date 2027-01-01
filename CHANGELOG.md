@@ -33,6 +33,7 @@ Times on an x86-64 server core; other processors gain less or nothing where a li
 - Files encrypted with RC4 or AES-128 open about twice as fast when they have many short streams. New in `pdfc-crypto` for this: `rc4::rc4_each` and `md5::digest_each` work on many messages at once.
 - `pdfc-flate` compresses at the default level up to 1.4 times as fast, and looks for the end of a block more often: streams of real PDF files come out 2 to 4% smaller, and an embedded font 14%. Text that repeats little else than words can be 3% larger than before at the same level.
 - `pdfc-png` compresses screenshots 1.3 times as fast with AVX2, with the same result.
+- `pdfc-render` converts whole images at once: a page with pictures in several ICC color spaces renders six times as fast. In pictures with a table profile about 3 colors in 100,000 round one level the other way.
 - `pdfc-color` converts pixels through ICC profiles with lookup tables 1.6 times as fast, and 8-bit Lab pixels too. The last rounding step now compares with the exact boundary between two sRGB levels.
 
 ### Fixed

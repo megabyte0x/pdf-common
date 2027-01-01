@@ -261,25 +261,11 @@ impl Samples {
             bytes,
         })
     }
-    fn value(&self, index: usize, channel: usize) -> u8 {
-        let w = self.width as usize;
-        let stride = (w * self.components * self.bits).div_ceil(8);
-        let bit = (index % w * self.components + channel) * self.bits;
-        debug_assert!(channel < self.components);
-        debug_assert!(index / w < self.height as usize);
-        let byte = self.bytes[index / w * stride + bit / 8];
-        let max = (1u16 << self.bits) - 1;
-        let raw = (u16::from(byte) >> (8 - self.bits - bit % 8)) & max;
-        raw as u8
-    }
-    fn pixel(&self, i: usize, ink: Color) -> Result<[u8; 4]> {
-        let mut raw = [0; MAX_COMPONENTS];
-        for (channel, sample) in raw[..self.components].iter_mut().enumerate() {
-            *sample = self.value(i, channel);
-        }
+    /// The straight RGBA pixel that one set of samples stands for.
+    fn color(&self, raw: &[u8], ink: Color) -> Result<[u8; 4]> {
         let color = self
             .space
-            .sample(&raw[..self.components], &self.decode, self.intent)?
+            .sample(raw, &self.decode, self.intent)?
             .to_rgba8();
         if self.stencil {
             let mut rgba = ink.to_rgba8();
@@ -289,7 +275,97 @@ impl Samples {
             Ok(color)
         }
     }
+    /// Calls `put` with the samples of each pixel, in order, and its place.
+    fn for_each_pixel<const N: usize>(
+        &self,
+        unpacked: &mut [u8; N],
+        mut put: impl FnMut(usize, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let width = self.width as usize;
+        let stride = (width * self.components * self.bits).div_ceil(8);
+        let max = ((1u16 << self.bits) - 1) as u8;
+        debug_assert!(self.components <= N);
+        debug_assert_eq!(self.bytes.len(), stride * self.height as usize);
+        for (y, row) in self.bytes.chunks_exact(stride).enumerate() {
+            let mut bit = 0;
+            for x in 0..width {
+                for sample in &mut unpacked[..self.components] {
+                    *sample = (row[bit / 8] >> (8 - self.bits - bit % 8)) & max;
+                    bit += self.bits;
+                }
+                put(y * width + x, &unpacked[..self.components])?;
+            }
+        }
+        Ok(())
+    }
+    /// Converts every pixel to straight RGBA and stores what `keep` makes of it.
+    fn convert<T: Copy + Default>(
+        &self,
+        ink: Color,
+        out: &mut [T],
+        keep: impl Fn([u8; 4]) -> T,
+    ) -> Result<()> {
+        debug_assert_eq!(out.len(), self.width as usize * self.height as usize);
+        if self.components == 1 {
+            // At most 256 colors, each converted when it first shows.
+            let mut colors = [None; 256];
+            return self.for_each_pixel(&mut [0; 1], |i, raw| {
+                let color = &mut colors[usize::from(raw[0])];
+                out[i] = match *color {
+                    Some(known) => known,
+                    None => *color.insert(keep(self.color(raw, ink)?)),
+                };
+                Ok(())
+            });
+        }
+        // Neighbors are often alike.
+        let mut last = ([0; MAX_COMPONENTS], None);
+        self.for_each_pixel(&mut [0; MAX_COMPONENTS], |i, raw| {
+            out[i] = match last {
+                (seen, Some(known)) if seen[..raw.len()] == *raw => known,
+                _ => {
+                    let color = keep(self.color(raw, ink)?);
+                    last.0[..raw.len()].copy_from_slice(raw);
+                    *last.1.insert(color)
+                }
+            };
+            Ok(())
+        })
+    }
+    /// Writes every pixel as straight RGBA.
+    fn rgba(&self, ink: Color, out: &mut [[u8; 4]]) -> Result<()> {
+        if self.bits == 8
+            && !self.stencil
+            && self
+                .space
+                .convert_bytes(&self.bytes, &self.decode, self.intent, out)?
+        {
+            return Ok(());
+        }
+        self.convert(ink, out, |color| color)
+    }
 }
+
+/// `color * alpha / 255`, rounded.
+fn premultiply([r, g, b, alpha]: [u8; 4]) -> [u8; 4] {
+    let scale = |c: u8| ((u16::from(c) * u16::from(alpha) + 127) / 255) as u8;
+    [scale(r), scale(g), scale(b), alpha]
+}
+
+/// Takes the color `matte` that the samples were blended with back out of a
+/// pixel whose alpha is not 0, and multiplies it by its alpha.
+fn without_matte([r, g, b, alpha]: [u8; 4], matte: Color) -> [u8; 4] {
+    let af = f32::from(alpha) / 255.0;
+    let unmatte = |c: u8, m: f32| (m + (f32::from(c) / 255.0 - m) / af).clamp(0.0, 1.0);
+    Color::from_rgba(
+        unmatte(r, matte.r),
+        unmatte(g, matte.g),
+        unmatte(b, matte.b),
+        af,
+    )
+    .to_premultiplied_rgba8()
+}
+
 pub(super) fn decode(
     ctx: Context<'_>,
     s: &Stream<'_>,
@@ -318,11 +394,8 @@ pub(super) fn decode(
     let matrix = Transform::new(1. / w as f32, 0., 0., -1. / h as f32, 0., 1.);
     if samples.stencil && matches!(style.source[0], PaintSource::Pattern(_)) {
         let count = w as usize * h as usize;
-        let mut data = Vec::with_capacity(count);
-        for i in 0..count {
-            let rgba = samples.pixel(i, Color::BLACK)?;
-            data.push(rgba[3]);
-        }
+        let mut data = vec![0; count];
+        samples.convert(Color::BLACK, &mut data, |color| color[3])?;
         let mask = Mask::from_gray8(w, h, data).map_err(|_| Error::Limit("image allocation"))?;
         return Ok(Image {
             content: ImageContent::PatternMask(mask),
@@ -371,41 +444,94 @@ pub(super) fn decode(
         (None, None)
     };
     let mut pixels = Pixmap::new(w, h).map_err(|_| Error::Limit("image allocation"))?;
-    for (i, pixel) in pixels
-        .data_mut()
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .enumerate()
-    {
-        let [r, g, b, a] = samples.pixel(i, ink)?;
-        let alpha = if let Some(m) = &mask {
-            m.pixel(i, ink)?[0]
-        } else {
-            a
-        };
-        let premul = if let Some(matte) = matte {
-            if alpha == 0 {
-                [0, 0, 0, 0]
+    let rgba = pixels.data_mut().as_chunks_mut::<4>().0;
+    samples.rgba(ink, rgba)?;
+    if let Some(mask) = &mask {
+        let mut alphas = vec![0; rgba.len()];
+        mask.convert(ink, &mut alphas, |color| color[0])?;
+        for (pixel, alpha) in rgba.iter_mut().zip(alphas) {
+            pixel[3] = alpha;
+        }
+    }
+    if let Some(matte) = matte {
+        for pixel in rgba {
+            *pixel = if pixel[3] == 0 {
+                [0; 4]
             } else {
-                let af = f32::from(alpha) / 255.0;
-                let unmatte = |c: u8, m: f32| (m + (f32::from(c) / 255.0 - m) / af).clamp(0.0, 1.0);
-                Color::from_rgba(
-                    unmatte(r, matte.r),
-                    unmatte(g, matte.g),
-                    unmatte(b, matte.b),
-                    af,
-                )
-                .to_premultiplied_rgba8()
-            }
-        } else {
-            Color::from_rgba8(r, g, b, alpha).to_premultiplied_rgba8()
-        };
-        pixel.copy_from_slice(&premul);
+                without_matte(*pixel, matte)
+            };
+        }
+    } else if mask.is_some() || samples.stencil {
+        for pixel in rgba {
+            *pixel = premultiply(*pixel);
+        }
     }
     Ok(Image {
         content: ImageContent::Pixels(pixels),
         quality,
         matrix,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn premultiplies_as_the_float_color_does() {
+        for color in 0..=255 {
+            for alpha in 0..=255 {
+                let expected = Color::from_rgba8(color, 255, 0, alpha).to_premultiplied_rgba8();
+                assert_eq!(premultiply([color, 255, 0, alpha]), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn samples_of_every_depth_are_read_past_the_row_padding() -> Result<()> {
+        // Two rows of three pixels: 1, 0, 1 and 0, 1, 1 in the lowest bit.
+        for bits in [1usize, 2, 4, 8] {
+            for components in [1usize, 3] {
+                let values = [[1u8, 0, 1], [0, 1, 1]];
+                let stride = (3 * components * bits).div_ceil(8);
+                let mut bytes = vec![0u8; stride * 2];
+                for (row, values) in bytes.chunks_exact_mut(stride).zip(values) {
+                    for sample in 0..3 * components {
+                        let bit = sample * bits;
+                        row[bit / 8] |= values[sample / components] << (8 - bits - bit % 8);
+                    }
+                    // Padding that must not count.
+                    let used = 3 * components * bits;
+                    for bit in used..stride * 8 {
+                        row[bit / 8] |= 128 >> (bit % 8);
+                    }
+                }
+                let space = if components == 1 {
+                    Space::Gray
+                } else {
+                    Space::Rgb
+                };
+                let samples = Samples {
+                    width: 3,
+                    height: 2,
+                    components,
+                    bits,
+                    decode: space.decode(bits, None)?,
+                    space,
+                    intent: Intent::default(),
+                    stencil: false,
+                    bytes,
+                };
+                let mut out = [[0; 4]; 6];
+                samples.rgba(Color::BLACK, &mut out)?;
+                let one = (255 / ((1u16 << bits) - 1)) as u8;
+                let expected = values.as_flattened().iter().map(|&value| {
+                    let level = value * one;
+                    [level, level, level, 255]
+                });
+                assert!(out.iter().copied().eq(expected), "{bits} bits");
+            }
+        }
+        Ok(())
+    }
 }

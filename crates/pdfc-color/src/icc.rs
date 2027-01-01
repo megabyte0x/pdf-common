@@ -1040,7 +1040,8 @@ impl IccTransform {
 
     /// Converts packed 8-bit pixels of `self.components()` bytes each to straight sRGB
     /// (three bytes per pixel). Each pixel gives the same result as [`Self::to_srgb`]
-    /// on `byte / 255` samples.
+    /// on `byte / 255` samples; a profile of tables can, for a few colors in
+    /// 100,000, round a component one level the other way.
     ///
     /// # Errors
     /// Rejects buffers unless `src.len()` is a multiple of `self.components()` and
