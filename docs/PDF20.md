@@ -538,25 +538,24 @@ tests in 63 files, gives the expected answer; 5,340 of them are in
 `PDFC_WYCHEPROOF_TSV=<folder>` runs a larger set converted with
 `crates/pdfc-crypto/tools/gen_vectors.py`.
 
-Speed, in instructions for one check of one signature (valgrind, x86-64;
-lower is better). OpenSSL 3.0 is the target reference, the Rust crates are
-context:
+Speed, as the time for one check of one signature on an Intel Xeon with
+AVX-512 ([all races](benchmarks/RESULTS-x86.md)):
 
-| Check | pdfc-crypto | OpenSSL | Rust crate |
-|---|---:|---:|---:|
-| RSA 2048, PKCS #1 v1.5, SHA-256 | 449 k | 332 k | 949 k (`rsa`) |
-| RSA 2048, PSS, SHA-256 | 488 k | 382 k | 981 k (`rsa`) |
-| ECDSA P-256 | 2.10 M | 0.87 M | 2.28 M (`p256`) |
-| ECDSA P-384 | 6.07 M | 9.02 M | |
-| Ed25519 | 1.46 M | 1.55 M | 0.33 M (`ed25519-dalek`) |
-| Ed448 | 6.45 M | 2.78 M | |
-| SHA-1, 4 MB | 92.7 M | 50.0 M | 89.7 M (`sha1`) |
-| SHA3-256, 4 MB | 195 M | 151 M | 196 M (`sha3`) |
+| Check | pdfc-crypto | OpenSSL 3.5 |
+|---|---:|---:|
+| RSA 2048, PKCS #1 v1.5, SHA-256 | 6.2 µs | 16.5 µs |
+| RSA 2048, PSS, SHA-256 | 6.9 µs | 17.9 µs |
+| ECDSA P-256 | 31 µs | 61 µs |
+| ECDSA P-384 | 215 µs | 480 µs |
+| Ed25519 | 37 µs | 84 µs |
+| Ed448 | 89 µs | 155 µs |
+| SHA-1, 4 MB | 1.70 ms | 2.07 ms |
+| SHA3-256, 4 MB | 4.98 ms | 7.29 ms |
 
-One check takes between 0.04 ms (RSA) and 0.5 ms (Ed448). The curves run
-on one big-number arithmetic for every field, where OpenSSL and
-`ed25519-dalek` have arithmetic written for one prime; that is the
-distance on P-256, Ed448 and Ed25519. SHA-1 has no SHA-extension path yet.
+RSA, P-256 and Ed448 use the 52-bit integer instructions of AVX-512 where
+the processor has them, SHA-1 its SHA instructions, and SHA-3 AVX-512.
+Without those the portable code runs, with the same results. Ed25519 and
+Ed448 have field arithmetic written for their primes.
 
 ### Verifying signatures
 
@@ -1105,9 +1104,9 @@ when the work began was counted again, old build against new
   counted; their own crates did not change, though some build on crates
   that did.
 - 34 races are new and have no "before". Against the tools people use for
-  the same job, the new code is slower in three places: signature checks
-  (up to 2.4 times OpenSSL's time, Ed25519 4.4 times behind the fastest Rust
-  crate), AES-GCM (about 5 times OpenSSL's time, which uses processor
+  the same job, the new code was slower in three places: signature checks
+  (up to 2.4 times OpenSSL's time at the time; since January 1, 2027 they
+  are faster than OpenSSL's), AES-GCM (about 5 times OpenSSL's time, which uses processor
   instructions made for it) and Brotli (about two thirds of the reference
   crate's speed). The sections on each say more.
 

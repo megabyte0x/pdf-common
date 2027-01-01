@@ -10,6 +10,35 @@ All numbers come from a Linux cloud machine (Intel Xeon at 2.30 GHz, described i
 - Against the fastest library for a job (libdeflate, simdutf, OpenSSL 4.1), most of the lead goes away.
 - On 612 real PDFs, pdf-common is faster than darkline, hayro, PDFium and MuPDF at the jobs they share, and about level with pdfblood. It gets fewer files right than darkline and pdfblood, most of all when it reads text.
 
+## After the speed work of January 1
+
+The tables below are the run at `d0b475f`. The work that followed went into the jobs where a faster library held us under 1.5×. These rows were measured again on the same machine, at `6110ff6`:
+
+| Job | Against | At `d0b475f` | At `6110ff6` (larger and smaller: our output beside theirs) |
+| --- | --- | --- | --- |
+| Decompress a content stream | libdeflate 1.27 | **0.70×** | **0.81×** |
+| Decompress streams of real PDFs | libdeflate 1.27 | 0.62–0.63× | 0.85–0.90× |
+| Compress, level 6, content stream | libdeflate 1.27 | **0.62×**, 2% larger | **0.85×**, 4% larger |
+| Compress, level 6, text | libdeflate 1.27 | **0.50×**, 8% smaller | **0.77×**, 5% smaller |
+| Compress, level 6, text | zlib-ng 2.3.3 | 1.83× | 2.77×, 4% larger |
+| UTF-16 to UTF-8, mixed text | simdutf 9.6.0 | **0.56×** | 1.58× |
+| UTF-16 to UTF-8, plain ASCII | simdutf 9.6.0 | 1.75× | 1.14–1.4×, it swings with the memory of the output |
+| AES-256-CBC decrypt, 1 MB | OpenSSL 4.1.1 | 1.33× | 1.26–1.30×, near the limit of the processor's AES units |
+
+Whole files against pdfblood 0.7.1, on 37 to 49 of the 200 Ubuntu files, best of 3, both on one core:
+
+| Job | At `4967e9d`: total, typical | At `6110ff6`: total, typical |
+| --- | --- | --- |
+| Read the text | **0.71×**, **0.86×** | 1.74×, 1.60× |
+| Merge two files | **0.97×**, 1.10× | 1.08×, 1.17× |
+| Turn the pages | 1.03×, 1.06× | 1.13×, 1.10× |
+| Split into pages | 1.10×, 1.30× | 1.24×, 1.38× |
+| Compress | 1.11×, 1.32× | 1.43×, 1.53× |
+
+Reading the text uses the new `TextReader`, which reads a font once for the whole file. What comes out is the same as before, so the shares of right pages below still hold. What holds the other jobs back is compressing the rewritten objects, which is now about as fast as libdeflate, and one allocation for every name, string and list of a file.
+
+Splitting still has a weak spot: where all pages share one list of pictures, each page file gets all of them. One file of 14 MB with 153 pages becomes 2 GB, against 24 MB with pdfblood.
+
 ## The references' own benchmarks
 
 | Crate | Reference's own benchmark | Dec 23 | Now |
@@ -117,14 +146,14 @@ Most useful to fix first, in our view. Rows named like `this` are in [RESULTS-x8
 
 1. **Reading text.** 92.0% of pages come out right, against 98.5% for darkline. Type 3 fonts alone are 806 of the 1,299 missing pages, and UTF-16 character maps another 186.
 2. **Compressing.** Ours saves 12% on average where pdfblood saves 25% and darkline 19%, and it refuses 48 of 612 files.
-3. **Decompressing and compressing streams.** libdeflate is up to 1.4× as fast to decompress and 1.6–2× as fast to compress at level 6. Nearly every PDF job includes this work.
-4. **Opening long or encrypted files.** qpdf opens a 400-page file 1.5× as fast, and one encrypted with AES-128 or RC4 1.5–2× as fast (`load/`, `load-encrypted/`), because it reads objects only when they're needed.
+3. **Decompressing and compressing streams.** libdeflate is up to 1.2× as fast to decompress and 1.2–1.3× as fast to compress at level 6. Nearly every PDF job includes this work.
+4. **Opening long or encrypted files.** qpdf opens a 400-page file 1.5× as fast, and one encrypted with RC4 1.1× as fast (`load/`, `load-encrypted/`), because it reads objects only when they're needed.
 5. **pdfc-render.** PDFium draws pages of text 3× as fast (`render/Helvetica` and the two like it). pdfc-view doesn't have this problem on real files.
-6. **Signatures and hashes.** OpenSSL checks RSA, P-256 and Ed448 signatures 1.6–2.4× as fast, and SHA-1 3.8× as fast, because ours doesn't use the processor's SHA-1 instructions. One check still takes well under a millisecond.
+6. **Hashes.** SHA-256 and MD5 are level with OpenSSL, and SHA-512 takes 1.2× as long.
 7. **JBIG2.** The strict `decode` takes 1.5× as long as hayro. `decode_image` is slower on small halftone and Huffman-coded images.
-8. **Drawing shapes.** Nested anti-aliased clips take 3× as long as in Skia and big circles 2×. Overlay blending (`blend-overlay-2000`) is 0.72× on this chip, after 2.24× on the December one; 0.1.0 is as slow here.
+8. **Drawing shapes.** Nested anti-aliased clips take 3× as long as in Skia and big circles 2×.
 9. **Tiny JPEGs.** Encoding images of about 120×96 takes up to 2× as long as in libjpeg-turbo.
-10. **Shaping Latin text.** HarfBuzz is up to 1.5× as fast with Roboto. Short text strings (`text-string-decode`) are 0.63–0.85× encoding_rs.
+10. **Shaping Latin text.** HarfBuzz is up to 1.5× as fast with Roboto.
 
 Smaller faults seen on the real files: pdfc-view draws 4 pages wrong where both judges agree, all in two of PyMuPDF's test files; 6 split files have a wrong page; 5 merged files do; and qpdf reports errors in 5 turned, 4 compressed and 6 encrypted files of ours, against none to one of darkline's.
 

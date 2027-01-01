@@ -39,6 +39,7 @@ Times on an x86-64 server core; other processors gain less or nothing where a li
 - Merging and splitting documents with many objects is up to 10% faster: looking up object ids and writing numbers cost less.
 - `pdfc-png` compresses screenshots 1.3 times as fast with AVX2, with the same result.
 - `pdfc-render` converts whole images at once: a page with pictures in several ICC color spaces renders six times as fast. In pictures with a table profile about 3 colors in 100,000 round one level the other way.
+- `pdfc-raster` asks for the memory of large pictures ahead of time when it blends them. Overlay and Multiply on 2000 by 2000 pixels took up to four times as long whenever other programs used the processor's shared cache.
 - `pdfc-color` converts pixels through ICC profiles with lookup tables 1.6 times as fast, and 8-bit Lab pixels too. The last rounding step now compares with the exact boundary between two sRGB levels.
 
 ### Fixed

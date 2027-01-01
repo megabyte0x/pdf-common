@@ -1,8 +1,8 @@
 {
  "platform": "Intel Xeon @ 2.30 GHz (family 6 model 167; AVX-512, VNNI, SHA, VAES), 4 vCPUs in a cloud VM, 15 GB RAM, Ubuntu 24.04, x86-64",
  "short": "Intel Xeon at 2.30 GHz, 4 vCPUs, Linux x86-64",
- "date": "2026-12-31 and 2027-01-01",
- "commit": "d0b475f",
+ "date": "2027-01-01",
+ "commit": "6110ff6",
  "label": "Now",
  "before_commit": "a25dfcb",
  "before_label": "0.1.0",
@@ -14,6 +14,8 @@
   "Indic shaping rows (Bengali, Devanagari, Gujarati, Gurmukhi): they use macOS system fonts.",
   "LibreOffice is Ubuntu's 24.2.7, not the 26.8.3 that REFERENCES.md names.",
   "Font pages use Liberation Sans, Serif and Mono in place of Arial, Times New Roman and Courier New, for both engines.",
-  "Fonts for the font and engines groups are the Ubuntu packages (DejaVu Sans 2.37, Inter 4.0); the pinned files named in engines.md weren't available."
+  "Fonts for the font and engines groups are the Ubuntu packages (DejaVu Sans 2.37, Inter 4.0); the pinned files named in engines.md weren't available.",
+  "26 rows keep their times from the run of the night before, at `d0b475f`, because their references were not on the machine any more: the OCR, Office and PDF/UA rows other than `ua-create`, the rows against pdf-lib, pptxgenjs and Ghostscript, and the three font pages against PDFium.",
+  "The raster rows include the change to blending that was merged together with these tables."
  ]
 }

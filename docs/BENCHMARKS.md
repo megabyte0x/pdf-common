@@ -10,12 +10,12 @@ The goal for every crate is **1.5× faster** than that library, which means doin
 
 | Machine | Code | Races at 1.5× or better | Details |
 | --- | --- | --- | --- |
-| Intel Xeon, 4 vCPUs, Linux (x86-64) | `main` `d0b475f` (0.2.0 plus three changes), 2027-01-01 | **145 of 193** | [RESULTS-x86.md](benchmarks/RESULTS-x86.md) |
+| Intel Xeon, 4 vCPUs, Linux (x86-64) | `main` `6110ff6`, 2027-01-01 | **161 of 193** | [RESULTS-x86.md](benchmarks/RESULTS-x86.md) |
 | Apple M2 Pro, macOS (arm64) | older still, 2026-12-15 | 109 of 163 | [RESULTS.md](benchmarks/RESULTS.md) |
 
-**What changed since the run of 2026-12-23** (118 of 149): 44 races were added, for work that is new since then or whose reference wasn't installed, and 29 of those reach 1.5×. Of the same 149 races, 116 reach it now. That run was on a different Xeon, and 0.1.0 was raced again on the new one: 116 of the 149 reach 1.5× now against 117 in 0.1.0, and eight rows that looked slower took the same time as in 0.1.0 when the two were run in turns. The references were updated to their newest versions.
+**What changed on January 1:** the night before, 145 of the same 193 races reached 1.5×. A day of work went into the races that had fallen or started below the line since the run of 2026-12-23. 17 of those 21 reach it now: checking signatures, short text strings, ICC table profiles, a PNG screenshot, blending, a small tagged report and a page of ICC pictures. SHA-1, SHA-3 and files encrypted with AES-128 or RC4 got 1.7 to 4.5 times as fast and stay below. One PNG race at the line fell to 1.47×, with our own time unchanged or better. Of the 149 races of December, 121 reach 1.5× now (118 then, on another Xeon).
 
-Of the 193 races, 166 are faster than the reference and 27 are slower or level. Most of the slow ones are new: checking signatures, SHA-1 and SHA-3, short text strings and opening encrypted files.
+Of the 193 races, 179 are faster than the reference and 14 are slower or level.
 
 **On real files:** `pdfc-view` and the other whole-file jobs are raced on 612 real PDFs in [UPSTREAM.md](benchmarks/UPSTREAM.md#whole-jobs-on-real-pdfs), which also says how many files each tool gets right.
 
