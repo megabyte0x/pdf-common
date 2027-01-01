@@ -6,20 +6,19 @@
 //! [`crate::rsa`] for why there is no signing here.
 
 mod curves;
+#[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+#[clippy::msrv = "1.89"]
+mod p256_lanes;
+mod point;
 
 use std::cmp::Ordering;
 use std::sync::OnceLock;
 
 use crate::CryptoError;
 use crate::bigint::{self, Modulus};
+use crate::field::{Field, LIMBS_MAX, Montgomery, Number, Prime};
 
-/// Limbs of the largest field here (P-521).
-const LIMBS_MAX: usize = 9;
-
-/// A field element or scalar: the low limbs of a fixed array.
-type Element = [u64; LIMBS_MAX];
-
-const ZERO: Element = [0; LIMBS_MAX];
+use point::{Affine, Arithmetic};
 
 /// A named elliptic curve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -39,41 +38,6 @@ pub enum Curve {
     BrainpoolP512r1,
 }
 
-impl Curve {
-    /// Length of one coordinate in bytes.
-    #[must_use]
-    pub fn coordinate_len(self) -> usize {
-        self.parameters().coordinate_len
-    }
-
-    /// Length of the group order in bits, which is how much of a message
-    /// digest a signature uses.
-    #[must_use]
-    pub fn order_bits(self) -> usize {
-        self.parameters().order_bits
-    }
-
-    fn parameters(self) -> &'static Parameters {
-        static TABLE: [OnceLock<Parameters>; 6] = [const { OnceLock::new() }; 6];
-        let (index, raw) = match self {
-            Self::P256 => (0, &curves::P256),
-            Self::P384 => (1, &curves::P384),
-            Self::P521 => (2, &curves::P521),
-            Self::BrainpoolP256r1 => (3, &curves::BRAINPOOL_P256R1),
-            Self::BrainpoolP384r1 => (4, &curves::BRAINPOOL_P384R1),
-            Self::BrainpoolP512r1 => (5, &curves::BRAINPOOL_P512R1),
-        };
-        TABLE[index].get_or_init(|| Parameters::new(raw))
-    }
-}
-
-/// Width of the non-adjacent form of the generator's scalar: its table is
-/// built once for each curve.
-const GENERATOR_WINDOW: u32 = 7;
-/// Width of the non-adjacent form of the public key's scalar: its table is
-/// built for each signature.
-const POINT_WINDOW: u32 = 5;
-
 /// Curve parameters as big-endian bytes.
 struct RawCurve {
     p: &'static [u8],
@@ -84,260 +48,279 @@ struct RawCurve {
     n: &'static [u8],
 }
 
-/// A curve ready for arithmetic: values of the field are in Montgomery
-/// form.
-struct Parameters {
-    field: Modulus,
+/// The primes of the two curves that most signatures use, which get
+/// arithmetic of their own.
+struct P256Prime;
+struct P384Prime;
+
+impl Prime<4> for P256Prime {
+    const PRIME: [u64; 4] = prime_limbs(curves::P256.p);
+}
+
+impl Prime<6> for P384Prime {
+    const PRIME: [u64; 6] = prime_limbs(curves::P384.p);
+}
+
+/// Big-endian bytes as `N` limbs, for the constants above.
+const fn prime_limbs<const N: usize>(bytes: &[u8]) -> [u64; N] {
+    assert!(bytes.len() == 8 * N);
+    let mut limbs = [0; N];
+    let mut index = 0;
+    while index < bytes.len() {
+        let limb = N - 1 - index / 8;
+        limbs[limb] = limbs[limb] << 8 | bytes[index] as u64;
+        index += 1;
+    }
+    limbs
+}
+
+/// What the curves have in common, whatever arithmetic they use. Numbers
+/// are plain: not in any form of a field.
+trait Operations: Sync {
+    /// The group order.
+    fn order(&self) -> &Modulus;
+    /// The prime of the field.
+    fn prime(&self) -> &Number;
+    /// Length of a coordinate in bytes.
+    fn coordinate_len(&self) -> usize;
+    /// Whether the point `(x, y)` is on the curve.
+    fn on_curve(&self, x: &Number, y: &Number) -> bool;
+    /// A `y` for `x`, if there is one.
+    fn solve_y(&self, x: &Number) -> Option<Number>;
+    /// Whether `u1·G + u2·(x, y)` is not the point at infinity and its x
+    /// coordinate is `r` modulo the order.
+    fn sum_has_x(&self, u1: &[u64], u2: &[u64], point: &(Number, Number), r: &Number) -> bool;
+}
+
+/// A curve ready for arithmetic.
+struct Parameters<F: Field> {
+    arithmetic: Arithmetic<F>,
+    prime: Number,
     order: Modulus,
-    a: Element,
-    b: Element,
-    generator: Point,
-    /// The odd multiples of the generator up to `2^(GENERATOR_WINDOW-1) - 1`.
-    generator_multiples: Vec<Point>,
     coordinate_len: usize,
-    order_bits: usize,
-    /// `(p + 1) / 4`: the exponent that takes a square to its root, since
-    /// every field here has `p ≡ 3 (mod 4)`.
-    root_exponent: Element,
 }
 
-/// A point in Jacobian coordinates `(X : Y : Z)`, standing for the affine
-/// point `(X/Z², Y/Z³)`; `Z = 0` is the point at infinity.
-#[derive(Clone, Copy)]
-struct Point {
-    x: Element,
-    y: Element,
-    z: Element,
+/// Parses big-endian bytes of at most the limbs of the largest field.
+#[allow(clippy::expect_used)] // The constants are checked by the tests.
+fn constant(bytes: &[u8]) -> Number {
+    let limbs = bigint::from_be_bytes(bytes, LIMBS_MAX).expect("constant fits");
+    let mut out = [0; LIMBS_MAX];
+    out.copy_from_slice(&limbs);
+    out
 }
 
-impl Parameters {
+/// `value` without the zero limbs above it.
+fn significant(value: &Number) -> &[u64] {
+    &value[..bigint::limbs_for_bits(bigint::bit_len(value))]
+}
+
+impl<F: Field> Parameters<F> {
     #[allow(clippy::expect_used)] // The constants are checked by the tests.
-    fn new(raw: &RawCurve) -> Self {
-        let field_limbs = bigint::limbs_for_bits(raw.p.len() * 8);
-        let p = bigint::from_be_bytes(raw.p, field_limbs).expect("prime fits");
-        let field = Modulus::new(&p).expect("odd prime");
-        // The order can be a limb shorter than the field (P-521 is not, but
-        // the code does not rely on it); it is held at its own length.
-        let order_limbs = bigint::limbs_for_bits(raw.n.len() * 8);
-        let n = bigint::from_be_bytes(raw.n, order_limbs).expect("order fits");
-        let order_bits = bigint::bit_len(&n);
-        let order = Modulus::new(&n).expect("odd order");
-        let element = |bytes: &[u8]| {
-            let plain = bigint::from_be_bytes(bytes, field_limbs).expect("element fits");
-            let mut out = ZERO;
-            field.to_montgomery(&plain, &mut out[..field_limbs]);
-            out
+    fn new(raw: &RawCurve, field: F) -> Self {
+        let element = |bytes: &[u8]| field.from_number(&constant(bytes));
+        let generator = Affine {
+            x: element(raw.gx),
+            y: element(raw.gy),
         };
-        let mut one = ZERO;
-        one[..field_limbs].copy_from_slice(field.one());
-        let mut root_exponent = ZERO;
-        root_exponent[..field_limbs].copy_from_slice(&p);
-        // (p + 1) / 4 = (p >> 2) + 1 for p ≡ 3 (mod 4).
-        assert_eq!(p[0] & 3, 3);
-        let mut carry = 0;
-        for limb in root_exponent[..field_limbs].iter_mut().rev() {
-            let next = *limb & 3;
-            *limb = (*limb >> 2) | (carry << 62);
-            carry = next;
-        }
-        for limb in &mut root_exponent[..field_limbs] {
-            let (sum, overflow) = limb.overflowing_add(1);
-            *limb = sum;
-            if !overflow {
-                break;
-            }
-        }
-        let mut parameters = Self {
-            a: element(raw.a),
-            b: element(raw.b),
-            generator: Point {
-                x: element(raw.gx),
-                y: element(raw.gy),
-                z: one,
-            },
-            generator_multiples: Vec::new(),
+        let (a, b) = (element(raw.a), element(raw.b));
+        Self {
+            arithmetic: Arithmetic::new(field, a, b, &generator),
+            prime: constant(raw.p),
+            order: Modulus::new(significant(&constant(raw.n))).expect("odd order"),
             coordinate_len: raw.p.len(),
-            order_bits,
-            root_exponent,
-            field,
-            order,
+        }
+    }
+}
+
+impl<F> Operations for Parameters<F>
+where
+    F: Field + Sync,
+{
+    fn order(&self) -> &Modulus {
+        &self.order
+    }
+
+    fn prime(&self) -> &Number {
+        &self.prime
+    }
+
+    fn coordinate_len(&self) -> usize {
+        self.coordinate_len
+    }
+
+    fn on_curve(&self, x: &Number, y: &Number) -> bool {
+        let field = &self.arithmetic.field;
+        let (x, y) = (field.from_number(x), field.from_number(y));
+        field.equal(&field.square(&y), &self.arithmetic.y_squared(&x))
+    }
+
+    fn solve_y(&self, x: &Number) -> Option<Number> {
+        let field = &self.arithmetic.field;
+        let square = self.arithmetic.y_squared(&field.from_number(x));
+        // Every field here has p = 3 (mod 4), where the power (p + 1) / 4
+        // takes a square to its root.
+        let mut exponent = self.prime;
+        assert_eq!(exponent[0] & 3, 3);
+        bigint::shift_right(&mut exponent, 2);
+        bigint::increment(&mut exponent);
+        let y = field.pow(&square, &exponent);
+        field
+            .equal(&field.square(&y), &square)
+            .then(|| field.to_number(&y))
+    }
+
+    fn sum_has_x(&self, u1: &[u64], u2: &[u64], point: &(Number, Number), r: &Number) -> bool {
+        let field = &self.arithmetic.field;
+        let point = Affine {
+            x: field.from_number(&point.0),
+            y: field.from_number(&point.1),
         };
-        parameters.generator_multiples =
-            parameters.odd_multiples(&parameters.generator, 1 << (GENERATOR_WINDOW - 2));
-        parameters
+        let sum = self.arithmetic.double_scalar_mul(u1, u2, &point);
+        if field.is_zero(&sum.z) {
+            return false;
+        }
+        self.x_is(&sum.x, &field.square(&sum.z), r)
+    }
+}
+
+impl<F: Field> Parameters<F> {
+    /// Whether the coordinate `x = X / Z²` is `r` modulo the order, for a
+    /// `Z²` that is not zero. Comparing `r·Z²` with `X` needs no division.
+    fn x_is(&self, x: &F::Element, zz: &F::Element, r: &Number) -> bool {
+        // x is below p, and p can exceed the order n: x is r, or r + n, and
+        // so on while that is below p.
+        let field = &self.arithmetic.field;
+        let mut candidate = *r;
+        let mut order = [0; LIMBS_MAX];
+        order[..self.order.limbs()].copy_from_slice(self.order.value());
+        while bigint::compare(&candidate, &self.prime) == Ordering::Less {
+            if field.equal(&field.mul(&field.from_number(&candidate), zz), x) {
+                return true;
+            }
+            // Below 2^522 + 2^521, which fits.
+            bigint::add_assign(&mut candidate, &order);
+        }
+        false
+    }
+}
+
+/// P-256, with four products at a time where the CPU can.
+struct P256Curve {
+    portable: Parameters<Montgomery<P256Prime, 4>>,
+    #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+    lanes: Option<p256_lanes::GeneratorTable>,
+}
+
+impl P256Curve {
+    fn new() -> Self {
+        let portable = Parameters::new(&curves::P256, Montgomery::<P256Prime, 4>::NEW);
+        Self {
+            #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+            lanes: {
+                let field = &portable.arithmetic.field;
+                let plain =
+                    |point: &Affine<_>| (field.to_number(&point.x), field.to_number(&point.y));
+                let multiples = portable.arithmetic.generator_multiples();
+                let points: Vec<_> = multiples.iter().map(plain).collect();
+                p256_lanes::GeneratorTable::new(&points, &Self::R2)
+            },
+            portable,
+        }
     }
 
-    fn limbs(&self) -> usize {
-        self.field.limbs()
-    }
-
-    fn mul(&self, a: &Element, b: &Element) -> Element {
-        let k = self.limbs();
-        let mut out = ZERO;
-        self.field.mul(&a[..k], &b[..k], &mut out[..k]);
+    /// `2^520 mod p`, for the lanes' Montgomery form.
+    #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+    const R2: Number = {
+        let power = Montgomery::<P256Prime, 4>::power_of_two(520);
+        let mut out = [0; LIMBS_MAX];
+        let mut index = 0;
+        while index < 4 {
+            out[index] = power[index];
+            index += 1;
+        }
         out
-    }
-
-    fn square(&self, a: &Element) -> Element {
-        self.mul(a, a)
-    }
-
-    fn add(&self, a: &Element, b: &Element) -> Element {
-        let k = self.limbs();
-        let mut out = *a;
-        self.field.add(&mut out[..k], &b[..k]);
-        out
-    }
-
-    fn sub(&self, a: &Element, b: &Element) -> Element {
-        let k = self.limbs();
-        let mut out = *a;
-        self.field.sub(&mut out[..k], &b[..k]);
-        out
-    }
-
-    fn double_value(&self, a: &Element) -> Element {
-        self.add(a, a)
-    }
-
-    fn is_zero(&self, a: &Element) -> bool {
-        bigint::is_zero(&a[..self.limbs()])
-    }
-
-    const INFINITY: Point = Point {
-        x: ZERO,
-        y: ZERO,
-        z: ZERO,
     };
+}
 
-    /// `y² = x³ + ax + b` for affine `x`, `y` in Montgomery form.
-    fn on_curve(&self, x: &Element, y: &Element) -> bool {
-        let right = self.add(&self.mul(&self.add(&self.square(x), &self.a), x), &self.b);
-        self.square(y) == right
+impl Operations for P256Curve {
+    fn order(&self) -> &Modulus {
+        self.portable.order()
     }
 
-    /// Point doubling (Bernstein and Lange, "dbl-2007-bl"), for any `a`.
-    fn double(&self, point: &Point) -> Point {
-        if self.is_zero(&point.z) || self.is_zero(&point.y) {
-            return Self::INFINITY;
-        }
-        let xx = self.square(&point.x);
-        let yy = self.square(&point.y);
-        let yyyy = self.square(&yy);
-        let zz = self.square(&point.z);
-        // S = 2((X + YY)² - XX - YYYY)
-        let s = self.double_value(&self.sub(
-            &self.sub(&self.square(&self.add(&point.x, &yy)), &xx),
-            &yyyy,
-        ));
-        // M = 3XX + a·ZZ²
-        let m = self.add(
-            &self.add(&self.double_value(&xx), &xx),
-            &self.mul(&self.a, &self.square(&zz)),
-        );
-        let x = self.sub(&self.square(&m), &self.double_value(&s));
-        let eight_yyyy = self.double_value(&self.double_value(&self.double_value(&yyyy)));
-        let y = self.sub(&self.mul(&m, &self.sub(&s, &x)), &eight_yyyy);
-        let z = self.sub(
-            &self.sub(&self.square(&self.add(&point.y, &point.z)), &yy),
-            &zz,
-        );
-        Point { x, y, z }
+    fn prime(&self) -> &Number {
+        self.portable.prime()
     }
 
-    /// Point addition ("add-2007-bl"), with the special cases handled.
-    fn add_points(&self, p: &Point, q: &Point) -> Point {
-        if self.is_zero(&p.z) {
-            return *q;
-        }
-        if self.is_zero(&q.z) {
-            return *p;
-        }
-        let z1z1 = self.square(&p.z);
-        let z2z2 = self.square(&q.z);
-        let u1 = self.mul(&p.x, &z2z2);
-        let u2 = self.mul(&q.x, &z1z1);
-        let s1 = self.mul(&self.mul(&p.y, &q.z), &z2z2);
-        let s2 = self.mul(&self.mul(&q.y, &p.z), &z1z1);
-        let h = self.sub(&u2, &u1);
-        let r = self.double_value(&self.sub(&s2, &s1));
-        if self.is_zero(&h) {
-            // Same x: the same point, or a point and its negative.
-            return if self.is_zero(&r) {
-                self.double(p)
-            } else {
-                Self::INFINITY
+    fn coordinate_len(&self) -> usize {
+        self.portable.coordinate_len()
+    }
+
+    fn on_curve(&self, x: &Number, y: &Number) -> bool {
+        self.portable.on_curve(x, y)
+    }
+
+    fn solve_y(&self, x: &Number) -> Option<Number> {
+        self.portable.solve_y(x)
+    }
+
+    fn sum_has_x(&self, u1: &[u64], u2: &[u64], point: &(Number, Number), r: &Number) -> bool {
+        #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+        if let Some(table) = &self.lanes {
+            let (x, zz) = p256_lanes::double_scalar_mul(table, u1, u2, point, &Self::R2);
+            let field = &self.portable.arithmetic.field;
+            let element = |mut value: Number| {
+                // Below 2^257.1: p is taken off twice at most.
+                while bigint::compare(&value, self.prime()) != Ordering::Less {
+                    bigint::sub_assign(&mut value, self.prime());
+                }
+                field.from_number(&value)
             };
-        }
-        let i = self.square(&self.double_value(&h));
-        let j = self.mul(&h, &i);
-        let v = self.mul(&u1, &i);
-        let x = self.sub(&self.sub(&self.square(&r), &j), &self.double_value(&v));
-        let y = self.sub(
-            &self.mul(&r, &self.sub(&v, &x)),
-            &self.double_value(&self.mul(&s1, &j)),
-        );
-        let z = self.mul(
-            &self.sub(&self.sub(&self.square(&self.add(&p.z, &q.z)), &z1z1), &z2z2),
-            &h,
-        );
-        Point { x, y, z }
-    }
-
-    /// The odd multiples `P, 3P, …, (2·count - 1)P`.
-    fn odd_multiples(&self, point: &Point, count: usize) -> Vec<Point> {
-        let twice = self.double(point);
-        let mut table = Vec::with_capacity(count);
-        table.push(*point);
-        for index in 1..count {
-            let next = self.add_points(&table[index - 1], &twice);
-            table.push(next);
-        }
-        table
-    }
-
-    /// `result ± table[|digit| / 2]` for a nonzero digit of a non-adjacent
-    /// form.
-    fn add_digit(&self, result: &Point, table: &[Point], digit: i8) -> Point {
-        let mut point = table[usize::from(digit.unsigned_abs()) / 2];
-        if digit < 0 {
-            point.y = self.sub(&ZERO, &point.y);
-        }
-        self.add_points(result, &point)
-    }
-
-    /// `u1·G + u2·Q`, scanning both scalars together (Straus, also known
-    /// as Shamir's trick) in non-adjacent form. Scalars are plain numbers
-    /// below the order.
-    fn double_scalar_mul(&self, u1: &[u64], u2: &[u64], q: &Point) -> Point {
-        let digits_g = bigint::wnaf(u1, GENERATOR_WINDOW);
-        let digits_q = bigint::wnaf(u2, POINT_WINDOW);
-        let table_q = self.odd_multiples(q, 1 << (POINT_WINDOW - 2));
-        let mut result = Self::INFINITY;
-        for index in (0..digits_g.len().max(digits_q.len())).rev() {
-            result = self.double(&result);
-            if let Some(&digit) = digits_g.get(index).filter(|&&digit| digit != 0) {
-                result = self.add_digit(&result, &self.generator_multiples, digit);
-            }
-            if let Some(&digit) = digits_q.get(index).filter(|&&digit| digit != 0) {
-                result = self.add_digit(&result, &table_q, digit);
+            let (x, zz) = (element(x), element(zz));
+            // Zero stands for infinity, but also for a case that the lanes
+            // do not cover.
+            if !field.is_zero(&zz) {
+                return self.portable.x_is(&x, &zz, r);
             }
         }
-        result
+        self.portable.sum_has_x(u1, u2, point, r)
+    }
+}
+
+impl Curve {
+    /// Length of one coordinate in bytes.
+    #[must_use]
+    pub fn coordinate_len(self) -> usize {
+        self.operations().coordinate_len()
     }
 
-    /// The affine x coordinate as a plain number; `None` at infinity.
-    fn affine_x(&self, point: &Point) -> Option<Element> {
-        if self.is_zero(&point.z) {
-            return None;
-        }
-        let k = self.limbs();
-        let mut inverse = ZERO;
-        self.field.invert_prime(&point.z[..k], &mut inverse[..k]);
-        let x = self.mul(&point.x, &self.square(&inverse));
-        let mut plain = ZERO;
-        self.field.from_montgomery(&x[..k], &mut plain[..k]);
-        Some(plain)
+    /// Length of the group order in bits, which is how much of a message
+    /// digest a signature uses.
+    #[must_use]
+    pub fn order_bits(self) -> usize {
+        bigint::bit_len(self.operations().order().value())
+    }
+
+    fn operations(self) -> &'static dyn Operations {
+        static P256: OnceLock<P256Curve> = OnceLock::new();
+        static P384: OnceLock<Parameters<Montgomery<P384Prime, 6>>> = OnceLock::new();
+        static OTHERS: [OnceLock<Parameters<Modulus>>; 4] = [const { OnceLock::new() }; 4];
+        let (index, raw) = match self {
+            Self::P256 => {
+                return P256.get_or_init(P256Curve::new);
+            }
+            Self::P384 => {
+                return P384.get_or_init(|| Parameters::new(&curves::P384, Montgomery::NEW));
+            }
+            Self::P521 => (0, &curves::P521),
+            Self::BrainpoolP256r1 => (1, &curves::BRAINPOOL_P256R1),
+            Self::BrainpoolP384r1 => (2, &curves::BRAINPOOL_P384R1),
+            Self::BrainpoolP512r1 => (3, &curves::BRAINPOOL_P512R1),
+        };
+        #[allow(clippy::expect_used)] // The constants are checked by the tests.
+        OTHERS[index].get_or_init(|| {
+            let field = Modulus::new(significant(&constant(raw.p))).expect("odd prime");
+            Parameters::new(raw, field)
+        })
     }
 }
 
@@ -345,7 +328,8 @@ impl Parameters {
 #[derive(Clone, Copy)]
 pub struct EcPublicKey {
     curve: Curve,
-    point: Point,
+    /// The coordinates x and y as plain numbers.
+    point: (Number, Number),
 }
 
 impl std::fmt::Debug for EcPublicKey {
@@ -356,6 +340,13 @@ impl std::fmt::Debug for EcPublicKey {
     }
 }
 
+/// Big-endian bytes as a number below `limit`, or `None`.
+fn number_below(bytes: &[u8], limit: &Number) -> Option<Number> {
+    let mut out = [0; LIMBS_MAX];
+    out.copy_from_slice(&bigint::from_be_bytes(bytes, LIMBS_MAX)?);
+    (bigint::compare(&out, limit) == Ordering::Less).then_some(out)
+}
+
 impl EcPublicKey {
     /// A key from its encoded point (SEC 1 §2.3.4), as certificates carry
     /// it: `04 || X || Y`, or the compressed `02`/`03 || X`.
@@ -364,51 +355,31 @@ impl EcPublicKey {
     /// [`CryptoError::InvalidKey`] when the encoding is malformed or the
     /// point is not on the curve.
     pub fn from_sec1(curve: Curve, encoded: &[u8]) -> Result<Self, CryptoError> {
-        let params = curve.parameters();
-        let size = params.coordinate_len;
-        let k = params.limbs();
-        let element = |bytes: &[u8]| -> Result<Element, CryptoError> {
-            let plain = bigint::from_be_bytes(bytes, k).ok_or(CryptoError::InvalidKey)?;
-            if bigint::compare(&plain, params.field.value()) != Ordering::Less {
-                return Err(CryptoError::InvalidKey);
-            }
-            let mut out = ZERO;
-            params.field.to_montgomery(&plain, &mut out[..k]);
-            Ok(out)
-        };
+        let operations = curve.operations();
+        let size = operations.coordinate_len();
+        let coordinate =
+            |bytes: &[u8]| number_below(bytes, operations.prime()).ok_or(CryptoError::InvalidKey);
         let (&form, rest) = encoded.split_first().ok_or(CryptoError::InvalidKey)?;
         let (x, y) = match form {
-            4 if rest.len() == 2 * size => (element(&rest[..size])?, element(&rest[size..])?),
+            4 if rest.len() == 2 * size => (coordinate(&rest[..size])?, coordinate(&rest[size..])?),
             2 | 3 if rest.len() == size => {
-                let x = element(rest)?;
-                let square = params.add(
-                    &params.mul(&params.add(&params.square(&x), &params.a), &x),
-                    &params.b,
-                );
-                let mut y = ZERO;
-                params
-                    .field
-                    .pow(&square[..k], &params.root_exponent[..k], &mut y[..k]);
-                if params.square(&y) != square {
-                    return Err(CryptoError::InvalidKey);
-                }
-                let mut plain = ZERO;
-                params.field.from_montgomery(&y[..k], &mut plain[..k]);
-                if u8::from(plain[0] & 1 == 1) != form - 2 {
-                    y = params.sub(&ZERO, &y);
+                let x = coordinate(rest)?;
+                let mut y = operations.solve_y(&x).ok_or(CryptoError::InvalidKey)?;
+                if u8::from(y[0] & 1 == 1) != form - 2 && !bigint::is_zero(&y) {
+                    let mut negative = *operations.prime();
+                    bigint::sub_assign(&mut negative, &y);
+                    y = negative;
                 }
                 (x, y)
             }
             _ => return Err(CryptoError::InvalidKey),
         };
-        if !params.on_curve(&x, &y) {
+        if !operations.on_curve(&x, &y) {
             return Err(CryptoError::InvalidKey);
         }
-        let mut one = ZERO;
-        one[..k].copy_from_slice(params.field.one());
         Ok(Self {
             curve,
-            point: Point { x, y, z: one },
+            point: (x, y),
         })
     }
 
@@ -423,8 +394,8 @@ impl EcPublicKey {
     /// the curve's order is long is used).
     #[must_use]
     pub fn verify(&self, digest: &[u8], r: &[u8], s: &[u8]) -> bool {
-        let params = self.curve.parameters();
-        let order = &params.order;
+        let operations = self.curve.operations();
+        let order = operations.order();
         let k = order.limbs();
         let in_range = |bytes: &[u8]| {
             bigint::from_be_bytes(bytes, k).filter(|value| {
@@ -435,44 +406,26 @@ impl EcPublicKey {
             return false;
         };
         // The leftmost bits of the digest, as many as the order has.
-        let take = digest.len().min(params.order_bits.div_ceil(8));
+        let order_bits = bigint::bit_len(order.value());
+        let take = digest.len().min(order_bits.div_ceil(8));
         let mut e =
             bigint::from_be_bytes(&digest[..take], take.div_ceil(8).max(1)).unwrap_or_default();
-        let excess = (8 * take).saturating_sub(params.order_bits);
-        if excess > 0 {
-            let mut carry = 0;
-            for limb in e.iter_mut().rev() {
-                let next = *limb << (64 - excess);
-                *limb = (*limb >> excess) | carry;
-                carry = next;
-            }
-        }
+        bigint::shift_right(&mut e, (8 * take).saturating_sub(order_bits));
         let e = order.reduce(&e);
 
         // w = s⁻¹, u1 = e·w, u2 = r·w, all modulo the order.
-        let montgomery = |value: &[u64]| {
-            let mut out = vec![0u64; k];
-            order.to_montgomery(value, &mut out);
-            out
-        };
-        let (s_m, e_m, r_m) = (montgomery(&s), montgomery(&e), montgomery(&r));
         let mut w = vec![0u64; k];
-        order.invert_prime(&s_m, &mut w);
+        order.to_montgomery(&order.invert(&s)[..k], &mut w);
+        // A product with one factor in Montgomery form is plain.
         let product = |a: &[u64]| {
-            let mut in_form = vec![0u64; k];
-            order.mul(a, &w, &mut in_form);
             let mut plain = vec![0u64; k];
-            order.from_montgomery(&in_form, &mut plain);
+            order.mul(a, &w, &mut plain);
             plain
         };
-        let (u1, u2) = (product(&e_m), product(&r_m));
-
-        let sum = params.double_scalar_mul(&u1, &u2, &self.point);
-        let Some(x) = params.affine_x(&sum) else {
-            return false;
-        };
-        // Valid when x mod n equals r. x is below p, and p can exceed n.
-        order.reduce(&x[..params.limbs()]) == r
+        let (u1, u2) = (product(&e), product(&r));
+        let mut expected = [0; LIMBS_MAX];
+        expected[..k].copy_from_slice(&r);
+        operations.sum_has_x(&u1, &u2, &self.point, &expected)
     }
 
     /// Checks a signature in its DER form, `SEQUENCE { INTEGER r, INTEGER
@@ -548,41 +501,146 @@ mod tests {
         Curve::BrainpoolP512r1,
     ];
 
+    fn check_base_point<F>(parameters: &Parameters<F>)
+    where
+        F: Field + Sync,
+    {
+        let (field, g) = (
+            &parameters.arithmetic.field,
+            &parameters.arithmetic.generator_multiples()[0],
+        );
+        let plain = (field.to_number(&g.x), field.to_number(&g.y));
+        assert!(parameters.on_curve(&plain.0, &plain.1));
+        // n·G is the point at infinity, and (n - 1)·G = -G, with each
+        // factor for either point.
+        let order = parameters.order.value().to_vec();
+        let mut below = order.clone();
+        below[0] -= 1;
+        let zero = vec![0u64; order.len()];
+        let multiply = |u1: &[u64], u2: &[u64]| parameters.arithmetic.double_scalar_mul(u1, u2, g);
+        let one = {
+            let mut one = zero.clone();
+            one[0] = 1;
+            one
+        };
+        for at_order in [
+            multiply(&order, &zero),
+            multiply(&zero, &order),
+            multiply(&below, &one),
+            multiply(&one, &below),
+            multiply(&zero, &zero),
+        ] {
+            assert!(field.is_zero(&at_order.z));
+        }
+        for negative in [multiply(&below, &zero), multiply(&zero, &below)] {
+            let zz = field.square(&negative.z);
+            assert!(!field.is_zero(&zz));
+            assert!(field.equal(&negative.x, &field.mul(&g.x, &zz)));
+            let zzz = field.mul(&zz, &negative.z);
+            assert!(field.equal(&field.negate(&negative.y), &field.mul(&g.y, &zzz)));
+        }
+    }
+
     #[test]
     fn base_points_are_on_their_curves_and_have_the_stated_order() {
-        for curve in ALL {
-            let params = curve.parameters();
-            let g = &params.generator;
-            assert!(params.on_curve(&g.x, &g.y), "{curve:?}");
-            // n·G is the point at infinity, and (n - 1)·G is not.
-            let order = params.order.value().to_vec();
-            let zero = vec![0u64; order.len()];
-            let at_order = params.double_scalar_mul(&order, &zero, g);
-            assert!(params.is_zero(&at_order.z), "{curve:?}");
-            let mut below = order.clone();
-            below[0] -= 1;
-            let before = params.double_scalar_mul(&below, &zero, g);
-            assert!(!params.is_zero(&before.z), "{curve:?}");
-            // (n - 1)·G = -G: the same x.
-            let k = params.limbs();
-            let mut gx = ZERO;
-            params.field.from_montgomery(&g.x[..k], &mut gx[..k]);
-            assert_eq!(params.affine_x(&before), Some(gx), "{curve:?}");
+        check_base_point(&Parameters::new(
+            &curves::P256,
+            Montgomery::<P256Prime, 4>::NEW,
+        ));
+        check_base_point(&Parameters::new(
+            &curves::P384,
+            Montgomery::<P384Prime, 6>::NEW,
+        ));
+        for raw in [
+            &curves::P256,
+            &curves::P384,
+            &curves::P521,
+            &curves::BRAINPOOL_P256R1,
+            &curves::BRAINPOOL_P384R1,
+            &curves::BRAINPOOL_P512R1,
+        ] {
+            let field = Modulus::new(significant(&constant(raw.p))).unwrap();
+            check_base_point(&Parameters::new(raw, field));
+        }
+    }
+
+    /// The lanes against the portable code, with scalars that are random,
+    /// next to zero or to the order, or such that the sum runs into a
+    /// point plus itself or plus its negative.
+    #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+    #[test]
+    fn lanes_match_the_portable_code() {
+        let curve = P256Curve::new();
+        if curve.lanes.is_none() {
+            return;
+        }
+        let portable = &curve.portable.arithmetic;
+        let field = &portable.field;
+        let order = curve.order().value();
+        let g = &portable.generator_multiples()[0];
+        let plain_x = |sum: &point::Jacobian<_>| {
+            let inverse = field.invert(&sum.z);
+            field.to_number(&field.mul(&sum.x, &field.square(&inverse)))
+        };
+        let mut rng = crate::test_util::Rng(7);
+        let mut scalars = Vec::new();
+        for small in 0..4 {
+            let mut near = order.to_vec();
+            near[0] -= small + 1;
+            scalars.extend([vec![small, 0, 0, 0], near]);
+        }
+        scalars.extend((0..12).map(|_| curve.order().reduce(&[0; 4].map(|_: u64| rng.next()))));
+        // Q = G, 2G and a random multiple, by its plain coordinates.
+        for multiple in [&[1, 0, 0, 0][..], &[2, 0, 0, 0], &scalars[9]] {
+            let sum = portable.double_scalar_mul(multiple, &[0; 4], g);
+            let inverse = field.invert(&sum.z);
+            let (zz, zzz) = {
+                let square = field.square(&inverse);
+                (square, field.mul(&square, &inverse))
+            };
+            let point = Affine {
+                x: field.mul(&sum.x, &zz),
+                y: field.mul(&sum.y, &zzz),
+            };
+            let plain = (field.to_number(&point.x), field.to_number(&point.y));
+            for (u1, u2) in scalars
+                .iter()
+                .flat_map(|u1| scalars.iter().map(move |u2| (u1, u2)))
+            {
+                let expected = portable.double_scalar_mul(u1, u2, &point);
+                let infinity = field.is_zero(&expected.z);
+                let mut r = plain_x(&expected);
+                if bigint::compare(&r[..4], order) != Ordering::Less {
+                    bigint::sub_assign(&mut r[..4], order);
+                }
+                assert_eq!(
+                    curve.sum_has_x(u1, u2, &plain, &r),
+                    !infinity,
+                    "{u1:x?} {u2:x?}"
+                );
+                r[0] ^= 1;
+                assert!(!curve.sum_has_x(u1, u2, &plain, &r), "{u1:x?} {u2:x?}");
+            }
+        }
+    }
+
+    fn raw(curve: Curve) -> &'static RawCurve {
+        match curve {
+            Curve::P256 => &curves::P256,
+            Curve::P384 => &curves::P384,
+            Curve::P521 => &curves::P521,
+            Curve::BrainpoolP256r1 => &curves::BRAINPOOL_P256R1,
+            Curve::BrainpoolP384r1 => &curves::BRAINPOOL_P384R1,
+            Curve::BrainpoolP512r1 => &curves::BRAINPOOL_P512R1,
         }
     }
 
     #[test]
     fn point_encodings() {
         for curve in ALL {
-            let params = curve.parameters();
-            let k = params.limbs();
             let size = curve.coordinate_len();
-            let plain = |value: &Element| {
-                let mut out = ZERO;
-                params.field.from_montgomery(&value[..k], &mut out[..k]);
-                bigint::to_be_bytes(&out[..k], size).unwrap()
-            };
-            let (x, y) = (plain(&params.generator.x), plain(&params.generator.y));
+            let (x, y) = (raw(curve).gx.to_vec(), raw(curve).gy.to_vec());
+            assert_eq!((x.len(), y.len()), (size, size));
             let mut uncompressed = vec![4];
             uncompressed.extend_from_slice(&x);
             uncompressed.extend_from_slice(&y);
@@ -590,7 +648,7 @@ mod tests {
             let mut compressed = vec![2 + (y[size - 1] & 1)];
             compressed.extend_from_slice(&x);
             let same = EcPublicKey::from_sec1(curve, &compressed).unwrap();
-            assert_eq!(key.point.y, same.point.y, "{curve:?}");
+            assert_eq!(key.point, same.point, "{curve:?}");
             // Off the curve, wrong length, unknown form.
             let mut off = uncompressed.clone();
             *off.last_mut().unwrap() ^= 1;

@@ -6,6 +6,9 @@
 //! message digests, SHA-1 certificate signatures), and reading those
 //! signatures means computing it. Nothing in this workspace signs with it.
 
+#[cfg(target_arch = "x86_64")]
+mod ni;
+
 use crate::buffer::BlockBuffer;
 use crate::util::wipe;
 
@@ -119,7 +122,17 @@ fn rounds(v: &mut [u32; 5], words: &[u32], k: u32, f: impl Fn(u32, u32, u32) -> 
     *v = [a, b, c, d, e];
 }
 
+/// Runs the compression function over each block in turn, on SHA-NI when
+/// the CPU has it.
 fn compress_blocks(state: &mut [u32; 5], blocks: &[[u8; 64]]) {
+    #[cfg(target_arch = "x86_64")]
+    if ni::compress_blocks(state, blocks) {
+        return;
+    }
+    compress_portable(state, blocks);
+}
+
+fn compress_portable(state: &mut [u32; 5], blocks: &[[u8; 64]]) {
     let mut w = [0u32; 80];
     for block in blocks {
         for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
@@ -169,6 +182,30 @@ mod tests {
             to_hex(&digest(&million)),
             "34aa973cd4c4daa4f61eeb2bdbad27316534016f"
         );
+    }
+
+    /// Every backend gives the portable code's result, from any state.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn sha_instructions_match_the_portable_code() {
+        let data: Vec<u8> = (0..64 * 33_u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect();
+        let blocks = data.as_chunks::<64>().0;
+        for count in [0, 1, 2, 3, 33] {
+            let start = H0.map(|word| word.rotate_left(count as u32));
+            let (mut expected, mut actual) = (start, start);
+            compress_portable(&mut expected, &blocks[..count]);
+            if !ni::compress_blocks(&mut actual, &blocks[..count]) {
+                eprintln!("skipped: no SHA instructions");
+                return;
+            }
+            assert_eq!(actual, expected, "{count} blocks");
+            // The code for a CPU without AVX-512 as well.
+            actual = start;
+            ni::compress_blocks_sse(&mut actual, &blocks[..count]);
+            assert_eq!(actual, expected, "{count} blocks");
+        }
     }
 
     #[test]

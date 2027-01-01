@@ -4,6 +4,9 @@
 //! ISO/TS 32001 adds these to PDF 2.0 as message digests for digital
 //! signatures; Ed448 signatures hash with SHAKE256.
 
+#[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+#[clippy::msrv = "1.89"]
+mod avx512;
 mod keccak;
 #[cfg(test)]
 mod tests;
@@ -53,7 +56,12 @@ impl<const RATE: usize> Sponge<RATE> {
                 self.position = 0;
             }
         }
-        // Then whole 64-bit lanes.
+        // Then whole blocks, and whole 64-bit lanes.
+        if self.position == 0 {
+            let (blocks, rest) = data.as_chunks::<RATE>();
+            keccak::absorb_blocks(&mut self.state, blocks);
+            data = rest;
+        }
         let (lanes, tail) = data.as_chunks::<8>();
         for lane in lanes {
             self.state[self.position / 8] ^= u64::from_le_bytes(*lane);

@@ -9,6 +9,10 @@
 //! it arithmetic that leaks nothing through timing, which this crate does
 //! not have.
 
+#[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+#[clippy::msrv = "1.89"]
+mod ifma;
+
 use crate::CryptoError;
 use crate::bigint::{self, Modulus};
 use crate::hash::{HashAlgorithm, Hasher};
@@ -36,8 +40,11 @@ pub enum MaskGeneration {
 #[derive(Clone, Debug)]
 pub struct RsaPublicKey {
     modulus: Modulus,
-    exponent: Vec<u64>,
+    exponent: u64,
     bits: usize,
+    /// The faster code for the power, where the CPU has it.
+    #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+    ifma: Option<ifma::Power>,
 }
 
 impl RsaPublicKey {
@@ -66,11 +73,13 @@ impl RsaPublicKey {
         let modulus = Modulus::new(&n).ok_or(CryptoError::InvalidKey)?;
         // A 64-bit bound keeps the work of one verification small whatever
         // the key says; real exponents are 65537 or 3.
-        let exponent = bigint::from_be_bytes(exponent, 1).ok_or(CryptoError::InvalidKey)?;
-        if exponent[0] < 3 || exponent[0] & 1 == 0 {
+        let exponent = bigint::from_be_bytes(exponent, 1).ok_or(CryptoError::InvalidKey)?[0];
+        if exponent < 3 || exponent & 1 == 0 {
             return Err(CryptoError::InvalidKey);
         }
         Ok(Self {
+            #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+            ifma: ifma::Power::new(&modulus),
             modulus,
             exponent,
             bits,
@@ -101,13 +110,31 @@ impl RsaPublicKey {
         if bigint::compare(&s, self.modulus.value()) != std::cmp::Ordering::Less {
             return None;
         }
-        let mut base = vec![0u64; limbs];
-        self.modulus.to_montgomery(&s, &mut base);
-        let mut power = vec![0u64; limbs];
-        self.modulus.pow(&base, &self.exponent, &mut power);
-        let mut plain = vec![0u64; limbs];
-        self.modulus.from_montgomery(&power, &mut plain);
+        let plain = self.power(&s);
         bigint::to_be_bytes(&plain, self.byte_len())
+    }
+
+    /// `base^e mod n` for a `base` below the modulus.
+    fn power(&self, base: &[u64]) -> Vec<u64> {
+        #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+        if let Some(ifma) = &self.ifma {
+            return ifma.compute(base, self.exponent, &self.modulus);
+        }
+        self.power_portable(base)
+    }
+
+    fn power_portable(&self, base: &[u64]) -> Vec<u64> {
+        let limbs = self.modulus.limbs();
+        let mut montgomery = vec![0u64; limbs];
+        self.modulus.to_montgomery(base, &mut montgomery);
+        let mut power = vec![0u64; limbs];
+        // The last factor is the plain base, which takes the result out of
+        // Montgomery form.
+        self.modulus
+            .pow(&montgomery, &[self.exponent - 1], &mut power);
+        let mut plain = vec![0u64; limbs];
+        self.modulus.mul(&power, base, &mut plain);
+        plain
     }
 
     /// Checks a PKCS #1 v1.5 signature (`RSASSA-PKCS1-v1_5`) over a message
@@ -365,6 +392,56 @@ mod tests {
 
     /// The two ciphertexts were decrypted with the private key by the
     /// `cryptography` package for Python; the seed makes them repeat.
+    /// The faster code against the portable one, for moduli and bases that
+    /// are random, made of limbs that are all ones or zeros, or next to a
+    /// limit.
+    #[test]
+    fn both_powers_agree() {
+        let mut rng = crate::test_util::Rng(7);
+        for bits in [
+            1024usize, 1025, 1039, 1663, 2047, 2048, 2049, 2078, 2079, 3072, 3073, 3326, 3327,
+            4095, 4096, 4097,
+        ] {
+            for pattern in 0..3 {
+                let len = bits.div_ceil(8);
+                let mut bytes: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+                match pattern {
+                    0 => bytes.fill(0xff),
+                    1 => bytes.fill(0),
+                    _ => {}
+                }
+                let top = (bits - 1) % 8;
+                bytes[0] = bytes[0] & (0xff >> (7 - top)) | 1 << top;
+                bytes[len - 1] |= 1;
+                let exponent = [&[3][..], &[1, 0, 1], &[0xff; 8]][pattern];
+                let key = RsaPublicKey::new(&bytes, exponent).unwrap();
+                assert_eq!(key.bits(), bits);
+                let n = key.modulus.value();
+                let mut largest = n.to_vec();
+                largest[0] -= 1;
+                let mut bases = vec![vec![0; n.len()], largest.clone()];
+                largest[0] ^= 2;
+                bases.push(largest);
+                for round in 0..6 {
+                    let limb = |_| match rng.next() {
+                        bits if round >= 3 && bits % 4 == 0 => 0,
+                        bits if round >= 3 && bits % 4 == 1 => u64::MAX,
+                        bits => bits,
+                    };
+                    let base: Vec<u64> = (0..n.len()).map(limb).collect();
+                    bases.push(key.modulus.reduce(&base));
+                }
+                for base in bases {
+                    assert_eq!(
+                        key.power(&base),
+                        key.power_portable(&base),
+                        "{bits} bits, pattern {pattern}, base {base:x?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn encryption() {
         let modulus = crate::test_util::hex(concat!(
