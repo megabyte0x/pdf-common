@@ -3500,6 +3500,11 @@ window.PDFC = {
    "replaces": "pdf-lib",
    "group": "PDF files"
   },
+  "pdfc-ua": {
+   "job": "Reads, adds and checks the tags that screen readers use",
+   "replaces": "veraPDF, PDFBox",
+   "group": "PDF files"
+  },
   "pdfc-compress": {
    "job": "Shrinks PDFs",
    "replaces": "Ghostscript",
