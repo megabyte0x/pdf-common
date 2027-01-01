@@ -6,8 +6,36 @@ use std::{borrow::Cow, collections::BTreeMap, fmt::Write, ops::Range};
 pub struct Font(FaceKind);
 enum FaceKind {
     Standard(StandardFont),
-    Embedded(std::sync::Arc<()>, ObjectId, BTreeMap<char, (u16, f32)>),
+    Embedded(std::sync::Arc<()>, ObjectId, Box<Repertoire>),
 }
+
+/// The glyph and the advance of each character of an embedded font.
+struct Repertoire {
+    /// ASCII characters, which most text is made of.
+    ascii: [Option<(u16, f32)>; 128],
+    /// All other characters.
+    rest: BTreeMap<char, (u16, f32)>,
+}
+
+impl Repertoire {
+    fn new(mut all: BTreeMap<char, (u16, f32)>) -> Self {
+        let rest = all.split_off(&'\u{80}');
+        let mut ascii = [None; 128];
+        for (c, glyph) in all {
+            ascii[c as usize] = Some(glyph);
+        }
+        Self { ascii, rest }
+    }
+
+    fn get(&self, c: char) -> Result<(u16, f32)> {
+        match self.ascii.get(c as usize) {
+            Some(glyph) => *glyph,
+            None => self.rest.get(&c).copied(),
+        }
+        .ok_or(Error::Unsupported("missing glyph"))
+    }
+}
+
 impl From<StandardFont> for Font {
     fn from(value: StandardFont) -> Self {
         Self(FaceKind::Standard(value))
@@ -32,7 +60,7 @@ impl Font {
             FaceKind::Embedded(_, _, map) => {
                 let mut units = 0.;
                 for c in text.chars() {
-                    units += f64::from(map.get(&c).ok_or(Error::Unsupported("missing glyph"))?.1);
+                    units += f64::from(map.get(c)?.1);
                 }
                 Ok(units * size / 1000.)
             }
@@ -57,12 +85,7 @@ impl Font {
                 b.pdf.get_dictionary(*id)?;
                 let mut bytes = Vec::with_capacity(2 * text.len());
                 for c in text.chars() {
-                    bytes.extend_from_slice(
-                        &map.get(&c)
-                            .ok_or(Error::Unsupported("missing glyph"))?
-                            .0
-                            .to_be_bytes(),
-                    );
+                    bytes.extend_from_slice(&map.get(c)?.0.to_be_bytes());
                 }
                 Ok((*id, Cow::Owned(bytes)))
             }
@@ -148,6 +171,7 @@ impl Builder {
             map.insert(ch, (cid, width));
         }
         let id = self.install_subset(&face, subset, widths, &entries);
+        let map = Box::new(Repertoire::new(map));
         Ok(Font(FaceKind::Embedded(self.owner.clone(), id, map)))
     }
 

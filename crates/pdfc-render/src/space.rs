@@ -8,7 +8,11 @@ use pdfc_color::{
 use pdfc_content::{Context, check_stream, invalid, numbers};
 use pdfc_core::{Dictionary, Document, Error, Object, ObjectId, Result, Stream};
 use pdfc_raster::{Color, Transform};
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 pub(super) const MAX_COMPONENTS: usize = MAX_DEVICEN_COMPONENTS;
 const MAX_COLOR_DEPTH: u8 = 4;
@@ -32,6 +36,8 @@ pub(super) struct IccSpace {
     ranges: [[f64; 2]; 4],
     raw: Vec<u8>,
     cache_enabled: bool,
+    /// What the tables for whole images may still take, shared by the page.
+    table_bytes: Rc<Cell<usize>>,
     /// By intent; the second half with black point compensation.
     transforms: RefCell<[Option<IccTransform>; 8]>,
 }
@@ -54,6 +60,7 @@ impl IccSpace {
         raw: Vec<u8>,
         relative: IccTransform,
         cache_enabled: bool,
+        table_bytes: Rc<Cell<usize>>,
     ) -> Self {
         let mut transforms = [const { None }; 8];
         transforms[1] = Some(relative);
@@ -62,6 +69,7 @@ impl IccSpace {
             ranges,
             raw,
             cache_enabled,
+            table_bytes,
             transforms: RefCell::new(transforms),
         }
     }
@@ -79,6 +87,19 @@ impl IccSpace {
             let [lo, hi] = self.ranges[i];
             clamped[i] = v.clamp(lo as f32, hi as f32);
         }
+        self.with_transform(conversion, |transform| {
+            transform
+                .to_srgb(&clamped[..self.components])
+                .map_err(color_error)
+        })
+    }
+
+    /// Calls `f` with the transform for `conversion`, parsed on first use.
+    fn with_transform<T>(
+        &self,
+        conversion: Conversion,
+        f: impl FnOnce(&mut IccTransform) -> Result<T>,
+    ) -> Result<T> {
         let slot = slot_of(conversion);
         let mut guard = self.transforms.borrow_mut();
         if guard[slot].is_none() {
@@ -97,11 +118,45 @@ impl IccSpace {
             }
             guard[slot] = Some(transform);
         }
-        guard[slot]
-            .as_ref()
-            .ok_or(invalid("ICC transform"))?
-            .to_srgb(&clamped[..self.components])
-            .map_err(color_error)
+        f(guard[slot].as_mut().ok_or(invalid("ICC transform"))?)
+    }
+
+    /// Converts pixels of one byte a component, 0 to 255 standing for 0 to 1,
+    /// to opaque RGBA. Gives what [`Self::to_srgb`] gives for each, where a
+    /// profile of tables can round one level the other way.
+    fn convert_bytes(
+        &self,
+        conversion: Conversion,
+        source: &[u8],
+        out: &mut [[u8; 4]],
+    ) -> Result<()> {
+        /// Pixels converted at a time, between the source and the page.
+        const BLOCK: usize = 1024;
+        debug_assert_eq!(source.len(), out.len() * self.components);
+        self.with_transform(conversion, |transform| {
+            let before = transform.cache_bytes();
+            let mut rgb = [[0u8; 3]; BLOCK];
+            for (source, out) in source
+                .chunks(BLOCK * self.components)
+                .zip(out.chunks_mut(BLOCK))
+            {
+                let rgb = &mut rgb[..out.len()];
+                transform
+                    .convert_u8(source, rgb.as_flattened_mut())
+                    .map_err(color_error)?;
+                for (pixel, &[r, g, b]) in out.iter_mut().zip(rgb.iter()) {
+                    *pixel = [r, g, b, 255];
+                }
+            }
+            // The first block may have built a table; the page keeps it only
+            // within its allowance.
+            let added = transform.cache_bytes().saturating_sub(before);
+            match self.table_bytes.get().checked_sub(added) {
+                Some(left) => self.table_bytes.set(left),
+                None => transform.disable_cache(),
+            }
+            Ok(())
+        })
     }
 
     #[cfg(test)]
@@ -291,14 +346,30 @@ fn palette(high: i64, lookup: &Object<'_>, budget: &mut u64) -> Result<Space> {
 const PAGE_PROFILE_BYTES: usize = 16 << 20;
 // Independent of decoded bytes, 256 tables of 6 KiB retain at most 1.5 MiB.
 const PAGE_CACHED_TRANSFORMS: usize = 256;
+/// Tables of up to 2 MiB that convert whole images through a profile.
+const PAGE_TABLE_BYTES: usize = 32 << 20;
 
-#[derive(Default)]
+/// Images smaller than this don't pay for a table.
+const TABLE_PIXELS_MIN: usize = 4096;
+
 pub(super) struct Profiles {
     parsed: HashMap<ObjectId, Rc<IccSpace>>,
     bytes: usize,
     /// What stands for the gray, RGB and CMYK device spaces, from the
     /// output intents.
     device: [Option<Rc<IccSpace>>; 3],
+    table_bytes: Rc<Cell<usize>>,
+}
+
+impl Default for Profiles {
+    fn default() -> Self {
+        Self {
+            parsed: HashMap::new(),
+            bytes: 0,
+            device: [const { None }; 3],
+            table_bytes: Rc::new(Cell::new(PAGE_TABLE_BYTES)),
+        }
+    }
 }
 
 impl Profiles {
@@ -430,6 +501,7 @@ impl Profiles {
             raw,
             transform,
             cache_enabled,
+            Rc::clone(&self.table_bytes),
         ));
         self.parsed
             .try_reserve(1)
@@ -849,6 +921,36 @@ impl Space {
         })
     }
 
+    /// Converts pixels of one byte a component to opaque RGBA at once where
+    /// that stands for [`Self::sample`] on each. Answers whether it did.
+    pub(super) fn convert_bytes(
+        &self,
+        source: &[u8],
+        decode: &Decode,
+        intent: Intent,
+        out: &mut [[u8; 4]],
+    ) -> Result<bool> {
+        let components = self.components();
+        debug_assert_eq!(source.len(), out.len() * components);
+        let whole = |ranges: &[[f64; 2]]| ranges.iter().all(|range| matches!(range, [0., 1.]));
+        if decode.max != u8::MAX || !whole(&decode.ranges[..components]) {
+            return Ok(false);
+        }
+        match self {
+            Self::Rgb => {
+                for (pixel, &[r, g, b]) in out.iter_mut().zip(source.as_chunks::<3>().0) {
+                    *pixel = [r, g, b, 255];
+                }
+                Ok(true)
+            }
+            Self::Icc(icc) if out.len() >= TABLE_PIXELS_MIN && whole(&icc.ranges[..components]) => {
+                icc.convert_bytes(intent.resolve_icc()?, source, out)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     pub(super) fn sample(&self, raw: &[u8], decode: &Decode, intent: Intent) -> Result<Color> {
         let components = self.components();
         let channels = raw.get(..components).ok_or(invalid("short image sample"))?;
@@ -897,6 +999,128 @@ mod tests {
         }
         let bytes: usize = profiles.parsed.values().map(|t| t.cache_bytes()).sum();
         assert_eq!(bytes, 1536 * 1024);
+        Ok(())
+    }
+
+    /// Pixels of all kinds, more than the images that stay without a table.
+    fn pixels(components: usize) -> Vec<u8> {
+        let mut state = 7u32;
+        let mut next = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        };
+        let count = TABLE_PIXELS_MIN + 1027;
+        let mut pixels: Vec<u8> = (0..count * components).map(|_| next()).collect();
+        pixels[..components].fill(0);
+        pixels[components..2 * components].fill(u8::MAX);
+        pixels
+    }
+
+    #[test]
+    fn whole_images_convert_as_their_pixels() -> Result<()> {
+        let data: [(&[u8], usize, u8); 3] = [
+            (include_bytes!("../../pdfc-color/tests/data/v2.icc"), 3, 0),
+            (
+                include_bytes!("../../pdfc-color/tests/data/rgb_lut16_lab.icc"),
+                3,
+                1,
+            ),
+            (
+                include_bytes!("../../pdfc-color/tests/data/cmyk_lut8_lab.icc"),
+                4,
+                1,
+            ),
+        ];
+        let mut profiles = Profiles::default();
+        let mut spaces = vec![(Space::Rgb, 0)];
+        for (number, (raw, components, tolerance)) in (1..).zip(data) {
+            let transform = IccTransform::parse(raw, RenderingIntent::RelativeColorimetric)
+                .map_err(color_error)?;
+            let ranges = [[0., 1.]; 4];
+            let space =
+                profiles.insert((number, 0), components, ranges, raw.to_vec(), transform)?;
+            spaces.push((space, tolerance));
+        }
+        let intent = Intent::default();
+        for (space, tolerance) in spaces {
+            let components = space.components();
+            let source = pixels(components);
+            let decode = space.decode(8, None)?;
+            let mut out = vec![[0; 4]; source.len() / components];
+            assert!(space.convert_bytes(&source, &decode, intent, &mut out)?);
+            let mut off = 0;
+            for (raw, got) in source.chunks_exact(components).zip(&out) {
+                let expected = space.sample(raw, &decode, intent)?.to_rgba8();
+                for (&got, expected) in got.iter().zip(expected) {
+                    assert!(got.abs_diff(expected) <= tolerance);
+                    off += usize::from(got != expected);
+                }
+            }
+            assert!(off * 1000 < out.len(), "{off} levels differ");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn whole_images_are_converted_at_once_only_where_bytes_mean_0_to_1() -> Result<()> {
+        let raw = include_bytes!("../../pdfc-color/tests/data/v2.icc");
+        let intent = Intent::default();
+        let mut profiles = Profiles::default();
+        let mut space = |number: u32, ranges| {
+            let transform = IccTransform::parse(raw, RenderingIntent::RelativeColorimetric)
+                .map_err(color_error)?;
+            profiles.insert((number, 0), 3, ranges, raw.to_vec(), transform)
+        };
+        let converts = |space: &Space, bits, decode: Option<&Object<'_>>, count: usize| {
+            let decode = space.decode(bits, decode)?;
+            let source = vec![1; count * space.components()];
+            space.convert_bytes(&source, &decode, intent, &mut vec![[0; 4]; count])
+        };
+        let full = space(1, [[0., 1.]; 4])?;
+        let narrow = space(2, [[0., 0.5], [0., 1.], [0., 1.], [0., 1.]])?;
+        let inverted = Object::Array([1, 0, 1, 0, 1, 0].map(Object::Integer).to_vec());
+        assert!(converts(&full, 8, None, TABLE_PIXELS_MIN)?);
+        assert!(!converts(&full, 8, None, TABLE_PIXELS_MIN - 1)?);
+        assert!(!converts(&full, 4, None, TABLE_PIXELS_MIN)?);
+        assert!(!converts(&full, 8, Some(&inverted), TABLE_PIXELS_MIN)?);
+        assert!(!converts(&narrow, 8, None, TABLE_PIXELS_MIN)?);
+        assert!(converts(&Space::Rgb, 8, None, 1)?);
+        assert!(!converts(&Space::Rgb, 8, Some(&inverted), 1)?);
+        assert!(!converts(&Space::Cmyk, 8, None, TABLE_PIXELS_MIN)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_keeps_tables_for_images_within_its_allowance() -> Result<()> {
+        let raw = include_bytes!("../../pdfc-color/tests/data/cmyk_lut8_lab.icc");
+        let mut profiles = Profiles::default();
+        let source = pixels(4);
+        let mut out = vec![[0; 4]; source.len() / 4];
+        let mut first = None;
+        let mut kept = 0;
+        for left in [usize::MAX, 1, 0] {
+            profiles.table_bytes.set(left);
+            let id = (profiles.parsed.len() as u32 + 1, 0);
+            let transform = IccTransform::parse(raw, RenderingIntent::RelativeColorimetric)
+                .map_err(color_error)?;
+            let space = profiles.insert(id, 4, [[0., 1.]; 4], raw.to_vec(), transform)?;
+            let decode = space.decode(8, None)?;
+            // The second time finds the table of the first, or none.
+            for _ in 0..2 {
+                assert!(space.convert_bytes(&source, &decode, Intent::default(), &mut out)?);
+            }
+            let bytes = profiles.parsed[&id].cache_bytes();
+            assert_eq!(bytes > 0, left == usize::MAX);
+            assert_eq!(profiles.table_bytes.get(), left - bytes);
+            kept += bytes;
+            let first = first.get_or_insert_with(|| out.clone());
+            let alike = first
+                .iter()
+                .zip(&out)
+                .all(|(a, b)| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 1));
+            assert!(alike);
+        }
+        assert!(kept > 0 && kept <= 2 << 20);
         Ok(())
     }
 }

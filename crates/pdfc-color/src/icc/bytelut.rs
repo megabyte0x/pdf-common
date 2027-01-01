@@ -3,18 +3,27 @@
 use super::{Clut, LutPipeline, NORMALIZED, PcsEncoding};
 use crate::{
     D50_ICC,
-    encode::{BLOCK, fma, srgb_q32, to_q32},
+    encode::{BLOCK, fma, srgb_bins, to_bins},
     mat3_mul, mat3_vec,
 };
 
 const MAX_BAKED_NODES: usize = 131_072; // 2 MiB of nodes
-const BASE_MASK: u64 = (1 << 20) - 1;
+const STRIDE_SHIFT: u32 = 20;
+const FRACTION_SHIFT: u32 = 39;
+const BASE_MASK: u64 = (1 << STRIDE_SHIFT) - 1;
+const STRIDE_MASK: u64 = (1 << (FRACTION_SHIFT - STRIDE_SHIFT)) - 1;
+/// A fraction of 1 in a key, the largest there is. The bit above it stays
+/// free, so that a key converts to `f32` as an `i64`: x86-64 has no
+/// instruction for a `u64`, and the code for one branches on that bit.
+const ONE: f32 = (1_u64 << (23 + FRACTION_SHIFT)) as f32;
+// A stride is less than the number of nodes.
+const _: () = assert!(MAX_BAKED_NODES as u64 <= STRIDE_MASK);
 const ZERO_MAT: [[f32; 4]; 4] = [[0.0; 4]; 4];
 
 pub(super) struct ByteLut {
     /// One table per input channel, indexed by the input byte.
-    /// bits 40..64: interpolation fraction in Q23 (`0..=1<<23`)
-    /// bits 20..40: this axis's CLUT stride, in nodes
+    /// bits 39..63: interpolation fraction in Q23 (`0..=1<<23`)
+    /// bits 20..39: this axis's CLUT stride, in nodes
     /// bits  0..20: `grid index * stride` (this axis's share of the base node index)
     keys: Vec<[u64; 256]>,
     /// CLUT nodes after the affine part of the pipeline, lane 3 is 0.
@@ -274,8 +283,8 @@ impl ByteLut {
                 let pos = x.clamp(0.0, 1.0) * (g - 1) as f64;
                 let idx = (pos as usize).min(g - 2);
                 let frac = pos - idx as f64;
-                (((frac * 8_388_608.0).round() as u64) << 40)
-                    | ((s as u64) << 20)
+                (((frac * 8_388_608.0).round() as u64) << FRACTION_SHIFT)
+                    | ((s as u64) << STRIDE_SHIFT)
                     | ((idx * s) as u64)
             });
             keys.push(table);
@@ -371,17 +380,17 @@ fn madd(acc: [f32; 4], x: [f32; 4], s: f32) -> [f32; 4] {
 )]
 #[inline(always)]
 fn stride(k: u64) -> usize {
-    ((k >> 20) & BASE_MASK) as usize
+    ((k >> STRIDE_SHIFT) & STRIDE_MASK) as usize
 }
 
-/// The interpolation weight of a key. The fraction sits in the top 24 bits, so
-/// the whole key scaled by 2^-63 is the fraction; the stride and index bits
+/// The interpolation weight of a key. The fraction sits above the rest, so the
+/// whole key divided by [`ONE`] is the fraction; the stride and index bits
 /// below it are worth less than 2^-23 and vanish in the f32 rounding of a
 /// non-zero fraction.
 #[allow(clippy::inline_always, reason = "Weight extraction in hot CLUT loop")]
 #[inline(always)]
 fn weight(k: u64) -> f32 {
-    k as f32 * (1.0 / 9_223_372_036_854_775_808.0)
+    k.cast_signed() as f32 * (1.0 / ONE)
 }
 
 /// Sorts three keys so the largest fraction comes first.
@@ -408,7 +417,8 @@ fn tetra(nodes: &[[f32; 4]], base: usize, [a, b, c]: [u64; 3]) -> [f32; 4] {
     madd(v, sub(c3, c2), weight(c))
 }
 
-/// The stages after interpolation, up to a Q32 linear sRGB value per lane.
+/// The stages after interpolation, up to a linear sRGB value per lane that is
+/// ready for the table of levels.
 #[allow(
     clippy::inline_always,
     reason = "Monomorphized per-pixel post-processing"
@@ -418,7 +428,7 @@ fn post<const CLAMP: bool, const LAB: bool>(
     mut v: [f32; 4],
     clamp: &[[f32; 4]; 4],
     lab: &[[f32; 4]; 4],
-) -> [u32; 4] {
+) -> [f32; 4] {
     if CLAMP {
         v = std::array::from_fn(|i| v[i].clamp(0.0, 1.0));
         let acc = madd(clamp[3], clamp[0], v[0]);
@@ -439,7 +449,7 @@ fn post<const CLAMP: bool, const LAB: bool>(
         let acc = madd(acc, lab[1], g[1]);
         v = madd(acc, lab[2], g[2]);
     }
-    std::array::from_fn(|i| to_q32(v[i]))
+    std::array::from_fn(|i| to_bins(v[i]))
 }
 
 #[inline(never)]
@@ -452,7 +462,7 @@ fn convert_blocks<const CLAMP: bool, const LAB: bool, const D4: bool>(
     dst: &mut [u8],
 ) {
     let mut interpolated = [[0.0_f32; 4]; BLOCK];
-    let mut linear = [[0_u32; 4]; BLOCK];
+    let mut linear = [[0.0_f32; 4]; BLOCK];
     let inputs = if D4 { 4 } else { 3 };
     for (s, d) in src.chunks(inputs * BLOCK).zip(dst.chunks_mut(3 * BLOCK)) {
         // Pass 1: key lookups and interpolation, one pixel at a time.
@@ -487,7 +497,7 @@ fn convert_blocks<const CLAMP: bool, const LAB: bool, const D4: bool>(
         }
         // Pass 3: table-driven sRGB encode.
         for (q, d) in linear.iter().zip(d.as_chunks_mut::<3>().0) {
-            *d = [srgb_q32(q[0]), srgb_q32(q[1]), srgb_q32(q[2])];
+            *d = [srgb_bins(q[0]), srgb_bins(q[1]), srgb_bins(q[2])];
         }
     }
 }

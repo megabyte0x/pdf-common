@@ -21,9 +21,9 @@ use crate::tables::MATCH_LENGTH_MAX;
 /// Shortest match the parsers emit.
 const MATCH_LENGTH_MIN: usize = 4;
 /// Sequences between block-split checks.
-const CHECK_INTERVAL_SEQS: usize = 4096;
+const CHECK_INTERVAL_SEQS: usize = 1024;
 /// Minimum sequences in a block before a statistics-based split is allowed.
-const SPLIT_SEQS_MIN: usize = 8192;
+const SPLIT_SEQS_MIN: usize = 4096;
 /// A block is always ended once it holds this many sequences.
 const BLOCK_SEQS_MAX: usize = 1 << 16;
 /// The parsers step over one more byte per `2^SKIP_SHIFT` consecutive
@@ -31,6 +31,9 @@ const BLOCK_SEQS_MAX: usize = 1 << 16;
 const SKIP_SHIFT: u32 = 5;
 /// Largest number of extra bytes stepped over per failed search.
 const SKIP_MAX: usize = 31;
+/// Of a match longer than twice this, the lazy parser indexes only so many
+/// bytes at each end: the window holds the rest already.
+const INDEXED_ENDS_BYTES: usize = 32;
 /// Largest table size exponent of the level-1 parser.
 const FAST_HASH_BITS_MAX: u32 = 14;
 
@@ -60,7 +63,7 @@ const _: () = {
     let mut level = 1;
     while level <= 9 {
         let config = config(level);
-        assert!(config.hash_len >= 4 && config.hash_len <= 8);
+        assert!(config.hash_len >= 5 && config.hash_len <= 8);
         assert!(config.nice <= MATCH_LENGTH_MAX);
         if let Strategy::Lazy { lazy, good } = config.strategy {
             assert!(good <= lazy && lazy <= MATCH_LENGTH_MAX);
@@ -88,7 +91,7 @@ enum Strategy {
 struct Config {
     /// How sequences are chosen.
     strategy: Strategy,
-    /// Bytes hashed by the chains (4..=8).
+    /// Bytes hashed by the chains (5..=8).
     hash_len: u32,
     /// Chain links followed per lookup.
     max_chain: u32,
@@ -102,9 +105,9 @@ const fn config(level: u8) -> Config {
         1 => (Strategy::Fast, 8, 0, 0),
         2 => (Strategy::Greedy { insert_limit: 8 }, 5, 4, 16),
         3 => (Strategy::Lazy { lazy: 8, good: 4 }, 6, 16, 32),
-        4 => (Strategy::Lazy { lazy: 16, good: 8 }, 6, 24, 64),
-        5 => (Strategy::Lazy { lazy: 32, good: 8 }, 7, 40, 258),
-        6 => (Strategy::Lazy { lazy: 32, good: 8 }, 7, 64, 258),
+        4 => (Strategy::Lazy { lazy: 8, good: 4 }, 7, 16, 64),
+        5 => (Strategy::Lazy { lazy: 16, good: 4 }, 7, 24, 128),
+        6 => (Strategy::Lazy { lazy: 16, good: 4 }, 7, 32, 128),
         7 => (Strategy::Lazy { lazy: 64, good: 16 }, 7, 128, 258),
         8 => (Strategy::Lazy { lazy: 96, good: 32 }, 7, 144, 258),
         _ => (Strategy::Lazy { lazy: 96, good: 32 }, 7, 160, 258),
@@ -363,7 +366,14 @@ fn parse_lazy<const LINKS: usize>(
             } else {
                 s.matched(enc, prev_len, prev_dist);
                 let end = pos - 1 + prev_len;
-                chains.insert_range(data, pos + 1..end.min(hash_end));
+                let last = end.min(hash_end);
+                if prev_len <= 2 * INDEXED_ENDS_BYTES {
+                    chains.insert_range(data, pos + 1..last);
+                } else {
+                    let head = pos + 1..(pos + 1 + INDEXED_ENDS_BYTES).min(last);
+                    chains.insert_range(data, head);
+                    chains.insert_range(data, (end - INDEXED_ENDS_BYTES).min(last)..last);
+                }
                 pending = None;
                 pos = end;
             }
@@ -380,9 +390,14 @@ fn parse_lazy<const LINKS: usize>(
                 pos += 1;
             } else {
                 misses += 1;
-                let end = (pos + skip_step(misses)).min(hash_end);
-                s.literals(enc, &data[pos..end]);
-                pos = end;
+                if misses < 1 << SKIP_SHIFT {
+                    s.literal(enc, data[pos]);
+                    pos += 1;
+                } else {
+                    let end = (pos + skip_step(misses)).min(hash_end);
+                    s.literals(enc, &data[pos..end]);
+                    pos = end;
+                }
             }
         }
     }

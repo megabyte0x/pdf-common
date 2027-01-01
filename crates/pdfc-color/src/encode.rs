@@ -86,58 +86,69 @@ pub(crate) const fn level(linear: f64) -> u8 {
     lo as u8
 }
 
-const fn ceil_u64(v: f64) -> u64 {
-    let i = v as u64;
-    if (i as f64) < v { i + 1 } else { i }
+/// The least `f32` that is not below `v`, which is positive and finite.
+const fn ceil_f32(v: f64) -> f32 {
+    let nearest = v as f32;
+    if (nearest as f64) < v {
+        f32::from_bits(nearest.to_bits() + 1)
+    } else {
+        nearest
+    }
 }
 
-const fn build_tq() -> [u64; 257] {
-    let mut tq = [0_u64; 257];
-    let mut k = 1;
-    while k <= 255 {
-        tq[k] = ceil_u64(THRESHOLD_TABLE[k] * 4_294_967_296.0);
-        k += 1;
-    }
-    tq[256] = u64::MAX;
-    tq
-}
+/// A value below the first threshold, so of level 0.
+const LEAST: f32 = 1.0 / 8192.0;
+/// The largest `f32` below 1, of level 255.
+const LARGEST: f32 = f32::from_bits(1.0_f32.to_bits() - 1);
+const _: () = assert!((LEAST as f64) < THRESHOLD_TABLE[1]);
 
-const TQ_TABLE: [u64; 257] = build_tq();
+/// Bins of the `f32` values from [`LEAST`] to [`LARGEST`]: the exponent and
+/// the top seven bits of the mantissa.
+const BIN_SHIFT: u32 = 16;
+const BINS: usize = 2048;
+// The index is the low bits of a bin's number, which are its own.
+const _: () = assert!((LARGEST.to_bits() >> BIN_SHIFT) - (LEAST.to_bits() >> BIN_SHIFT) < 2048);
+const _: () = assert!(
+    (LARGEST.to_bits() >> BIN_SHIFT) as usize / BINS
+        == (LEAST.to_bits() >> BIN_SHIFT) as usize / BINS
+);
 
-// Consecutive Q32 thresholds must be at least one bin (2^20) apart so no bin
-// holds two thresholds.
-const _: () = {
-    let mut k = 1;
-    while k < 255 {
-        assert!(TQ_TABLE[k + 1] - TQ_TABLE[k] >= 1 << 20);
-        k += 1;
-    }
-};
-
-const fn build_level_q32() -> [u32; 4096] {
-    let mut table = [0_u32; 4096];
-    let mut i = 0_usize;
-    let mut base = 0_usize;
-    while i < 4096 {
-        let lo = (i as u64) << 20;
-        let hi = lo + (1 << 20);
-        while base < 255 && TQ_TABLE[base + 1] <= lo {
-            base += 1;
+/// For each bin, what to add to the bits of a value in it so that its level is
+/// in bits 16 to 24: the level at the start of the bin, and a carry from the
+/// low bits at the threshold in it.
+const fn build_level_bins() -> [u32; BINS] {
+    let mut table = [0_u32; BINS];
+    let mut bin = LEAST.to_bits() >> BIN_SHIFT;
+    let last = LARGEST.to_bits() >> BIN_SHIFT;
+    let mut level = 0_usize;
+    while bin <= last {
+        let start = bin << BIN_SHIFT;
+        let end = start + (1 << BIN_SHIFT);
+        let mut edge = end;
+        if level < 255 {
+            let next = ceil_f32(THRESHOLD_TABLE[level + 1]).to_bits();
+            assert!(next >= start);
+            if next < end {
+                edge = next;
+            }
         }
-        let edge = if base < 255 && TQ_TABLE[base + 1] < hi {
-            (TQ_TABLE[base + 1] - lo) as u32
-        } else {
-            1 << 21
-        };
-        table[i] = (((base as u32) << 21) + ((1 << 21) - edge)).wrapping_sub((i as u32) << 20);
-        i += 1;
+        table[bin as usize % BINS] = ((level as u32) << BIN_SHIFT)
+            .wrapping_add(end - edge)
+            .wrapping_sub(start);
+        if edge < end {
+            level += 1;
+            // No bin holds two thresholds.
+            assert!(level == 255 || ceil_f32(THRESHOLD_TABLE[level + 1]).to_bits() >= end);
+        }
+        bin += 1;
     }
+    assert!(level == 255);
     table
 }
 
-pub(crate) static LEVEL_Q32: [u32; 4096] = build_level_q32();
+static LEVEL_BINS: [u32; BINS] = build_level_bins();
 
-/// Pixels per block for batched `f32` -> Q32 -> sRGB loops so block buffers stay in L1.
+/// Pixels per block for batched `f32` -> sRGB loops so block buffers stay in L1.
 pub(crate) const BLOCK: usize = 64;
 
 /// Fused multiply-add on aarch64, plain `a * b + c` elsewhere (avoiding libm `fmaf`).
@@ -154,24 +165,28 @@ pub(crate) fn fma(a: f32, b: f32, c: f32) -> f32 {
     }
 }
 
-/// Converts a linear value to Q32, saturating: negatives and NaN give 0, values >= 1 give `u32::MAX`.
+/// Brings a linear value into the range that [`srgb_bins`] takes, without
+/// changing its level: NaN and what is below the first threshold become
+/// [`LEAST`], and 1 and more [`LARGEST`].
 #[allow(
     clippy::inline_always,
-    reason = "Hot per-pixel Q32 conversion in the baked CLUT post loop"
+    reason = "Hot per-lane range reduction before the sRGB table"
 )]
 #[inline(always)]
-pub(crate) fn to_q32(linear: f32) -> u32 {
-    (linear * 4_294_967_296.0) as u32
+pub(crate) fn to_bins(linear: f32) -> f32 {
+    let x = if linear > LEAST { linear } else { LEAST };
+    if x < LARGEST { x } else { LARGEST }
 }
 
-/// The sRGB level of a Q32 linear value.
+/// The sRGB level of a linear value that [`to_bins`] returned.
 #[allow(
     clippy::inline_always,
     reason = "Hot per-pixel sRGB encoder in the baked CLUT encode loop"
 )]
 #[inline(always)]
-pub(crate) fn srgb_q32(q: u32) -> u8 {
-    (LEVEL_Q32[(q >> 20) as usize].wrapping_add(q) >> 21) as u8
+pub(crate) fn srgb_bins(linear: f32) -> u8 {
+    let bits = linear.to_bits();
+    (LEVEL_BINS[(bits >> BIN_SHIFT) as usize % BINS].wrapping_add(bits) >> BIN_SHIFT) as u8
 }
 
 /// Encodes a linear RGB channel value in `[0, 1]` to an 8-bit sRGB level.
@@ -196,7 +211,7 @@ fn srgb_reference(linear: f64) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{THRESHOLDS, TQ_TABLE, srgb, srgb_q32, srgb_reference, to_q32};
+    use super::{LEAST, THRESHOLDS, ceil_f32, srgb, srgb_bins, srgb_reference, to_bins};
 
     #[test]
     fn exact_at_every_threshold() {
@@ -254,31 +269,33 @@ mod tests {
     }
 
     #[test]
-    fn srgb_q32_matches_thresholds_and_sweep() {
+    fn bins_match_thresholds_and_sweep() {
+        let level = |x: f32| srgb_bins(to_bins(x));
         for k in 1_u8..=255 {
-            let t = TQ_TABLE[usize::from(k)] as u32;
-            assert_eq!(srgb_q32(t), k, "at threshold k={k}");
-            assert_eq!(srgb_q32(t - 1), k - 1, "below threshold k={k}");
+            let t = ceil_f32(THRESHOLDS[usize::from(k)]);
+            assert_eq!(level(t), k, "at threshold k={k}");
+            assert_eq!(level(t.next_down()), k - 1, "below threshold k={k}");
         }
-        assert_eq!(srgb_q32(0), 0);
-        assert_eq!(srgb_q32(u32::MAX), 255);
-
-        let mut q = 0_u32;
-        loop {
-            assert_eq!(
-                srgb_q32(q),
-                srgb(f64::from(q) / 4_294_967_296.0),
-                "sweep mismatch at q={q}"
-            );
-            let Some(next) = q.checked_add(997) else {
-                break;
-            };
-            q = next;
+        for bits in (0.5 * LEAST).to_bits()..=1.5_f32.to_bits() {
+            let x = f32::from_bits(bits);
+            // Every value near a bin's edges, and one in 61 elsewhere.
+            if (bits & 0xffff).wrapping_add(2) & 0xffff > 4 && !bits.is_multiple_of(61) {
+                continue;
+            }
+            assert_eq!(level(x), srgb(f64::from(x)), "x={x}");
         }
-
-        assert_eq!(to_q32(-1.0), 0);
-        assert_eq!(to_q32(f32::NAN), 0);
-        assert_eq!(to_q32(1.0), u32::MAX);
-        assert_eq!(to_q32(2.0), u32::MAX);
+        for x in [
+            f32::NAN,
+            f32::NEG_INFINITY,
+            -1.0,
+            -0.0,
+            0.0,
+            f32::MIN_POSITIVE,
+        ] {
+            assert_eq!(level(x), 0, "x={x}");
+        }
+        for x in [1.0_f32.next_down(), 1.0, 2.0, f32::INFINITY] {
+            assert_eq!(level(x), 255, "x={x}");
+        }
     }
 }

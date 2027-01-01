@@ -135,14 +135,14 @@ fn unfilter_row_avx2(
 
 #[cfg(test)]
 thread_local! {
-    /// Set by tests to run the portable build of the reconstruction.
-    static PORTABLE_ONLY: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// Set by tests to run the portable build of the kernels.
+    pub(crate) static PORTABLE_ONLY: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
-/// Whether a test asked for the portable build of the reconstruction.
+/// Whether a test asked for the portable build of the kernels.
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-fn portable_only() -> bool {
+pub(crate) fn portable_only() -> bool {
     #[cfg(test)]
     return PORTABLE_ONLY.get();
     #[cfg(not(test))]
