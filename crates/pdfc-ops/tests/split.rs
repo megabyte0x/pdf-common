@@ -112,7 +112,8 @@ fn unselected_pages_do_not_drag_their_objects_along() {
     let analysis = pdfc_ops::analyze_pdf(&out).unwrap();
     assert_eq!(analysis.pages, 1);
     assert_eq!(analysis.other_streams, 0);
-    assert_eq!(analysis.images, rich.sizes.images);
+    // The pages share a font and a picture, and this one draws only text.
+    assert_eq!(analysis.images, 0);
     assert_eq!(analysis.fonts, rich.sizes.fonts);
 }
 

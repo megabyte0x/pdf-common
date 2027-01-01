@@ -15,6 +15,7 @@ use crate::portfolio::Portfolio;
 use crate::requirements::{Requirement, add_requirement, read_requirements};
 use crate::structure::{SourceEdits, SourceStructure, StructureOutput};
 use crate::text::encode_text;
+use crate::usage::{NameCache, UsedResources};
 
 const CATALOG_ID: ObjectId = (1, 0);
 const PAGES_ID: ObjectId = (2, 0);
@@ -206,23 +207,31 @@ impl<'a> OutputBuilder<'a> {
     }
 
     /// Copies `selected` pages of `document` (in that order; repeats
-    /// allowed) with every object they reach. `all_pages` lists every page
-    /// of the source so that unselected pages are not dragged in through
-    /// links; references to them become `null`. `parts` are the document
-    /// parts of the source, when its pages are marked with them.
-    pub(crate) fn append_pages<'s>(
+    /// allowed) with every object they reach. When pages are left out, so
+    /// are the resources that the content of the others does not name (see
+    /// [`crate::usage`]); `names` keeps what that content names for the next
+    /// outputs. `all_pages` lists every page of the source so that
+    /// unselected pages are not dragged in through links; references to them
+    /// become `null`. `parts` are the document parts of the source, when its
+    /// pages are marked with them.
+    pub(crate) fn append_used<'s>(
         &mut self,
         document: &Document<'s>,
         all_pages: &[ObjectId],
         selected: &[ObjectId],
-        named: NamedDestinations,
         parts: Option<&PartNodes>,
+        names: &NameCache,
     ) -> Result<Copied<'s>, MergeError> {
         assert_ne!(selected, []);
         debug_assert!(self.structure.is_none());
         self.declared.note(document, parts.is_some());
         let source = Source::of(all_pages, selected, parts);
-        let plan = self.plan(document, &source, None, named, None)?;
+        let chosen: IdSet = selected.iter().copied().collect();
+        let has_all_pages = all_pages.iter().all(|page| chosen.contains(page));
+        let mut used =
+            (!has_all_pages).then(|| UsedResources::new(document, names).without_lengths());
+        let named = NamedDestinations::Refused;
+        let plan = self.plan(document, &source, None, named, None, used.as_mut())?;
         self.opening = opening_destination(document, |page| {
             let copied = plan.selected.contains(&page);
             copied.then(|| plan.id_map.get(&page).copied()).flatten()
@@ -232,14 +241,19 @@ impl<'a> OutputBuilder<'a> {
         let mut objects = Vec::with_capacity(plan.id_map.len() + plan.repeats.len());
         for (old_id, new_id) in copied.chain(plan.repeats.iter().copied()) {
             if let Some(original) = document.objects.get(&old_id) {
-                objects.push((new_id, copy_object(&plan, old_id, original.clone())));
+                let mut original = original.clone();
+                if let Some(used) = &used {
+                    used.trim(old_id, &mut original, &plan.id_map);
+                }
+                objects.push((new_id, copy_object(&plan, old_id, original)));
             }
         }
         Ok(objects)
     }
 
-    /// Like [`OutputBuilder::append_pages`], but consumes `document` and
-    /// moves the copied objects out of it instead of cloning them.
+    /// Copies `selected` pages of `document` like
+    /// [`OutputBuilder::append_used`], but with all their resources, and
+    /// moves the objects out of `document` instead of cloning them.
     pub(crate) fn append_pages_owned<'s>(
         &mut self,
         mut document: Document<'s>,
@@ -252,7 +266,7 @@ impl<'a> OutputBuilder<'a> {
         debug_assert!(self.structure.is_none());
         self.declared.note(&document, parts.is_some());
         let source = Source::of(all_pages, selected, parts);
-        let plan = self.plan(&document, &source, None, named, None)?;
+        let plan = self.plan(&document, &source, None, named, None, None)?;
         let mut objects = Vec::with_capacity(plan.id_map.len() + plan.repeats.len());
         // Repeated pages are clones of an object that is moved below.
         for &(old_id, new_id) in &plan.repeats {
@@ -288,7 +302,7 @@ impl<'a> OutputBuilder<'a> {
         let named = NamedDestinations::Ignored;
         let extras = Some((&level, &mut uses));
         let source = Source::of(all_pages, selected, parts);
-        let plan = self.plan(&document, &source, structure.as_ref(), named, extras)?;
+        let plan = self.plan(&document, &source, structure.as_ref(), named, extras, None)?;
         if structure.is_some() && !plan.repeats.is_empty() {
             return Err(MergeError::Unsupported(
                 "repeating a page of a tagged PDF is not supported by the Rust PDF merger",
@@ -358,14 +372,16 @@ impl<'a> OutputBuilder<'a> {
     }
 
     /// Allocates output ids for the selected pages and every object they
-    /// reach, validating each reached object.
-    fn plan(
+    /// reach, validating each reached object. `used` holds back the
+    /// resources that the pages do not use.
+    fn plan<'d, 's>(
         &mut self,
-        document: &Document<'_>,
+        document: &'d Document<'s>,
         source: &Source<'_>,
         structure: Option<&SourceStructure<'_>>,
         named: NamedDestinations,
         mut level: Option<(&SourceLevel<'_>, &mut NamedUses)>,
+        mut used: Option<&mut UsedResources<'d, 's>>,
     ) -> Result<CopyPlan, MergeError> {
         let (all_pages, selected) = (source.all_pages, source.selected);
         let selected_set: IdSet = selected.iter().copied().collect();
@@ -450,7 +466,25 @@ impl<'a> OutputBuilder<'a> {
         }
         // Each id is queued at most once (on its first insertion into
         // `id_map`), so the loop runs at most once per source object.
-        while let Some(old_id) = queue.pop_front() {
+        loop {
+            let Some(old_id) = queue.pop_front() else {
+                let Some(used) = &mut used else {
+                    break;
+                };
+                referenced.clear();
+                used.release(&id_map, &mut referenced);
+                if referenced.is_empty() {
+                    break;
+                }
+                self.enqueue(
+                    document,
+                    &referenced,
+                    (&excluded, filter),
+                    &mut id_map,
+                    &mut queue,
+                )?;
+                continue;
+            };
             let Some(object) = document.objects.get(&old_id) else {
                 continue;
             };
@@ -462,8 +496,12 @@ impl<'a> OutputBuilder<'a> {
                 collect_named_uses(document, object, uses, lasting, &mut pending);
             }
             referenced.clear();
-            let skip_parent = selected_set.contains(&old_id);
-            collect_object_references(object, skip_parent, &mut pending, &mut referenced);
+            let is_page = selected_set.contains(&old_id);
+            if let Some(used) = &mut used {
+                used.collect(old_id, object, is_page, &id_map, &mut referenced);
+            } else {
+                collect_object_references(object, is_page, &mut pending, &mut referenced);
+            }
             self.enqueue(
                 document,
                 &referenced,

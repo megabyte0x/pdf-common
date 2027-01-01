@@ -10,6 +10,10 @@
 //! to the selected pages. Its PDF/UA identifier is dropped, since part of a
 //! conforming document need not conform (a table can lose its header row).
 //!
+//! An output without some of the pages also leaves out the pictures, fonts
+//! and other resources that only those pages use, as [`crate::subset`]
+//! describes.
+//!
 //! Every output declares the developer extensions and requirements of the
 //! source (all but the two extensions about how a file is encrypted), and
 //! keeps the document parts of its pages: each part gets the pages that
@@ -32,14 +36,13 @@ use pdfc_core::{Document, ObjectId};
 
 use crate::about::About;
 use crate::copy::OutputBuilder;
-use crate::merge::{
-    MergeError, NamedDestinations, load_supported_document, materialize_inherited_attributes,
-};
+use crate::merge::{MergeError, load_supported_document, materialize_inherited_attributes};
 use crate::part_pages::{self, PartNodes};
 use crate::structure::is_tagged;
 use crate::subset::PageSubsetter;
 use crate::support::collect_ordered_pages;
 use crate::tag_index::TagIndex;
+use crate::usage::NameCache;
 
 /// A loaded source document from which any number of page selections can
 /// be extracted without re-parsing (useful for size-bounded splitting that
@@ -49,6 +52,8 @@ use crate::tag_index::TagIndex;
 pub struct PageExtractor<'a> {
     source: Source<'a>,
     version: String,
+    /// The resources that the content of an untagged source names.
+    names: NameCache,
 }
 
 #[derive(Debug)]
@@ -91,7 +96,11 @@ impl<'a> PageExtractor<'a> {
             let about = Box::new(About::read(&document, pages.len()).settled());
             Source::Plain(Box::new(document), pages, parts, about)
         };
-        Ok(Self { source, version })
+        Ok(Self {
+            source,
+            version,
+            names: NameCache::default(),
+        })
     }
 
     /// Number of pages in the source.
@@ -126,9 +135,8 @@ impl<'a> PageExtractor<'a> {
                     indices.iter().map(|&index| pages[index as usize]).collect();
                 let mut output = OutputBuilder::new();
                 output.about = about.of_pages(indices.iter().map(|&index| index as usize));
-                let named = NamedDestinations::Refused;
                 let copied =
-                    output.append_pages(document, pages, &selected, named, parts.as_ref())?;
+                    output.append_used(document, pages, &selected, parts.as_ref(), &self.names)?;
                 output.finish(copied, self.version.clone())
             }
             Source::Tagged(subsetter) => {

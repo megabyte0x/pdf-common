@@ -46,6 +46,8 @@ Times on an x86-64 server core; other processors gain less or nothing where a li
 
 - **Merged forms: scripts follow renamed fields.** When two files have a field `Name`, a merge renames the later one to `Name-2`. The scripts, buttons and signature locks of that file now use the new name too, also where a script puts the name together while it runs. Functions that both files define get separate names, so each file's scripts keep working on its own fields. `MergeNoteKind::ScriptsNotFollowed` counts scripts that may still use an old name.
 - A merge also sees that two fields have the same name when the files write it in different encodings.
+- **Split pages no longer carry pictures they don't draw.** When the pages of a file share one list of pictures, fonts and other resources, every part used to get the whole list: a file of 14 MB with 153 pages became 2 GB, and is now 24 MB. A part keeps what its content names, and everything when some of the content can't be read. This holds for every way to split or extract pages, also in the packages for Python and JavaScript. Extracting all pages, merging and editing pages in place keep the lists as they are. Other files take 5 to 15% longer to split, and pages with large drawings more, because their content has to be read.
+- `Dictionary::retain` in `pdfc-core` keeps the entries that a closure picks.
 - `pdfc-view` no longer runs out of stack, which ended the whole program, on a page whose forms, groups or masks lie more than about 700 deep inside one another. It still leaves out what is over 1,000 deep.
 - `pdfc-view` draws these like the standard says:
   - Letters of one text object that lie on each other in different colors, or that are turned both ways, no longer show through when they are half transparent.

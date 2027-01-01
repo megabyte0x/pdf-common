@@ -106,6 +106,7 @@ pub mod subset;
 mod support;
 mod tag_index;
 pub mod text;
+mod usage;
 pub mod viewer;
 pub mod views3d;
 pub mod xmp;
