@@ -64,7 +64,7 @@ fn lookup_table(table: &[i8; 16]) -> __m512i {
 
 /// The tables and constants of one validation run.
 #[derive(Clone, Copy)]
-struct Tables {
+pub(super) struct Tables {
     first_high: __m512i,
     first_low: __m512i,
     second_high: __m512i,
@@ -91,7 +91,7 @@ fn back_indices(back: u8) -> __m512i {
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
 #[inline]
-fn tables() -> Tables {
+pub(super) fn tables() -> Tables {
     Tables {
         first_high: lookup_table(&FIRST_HIGH),
         first_low: lookup_table(&FIRST_LOW),
@@ -132,7 +132,7 @@ fn error_parts(t: &Tables, input: __m512i, previous: __m512i) -> (__m512i, __m51
 /// Bit `i` set when an error shows at byte `i` of `input`.
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
 #[inline]
-fn error_mask(t: &Tables, input: __m512i, previous: __m512i) -> u64 {
+pub(super) fn error_mask(t: &Tables, input: __m512i, previous: __m512i) -> u64 {
     let (special, required) = error_parts(t, input, previous);
     let zero = _mm512_setzero_si512();
     let errors = _mm512_ternarylogic_epi32::<A_OR_B_XOR_C>(zero, special, required);
