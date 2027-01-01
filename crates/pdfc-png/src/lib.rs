@@ -26,12 +26,17 @@
 //! * output in the file's own layout or expanded to 8-bit RGBA, RGB or
 //!   grey ([`OutputFormat`]).
 //!
-//! Encoding ([`encode`], [`encode_animation`]): every colour type and bit
-//! depth for stills, fixed filters or the adaptive
+//! Encoding ([`encode`], [`encode_to_writer`], [`encode_animation`]): every
+//! colour type and bit depth for stills, fixed filters or the adaptive
 //! minimum-sum-of-absolute-differences heuristic, zlib levels 0 to 9,
 //! palette and `tRNS`, optional automatic palette reduction, the metadata
 //! chunks above, optional Adam7 interlacing, and RGBA8 APNG animations with
 //! independent zlib streams and optional hidden default image.
+//!
+//! All still compression levels stream filtered scanlines through bounded
+//! working buffers instead of materializing a full filtered raster in memory,
+//! and [`encode_to_writer`] emits 64 KiB `IDAT` chunks directly to a
+//! [`std::io::Write`] sink without buffering the whole output file.
 //!
 //! Level 1 is a dedicated fast path rather than `pdfc-flate`'s level 1:
 //! filtered rows go straight to a streaming deflate coder (RFC 1950 and
@@ -41,9 +46,10 @@
 //! rebalanced, and a stored block when that is smaller. The
 //! adaptive filter at this level, and the literal histograms of long
 //! stretches, are estimated from a sample (one 128-byte block in eight,
-//! one 64-byte block in four). Levels 2 to 9 use an image-tuned DEFLATE
-//! coder with the full adaptive filter, bypassing hash chains over uniform
-//! runs and omitting unprofitable short far matches on low-entropy residuals.
+//! one 64-byte block in four). Levels 2 to 9 use a streaming image-tuned
+//! DEFLATE coder with a 32 KiB sliding window and the full adaptive filter,
+//! bypassing hash chains over uniform runs and omitting unprofitable short
+//! far matches on low-entropy residuals.
 //!
 //! PDF embedding ([`to_pdf_image`], [`raw_image_data`], [`split_alpha`]):
 //! the stored `IDAT` stream with its predictor parameters
@@ -52,7 +58,7 @@
 //!
 //! Not implemented: non-RGBA8 APNG encoding, gamma or colour
 //! management, `sBIT`/`bKGD`/`tIME`/`eXIf`/`cICP` and other chunks (they
-//! are skipped), streaming (files are decoded and built in memory).
+//! are skipped), streaming decoding (decoded images are built in memory).
 //!
 //! # Examples
 //!
@@ -104,8 +110,8 @@ pub use convert::OutputFormat;
 pub use decode::{
     DecodeOptions, Image, ImageInfo, Limits, decode, decode_animation, decode_with, read_info,
 };
-pub use encode::{EncodeOptions, FilterStrategy, encode, encode_animation};
-pub use error::{DecodeError, EncodeError};
+pub use encode::{EncodeOptions, FilterStrategy, encode, encode_animation, encode_to_writer};
+pub use error::{DecodeError, EncodeError, WriteError};
 pub use filter::FilterType;
 pub use metadata::{
     Chromaticities, IccProfile, Metadata, PhysicalDimensions, PhysicalUnit, RenderingIntent,

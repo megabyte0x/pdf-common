@@ -12,7 +12,7 @@ use common::{ALL_FORMATS, Rng, options, pixels};
 use pdfc_png::{
     BitDepth, ColorType, DecodeOptions, FilterStrategy, FilterType, Metadata, OutputFormat,
     PhysicalDimensions, PhysicalUnit, RenderingIntent, TextEntry, Transparency, decode,
-    decode_with, encode, read_info,
+    decode_with, encode, encode_to_writer, raw_image_data, read_info,
 };
 
 const SIZES_PX: [(u32, u32); 6] = [(1, 1), (3, 2), (7, 5), (8, 8), (33, 17), (130, 9)];
@@ -208,4 +208,85 @@ fn rgb_and_grey_transparency_round_trip() {
     let image = decode(&file).unwrap();
     assert_eq!(image.info.transparency, Some(Transparency::Rgb([1, 2, 3])));
     assert_eq!(with_output(&file, OutputFormat::Rgba8)[3], 0);
+}
+
+#[test]
+fn encode_to_writer_matches_encode_across_formats_and_levels() {
+    let mut rng = Rng::new(5);
+    for (color, depth) in ALL_FORMATS {
+        for interlaced in [false, true] {
+            let input = pixels(&mut rng, color, depth, 37, 19);
+            let mut opts = options(color, depth);
+            opts.interlaced = interlaced;
+            let mut streamed = Vec::new();
+            encode_to_writer(&input, 37, 19, &opts, &mut streamed).unwrap();
+            let decoded = decode(&streamed).unwrap();
+            assert_eq!((decoded.color_type, decoded.bit_depth), (color, depth));
+            assert_eq!(decoded.info.header.interlaced, interlaced);
+            assert_eq!(
+                decoded.pixels, input,
+                "{color:?} {depth:?} interlaced={interlaced}"
+            );
+        }
+    }
+
+    // Large multi-IDAT image: verify exact zlib stream parity with `encode`
+    // across level 0, level 1, and levels 2..=9.
+    let (width, height) = (512u32, 384u32);
+    let mut input = vec![0u8; width as usize * height as usize * 3];
+    for (i, byte) in input.iter_mut().enumerate() {
+        *byte = if (i / 30_000) % 2 == 0 {
+            rng.next_u64() as u8
+        } else {
+            ((i / 3) % 251) as u8
+        };
+    }
+    for level in [0u8, 1, 2, 6, 9] {
+        let mut opts = pdfc_png::EncodeOptions::new(ColorType::Rgb);
+        opts.level = level;
+        let in_mem = encode(&input, width, height, &opts).unwrap();
+        let mut streamed = Vec::new();
+        encode_to_writer(&input, width, height, &opts, &mut streamed).unwrap();
+
+        let decoded = decode(&streamed).unwrap();
+        assert_eq!(decoded.pixels, input, "level {level}");
+
+        let mem_raw = raw_image_data(&in_mem, &DecodeOptions::default()).unwrap();
+        let stream_raw = raw_image_data(&streamed, &DecodeOptions::default()).unwrap();
+        assert_eq!(
+            stream_raw.data, mem_raw.data,
+            "IDAT zlib stream differed between encode and encode_to_writer at level {level}"
+        );
+    }
+
+    // Auto-palette and metadata through `encode_to_writer`.
+    let mut palette_input = Vec::new();
+    for i in 0..64u32 {
+        palette_input.extend_from_slice(&[(i % 4) as u8 * 60, 10, 20, 255]);
+    }
+    let mut opts = pdfc_png::EncodeOptions::new(ColorType::Rgba);
+    opts.auto_palette = true;
+    opts.metadata
+        .texts
+        .push(TextEntry::latin1("Author", "pdfc"));
+    let mut streamed = Vec::new();
+    encode_to_writer(&palette_input, 8, 8, &opts, &mut streamed).unwrap();
+    let info = read_info(&streamed, &DecodeOptions::default()).unwrap();
+    assert_eq!(info.header.color_type, ColorType::Indexed);
+    assert_eq!(info.metadata.texts, opts.metadata.texts);
+    assert_eq!(with_output(&streamed, OutputFormat::Rgba8), palette_input);
+
+    // Wide single-row image exercises multi-segment streaming without quadratic
+    // sliding.
+    let wide: Vec<u8> = (0..300_000usize).map(|i| (i % 199) as u8).collect();
+    let mut streamed_wide = Vec::new();
+    encode_to_writer(
+        &wide,
+        300_000,
+        1,
+        &pdfc_png::EncodeOptions::new(ColorType::Gray),
+        &mut streamed_wide,
+    )
+    .unwrap();
+    assert_eq!(decode(&streamed_wide).unwrap().pixels, wide);
 }
