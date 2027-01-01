@@ -24,11 +24,11 @@ The functions come in five groups, each with a WebAssembly file of its own. It i
 
 | Group | Functions | Download (gzip) |
 | --- | --- | --- |
-| `pdf-common/pages` | `getInfo` `analyzeSize` `merge` `split` `extractPages` `rotate` `crop` `scale` `getFormFields` `fillForm` `encrypt` `decrypt` | 490 KB |
+| `pdf-common/pages` | `getInfo` `analyzeSize` `merge` `split` `extractPages` `rotate` `crop` `scale` `getFormFields` `fillForm` `encrypt` `decrypt` | 500 KB |
 | `pdf-common/text` | `extractText` | 1.1 MB |
 | `pdf-common/compress` | `compress` | 1.5 MB |
 | `pdf-common/render` | `openViewer` `renderPage` `renderPagePng` | 1.8 MB |
-| `pdf-common/sign` | `sign` | 260 KB |
+| `pdf-common/sign` | `sign` | 295 KB |
 
 `pdf-common` has them all. Import from a group to keep the files of the others out of your build as well.
 

@@ -24,7 +24,7 @@ All of them bundle for browsers, and three also run on a server. So the package 
 | `mupdf` 1.28 | November 2026 | AGPL-3.0 | 14.3 MB | 0 |
 | `@hyzyla/pdfium` 3.0 | December 2026 | MIT | 14.2 MB | 0 |
 | `@neslinesli93/qpdf-wasm` 0.3 | November 2026 | ISC | 1.4 MB | 0 |
-| **`pdf-common`** | not released yet | Apache-2.0, and OFL and BSD for fonts and tables | 9.2 MB | 0 |
+| **`pdf-common`** | not released yet | Apache-2.0, and OFL and BSD for fonts and tables | 9.4 MB | 0 |
 
 None of them does all of the jobs below. The JavaScript ones draw no pages (but for `pdfjs-dist`, which changes none), and the WebAssembly ones pass on the interface of a C library, or its command line.
 

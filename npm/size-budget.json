@@ -1,8 +1,8 @@
 {
-  "pages": { "bytes": 1375000, "gzip": 507000 },
-  "text": { "bytes": 1560000, "gzip": 1180000 },
-  "compress": { "bytes": 2590000, "gzip": 1541000 },
-  "render": { "bytes": 3304000, "gzip": 1886000 },
-  "sign": { "bytes": 725000, "gzip": 275000 },
-  "scripts": { "bytes": 34000, "gzip": 11000 }
+  "pages": { "bytes": 1397000, "gzip": 525000 },
+  "text": { "bytes": 1583000, "gzip": 1195000 },
+  "compress": { "bytes": 2613000, "gzip": 1565000 },
+  "render": { "bytes": 3304000, "gzip": 1893000 },
+  "sign": { "bytes": 827000, "gzip": 310000 },
+  "scripts": { "bytes": 30000, "gzip": 10500 }
 }
