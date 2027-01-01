@@ -164,6 +164,47 @@ impl fmt::Display for EncodeError {
 
 impl std::error::Error for EncodeError {}
 
+/// Why an image could not be encoded to a [`std::io::Write`] sink.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum WriteError {
+    /// The arguments, pixel buffer, palette, transparency or metadata were
+    /// invalid.
+    Encode(EncodeError),
+    /// Writing to the destination failed.
+    Io(std::io::Error),
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Encode(error) => error.fmt(f),
+            Self::Io(error) => write!(f, "failed to write PNG: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for WriteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Encode(error) => Some(error),
+            Self::Io(error) => Some(error),
+        }
+    }
+}
+
+impl From<EncodeError> for WriteError {
+    fn from(error: EncodeError) -> Self {
+        Self::Encode(error)
+    }
+}
+
+impl From<std::io::Error> for WriteError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
 /// Formats a chunk type as text when it is ASCII, as hex bytes otherwise.
 struct ChunkName([u8; 4]);
 

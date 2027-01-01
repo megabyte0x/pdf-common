@@ -92,6 +92,17 @@ impl Zlib {
         let initial_extra = (total_bytes / 2)
             .saturating_add(block_bound_bytes(total_bytes.min(SEGMENT_BYTES)))
             .saturating_add(64);
+        Self::init(out, initial_extra, total_bytes)
+    }
+
+    /// A streaming encoder whose internal output buffer is bounded to one
+    /// segment and flushed to a sink via [`Self::push_to`] and [`Self::finish_to`].
+    pub(crate) fn new_streaming(total_bytes: usize) -> Self {
+        let initial_extra = block_bound_bytes(total_bytes.min(SEGMENT_BYTES)).saturating_add(64);
+        Self::init(Vec::new(), initial_extra, total_bytes)
+    }
+
+    fn init(out: Vec<u8>, initial_extra: usize, total_bytes: usize) -> Self {
         let mut writer = BitWriter::append_to(out, initial_extra);
         // CMF: deflate with a 32 KiB window; FLG: fastest level, check bits.
         writer.put(0x78 | 0x01 << 8, 16);
@@ -127,6 +138,30 @@ impl Zlib {
         }
     }
 
+    /// Compresses `data` as blocks of at most [`SEGMENT_BYTES`], draining
+    /// completed bytes to `emit` after each segment.
+    pub(crate) fn push_to<E>(
+        &mut self,
+        data: &[u8],
+        emit: &mut impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        assert!(data.len() <= self.budget_bytes, "more input than announced");
+        self.budget_bytes -= data.len();
+        self.adler.update(data);
+        for piece in data.chunks(SEGMENT_BYTES) {
+            find_runs(piece, &mut self.runs);
+            let segment = Segment {
+                data: piece,
+                previous: self.previous,
+                runs: &self.runs,
+            };
+            write_segment(&mut self.writer, &segment);
+            self.writer.drain_into(&mut *emit)?;
+            self.previous = piece.last().copied();
+        }
+        Ok(())
+    }
+
     /// Ends the stream with an empty final block (fixed Huffman: the block
     /// header and the seven-bit end-of-block code) and the checksum.
     pub(crate) fn finish(mut self) -> Vec<u8> {
@@ -137,6 +172,19 @@ impl Zlib {
         let mut out = self.writer.finish();
         out.extend_from_slice(&self.adler.finalize().to_be_bytes());
         out
+    }
+
+    /// Ends a streaming encoder, flushing the final block and checksum to `emit`.
+    pub(crate) fn finish_to<E>(
+        mut self,
+        emit: &mut impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.writer.reserve(16);
+        self.writer.put(1 | 1 << 1, 3);
+        self.writer.put(0, 7);
+        self.writer.align_to_byte();
+        self.writer.drain_into(&mut *emit)?;
+        emit(&self.adler.finalize().to_be_bytes())
     }
 }
 
@@ -803,8 +851,13 @@ impl BitWriter {
         let needed = self.position + bytes + 8;
         if self.out.len() < needed {
             if needed > self.out.capacity() {
-                self.out
-                    .reserve(needed.max(self.out.len() + self.out.len() / 2) - self.out.len());
+                let grown = self
+                    .out
+                    .capacity()
+                    .saturating_add(self.out.capacity() / 2)
+                    .max(64);
+                let target = needed.max(grown);
+                self.out.reserve_exact(target - self.out.len());
             }
             self.out.resize(needed, 0);
         }
@@ -846,6 +899,15 @@ impl BitWriter {
         debug_assert_eq!(self.count, 0);
         self.out[self.position..self.position + bytes.len()].copy_from_slice(bytes);
         self.position += bytes.len();
+    }
+
+    fn drain_into<E>(&mut self, emit: &mut impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
+        if self.position > 0 {
+            emit(&self.out[..self.position])?;
+            self.position = 0;
+            debug_assert!(self.out.len() >= 16);
+        }
+        Ok(())
     }
 
     fn finish(mut self) -> Vec<u8> {

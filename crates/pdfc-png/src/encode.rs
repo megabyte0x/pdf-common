@@ -10,10 +10,22 @@ use crate::metadata::{self, Metadata};
 use crate::types::{
     BitDepth, ColorType, DIMENSION_MAX_PX, Header, Transparency, filtered_bytes, row_bytes,
 };
-use crate::{EncodeError, Limits};
+use crate::{EncodeError, Limits, WriteError};
 
 /// Largest `IDAT` chunk the fallback splitter writes when a stream exceeds 2 GiB.
 const IDAT_CHUNK_MAX_BYTES: usize = 1 << 20;
+
+/// Payload size of each streamed `IDAT` chunk written by [`encode_to_writer`].
+const STREAM_IDAT_CHUNK_BYTES: usize = 65_536;
+
+/// Target filtered-row batch size for streaming filtering (levels 0 and 2–9).
+const FILTER_BATCH_BYTES: usize = 65_536;
+
+/// Maximum payload of one RFC 1951 uncompressed DEFLATE stored block.
+const STORED_BLOCK_MAX_BYTES: usize = 65_535;
+
+/// Fixed 12-byte `IEND` chunk (zero length, `b"IEND"`, IEEE CRC-32 `0xAE426082`).
+const IEND_CHUNK_BYTES: [u8; 12] = [0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82];
 
 /// How scanline filters are chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -127,6 +139,67 @@ pub fn encode(
         options.transparency.as_ref(),
     )?;
     write_file_direct(&header, pixels, options)
+}
+
+/// Encodes `pixels` as a PNG file directly into `writer` with bounded
+/// working memory.
+///
+/// Scanlines are filtered and compressed incrementally rather than
+/// materializing a full filtered raster, and `IDAT` chunks of at most 64 KiB
+/// are written as segments complete rather than buffering the whole output
+/// file in memory. All arguments and metadata are validated before any bytes
+/// are written to `writer`.
+///
+/// # Errors
+///
+/// Returns [`WriteError::Encode`] when the dimensions, buffer length, format,
+/// palette, transparency or metadata are inconsistent, or [`WriteError::Io`]
+/// if writing to `writer` fails.
+pub fn encode_to_writer<W: std::io::Write>(
+    pixels: &[u8],
+    width_px: u32,
+    height_px: u32,
+    options: &EncodeOptions,
+    writer: W,
+) -> Result<(), WriteError> {
+    let header = Header {
+        width_px,
+        height_px,
+        bit_depth: options.bit_depth,
+        color_type: options.color_type,
+        interlaced: options.interlaced,
+    };
+    check_pixels(&header, pixels)?;
+    if options.auto_palette
+        && options.palette.is_none()
+        && options.transparency.is_none()
+        && options.bit_depth == BitDepth::Eight
+        && matches!(options.color_type, ColorType::Rgb | ColorType::Rgba)
+        && let Some(indexed) = palettize(pixels, width_px, options.color_type)
+    {
+        let indexed_options = EncodeOptions {
+            color_type: ColorType::Indexed,
+            bit_depth: indexed.bit_depth,
+            palette: Some(indexed.palette),
+            transparency: indexed.alpha.map(Transparency::Palette),
+            auto_palette: false,
+            ..options.clone()
+        };
+        return encode_to_writer(
+            &indexed.indices,
+            width_px,
+            height_px,
+            &indexed_options,
+            writer,
+        );
+    }
+    check_palette(&header, options.palette.as_deref())?;
+    check_transparency(
+        &header,
+        options.palette.as_deref(),
+        options.transparency.as_ref(),
+    )?;
+    write_file_streaming(&header, pixels, options, writer)
 }
 
 /// Encodes an RGBA8 animated PNG (`acTL`, `fcTL`, `IDAT`, `fdAT`) with
@@ -512,7 +585,6 @@ fn check_transparency(
 
 /// Reusable buffers across frames when encoding multi-frame animations.
 struct EncodeScratch {
-    filtered: Vec<u8>,
     zeros: Vec<u8>,
     piece: Vec<u8>,
     deflate: Option<crate::deflate::Scratch>,
@@ -521,7 +593,6 @@ struct EncodeScratch {
 impl EncodeScratch {
     fn new(max_filtered_bytes: usize, level: u8) -> Self {
         Self {
-            filtered: Vec::new(),
             zeros: Vec::new(),
             piece: Vec::new(),
             deflate: (level >= 2).then(|| crate::deflate::Scratch::new(max_filtered_bytes, level)),
@@ -529,37 +600,139 @@ impl EncodeScratch {
     }
 }
 
-/// Filters every row (of every Adam7 pass when interlaced) into `out`.
-fn filter_image_into(
-    header: &Header,
-    pixels: &[u8],
-    strategy: FilterStrategy,
-    zeros_buf: &mut Vec<u8>,
-    out: &mut Vec<u8>,
-) {
-    let len = filtered_len(header);
-    if !header.interlaced {
-        out.resize(len, 0);
-        let row = row_bytes(header.bits_per_pixel(), header.width_px).unwrap_or(0);
-        zeros_buf.resize(row, 0);
-        zeros_buf.fill(0);
-        filter_piece(
-            pixels,
-            zeros_buf,
-            header.filter_stride_bytes(),
-            effective_strategy(header, strategy),
-            Quick(false),
-            0,
-            out,
-        );
-        return;
+/// Streaming RFC 1950 zlib encoder using uncompressed DEFLATE stored blocks
+/// (level 0), bounded to one 65,535-byte staging buffer.
+struct StoredZlib {
+    adler: pdfc_flate::Adler32,
+    buf: Vec<u8>,
+    budget_bytes: usize,
+    header_emitted: bool,
+}
+
+impl StoredZlib {
+    fn new(total_bytes: usize) -> Self {
+        Self {
+            adler: pdfc_flate::Adler32::new(),
+            buf: Vec::with_capacity(total_bytes.min(STORED_BLOCK_MAX_BYTES)),
+            budget_bytes: total_bytes,
+            header_emitted: false,
+        }
     }
-    out.clear();
-    out.reserve(len);
-    filter_stream(header, pixels, strategy, Quick(false), &mut |piece| {
-        out.extend_from_slice(piece);
-    });
-    assert_eq!(out.len(), len);
+
+    fn emit_header<E>(&mut self, emit: &mut impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
+        if !self.header_emitted {
+            self.header_emitted = true;
+            // CMF = 0x78 (deflate, 32 KiB window), FLG = 0x01 (fastest, check bits).
+            emit(&[0x78, 0x01])?;
+        }
+        Ok(())
+    }
+
+    fn emit_block<E>(
+        &mut self,
+        is_final: bool,
+        emit: &mut impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.emit_header(emit)?;
+        let len = self.buf.len() as u16;
+        let nlen = !len;
+        let header = [
+            u8::from(is_final),
+            len as u8,
+            (len >> 8) as u8,
+            nlen as u8,
+            (nlen >> 8) as u8,
+        ];
+        emit(&header)?;
+        if !self.buf.is_empty() {
+            emit(&self.buf)?;
+            self.buf.clear();
+        }
+        Ok(())
+    }
+
+    fn push<E>(
+        &mut self,
+        mut data: &[u8],
+        emit: &mut impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        assert!(data.len() <= self.budget_bytes, "more input than announced");
+        self.budget_bytes -= data.len();
+        self.adler.update(data);
+        while !data.is_empty() {
+            let space = STORED_BLOCK_MAX_BYTES - self.buf.len();
+            if space == 0 {
+                self.emit_block(false, emit)?;
+                continue;
+            }
+            let take = data.len().min(space);
+            self.buf.extend_from_slice(&data[..take]);
+            data = &data[take..];
+        }
+        Ok(())
+    }
+
+    fn finish<E>(mut self, emit: &mut impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
+        self.emit_block(true, emit)?;
+        emit(&self.adler.finalize().to_be_bytes())
+    }
+}
+
+/// Batches compressed zlib bytes into complete `IDAT` chunks of at most
+/// [`STREAM_IDAT_CHUNK_BYTES`] bytes and writes each chunk in one `write_all`
+/// call so peak output buffering stays bounded even on unbuffered writers.
+struct IdatWriter<W> {
+    writer: W,
+    /// Layout: `[len(4) | b"IDAT"(4) | payload(0..=STREAM_IDAT_CHUNK_BYTES) | crc(4)]`.
+    buf: Vec<u8>,
+    payload_len: usize,
+}
+
+impl<W: std::io::Write> IdatWriter<W> {
+    fn new(writer: W, expected_hint_bytes: usize) -> Self {
+        let cap = expected_hint_bytes.clamp(256, STREAM_IDAT_CHUNK_BYTES) + CHUNK_OVERHEAD_BYTES;
+        let mut buf = Vec::with_capacity(cap);
+        buf.extend_from_slice(&[0, 0, 0, 0]);
+        buf.extend_from_slice(&chunk::IDAT);
+        Self {
+            writer,
+            buf,
+            payload_len: 0,
+        }
+    }
+
+    fn write(&mut self, mut data: &[u8]) -> std::io::Result<()> {
+        while !data.is_empty() {
+            let space = STREAM_IDAT_CHUNK_BYTES - self.payload_len;
+            let take = data.len().min(space);
+            self.buf.extend_from_slice(&data[..take]);
+            self.payload_len += take;
+            data = &data[take..];
+            if self.payload_len == STREAM_IDAT_CHUNK_BYTES {
+                self.flush_chunk()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_chunk(&mut self) -> std::io::Result<()> {
+        if self.payload_len == 0 {
+            return Ok(());
+        }
+        debug_assert_eq!(self.buf.len(), 8 + self.payload_len);
+        self.buf[0..4].copy_from_slice(&(self.payload_len as u32).to_be_bytes());
+        let crc = pdfc_flate::crc32(&self.buf[4..8 + self.payload_len]);
+        self.buf.extend_from_slice(&crc.to_be_bytes());
+        self.writer.write_all(&self.buf)?;
+        self.buf.truncate(8);
+        self.payload_len = 0;
+        Ok(())
+    }
+
+    fn finish(mut self) -> std::io::Result<W> {
+        self.flush_chunk()?;
+        Ok(self.writer)
+    }
 }
 
 /// Filters and zlib-compresses the image data at `level` into a new `Vec<u8>`.
@@ -573,6 +746,74 @@ pub(crate) fn compress_image(
     compress_image_into(header, pixels, strategy, level, Vec::new(), &mut scratch)
 }
 
+/// Feeds filtered scanlines in bounded batches to `on_piece`, reusing
+/// `scratch.zeros` and `scratch.piece` for non-interlaced images.
+fn stream_filtered_pieces<E>(
+    header: &Header,
+    pixels: &[u8],
+    strategy: FilterStrategy,
+    quick: Quick,
+    target_piece_bytes: usize,
+    scratch: &mut EncodeScratch,
+    on_piece: &mut impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), E> {
+    if !header.interlaced {
+        let row = row_bytes(header.bits_per_pixel(), header.width_px).unwrap_or(0);
+        let stride = header.filter_stride_bytes();
+        let eff = effective_strategy(header, strategy);
+        scratch.zeros.resize(row, 0);
+        scratch.zeros.fill(0);
+        let rows_per_piece = (target_piece_bytes / (row + 1)).max(1);
+        let row_count = pixels.len() / row;
+        let piece_max = rows_per_piece.min(row_count) * (row + 1);
+        scratch.piece.resize(piece_max, 0);
+        let mut first_row = 0;
+        while first_row < row_count {
+            let rows = rows_per_piece.min(row_count - first_row);
+            let slice = &mut scratch.piece[..rows * (row + 1)];
+            filter_piece(pixels, &scratch.zeros, stride, eff, quick, first_row, slice);
+            on_piece(slice)?;
+            first_row += rows;
+        }
+        return Ok(());
+    }
+    filter_stream(header, pixels, strategy, quick, on_piece)
+}
+
+/// Streams filtered scanlines directly into a level 2–9 [`crate::deflate::ZlibStream`].
+fn feed_deflate_stream<E>(
+    header: &Header,
+    pixels: &[u8],
+    strategy: FilterStrategy,
+    zeros: &mut Vec<u8>,
+    stream: &mut crate::deflate::ZlibStream<'_>,
+    emit: &mut impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), E> {
+    if !header.interlaced {
+        let row = row_bytes(header.bits_per_pixel(), header.width_px).unwrap_or(0);
+        let stride = header.filter_stride_bytes();
+        let eff = effective_strategy(header, strategy);
+        zeros.resize(row, 0);
+        zeros.fill(0);
+        let filtered_row = row + 1;
+        let rows_per_batch = (FILTER_BATCH_BYTES / filtered_row).max(1);
+        let row_count = pixels.len() / row;
+        let mut first_row = 0;
+        while first_row < row_count {
+            let rows = rows_per_batch.min(row_count - first_row);
+            let batch_len = rows * filtered_row;
+            let slot = stream.append_slot(batch_len);
+            filter_piece(pixels, zeros, stride, eff, Quick(false), first_row, slot);
+            stream.commit_appended(batch_len, emit)?;
+            first_row += rows;
+        }
+        return Ok(());
+    }
+    filter_stream(header, pixels, strategy, Quick(false), &mut |piece| {
+        stream.push(piece, emit)
+    })
+}
+
 /// Filters and appends the zlib-compressed image data directly onto `out`.
 fn compress_image_into(
     header: &Header,
@@ -582,70 +823,107 @@ fn compress_image_into(
     mut out: Vec<u8>,
     scratch: &mut EncodeScratch,
 ) -> Vec<u8> {
+    let total = filtered_len(header);
     if level == 0 {
-        filter_image_into(
+        let mut stored = StoredZlib::new(total);
+        let mut append = |bytes: &[u8]| -> Result<(), core::convert::Infallible> {
+            out.extend_from_slice(bytes);
+            Ok(())
+        };
+        let Ok(()) = stream_filtered_pieces(
             header,
             pixels,
             strategy,
-            &mut scratch.zeros,
-            &mut scratch.filtered,
+            Quick(false),
+            FILTER_BATCH_BYTES,
+            scratch,
+            &mut |piece| stored.push(piece, &mut append),
         );
-        let compressed = pdfc_flate::zlib_compress(&scratch.filtered, 0);
-        out.extend_from_slice(&compressed);
+        let Ok(()) = stored.finish(&mut append);
         return out;
     }
     if level >= 2 {
-        filter_image_into(
+        let deflate_scratch = scratch
+            .deflate
+            .get_or_insert_with(|| crate::deflate::Scratch::new(total, level));
+        let mut stream = crate::deflate::ZlibStream::append_to(out, total, level, deflate_scratch);
+        let mut noop = |_: &[u8]| Ok::<(), core::convert::Infallible>(());
+        let Ok(()) = feed_deflate_stream(
             header,
             pixels,
             strategy,
             &mut scratch.zeros,
-            &mut scratch.filtered,
+            &mut stream,
+            &mut noop,
         );
+        return stream.finish_into_vec();
+    }
+    let mut zlib = crate::fast::Zlib::append_to(out, total);
+    let Ok(()) = stream_filtered_pieces(
+        header,
+        pixels,
+        strategy,
+        Quick(true),
+        crate::fast::SEGMENT_BYTES,
+        scratch,
+        &mut |piece| -> Result<(), core::convert::Infallible> {
+            zlib.push(piece);
+            Ok(())
+        },
+    );
+    zlib.finish()
+}
+
+/// Filters and compresses image data, streaming zlib bytes into `emit` with
+/// bounded input and output buffers at every compression level.
+fn compress_image_to_sink<E>(
+    header: &Header,
+    pixels: &[u8],
+    strategy: FilterStrategy,
+    level: u8,
+    scratch: &mut EncodeScratch,
+    emit: &mut impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), E> {
+    let total = filtered_len(header);
+    if level == 0 {
+        let mut stored = StoredZlib::new(total);
+        stream_filtered_pieces(
+            header,
+            pixels,
+            strategy,
+            Quick(false),
+            FILTER_BATCH_BYTES,
+            scratch,
+            &mut |piece| stored.push(piece, emit),
+        )?;
+        return stored.finish(emit);
+    }
+    if level >= 2 {
         let deflate_scratch = scratch
             .deflate
-            .get_or_insert_with(|| crate::deflate::Scratch::new(scratch.filtered.len(), level));
-        return crate::deflate::zlib_compress_into_with_scratch(
-            &scratch.filtered,
-            level,
-            out,
-            deflate_scratch,
-        );
+            .get_or_insert_with(|| crate::deflate::Scratch::new(total, level));
+        let mut stream = crate::deflate::ZlibStream::new_streaming(total, level, deflate_scratch);
+        feed_deflate_stream(
+            header,
+            pixels,
+            strategy,
+            &mut scratch.zeros,
+            &mut stream,
+            emit,
+        )?;
+        return stream.finish_to_sink(emit);
     }
-    let total = filtered_len(header);
-    let mut zlib = crate::fast::Zlib::append_to(out, total);
-    if !header.interlaced {
-        let row = row_bytes(header.bits_per_pixel(), header.width_px).unwrap_or(0);
-        let stride = header.filter_stride_bytes();
-        let eff = effective_strategy(header, strategy);
-        scratch.zeros.resize(row, 0);
-        scratch.zeros.fill(0);
-        let rows_per_piece = (crate::fast::SEGMENT_BYTES / (row + 1)).max(1);
-        let row_count = pixels.len() / row;
-        let piece_max = rows_per_piece.min(row_count) * (row + 1);
-        scratch.piece.resize(piece_max, 0);
-        let mut first_row = 0;
-        while first_row < row_count {
-            let rows = rows_per_piece.min(row_count - first_row);
-            let slice = &mut scratch.piece[..rows * (row + 1)];
-            filter_piece(
-                pixels,
-                &scratch.zeros,
-                stride,
-                eff,
-                Quick(true),
-                first_row,
-                slice,
-            );
-            zlib.push(slice);
-            first_row += rows;
-        }
-        return zlib.finish();
-    }
-    filter_stream(header, pixels, strategy, Quick(true), &mut |piece| {
-        zlib.push(piece);
-    });
-    zlib.finish()
+    let mut zlib = crate::fast::Zlib::new_streaming(total);
+    stream_filtered_pieces(
+        header,
+        pixels,
+        strategy,
+        Quick(true),
+        crate::fast::SEGMENT_BYTES,
+        scratch,
+        &mut |piece| zlib.push_to(piece, emit),
+    )?;
+    zlib.finish_to(emit)
 }
 
 /// Appends compressed image data directly into an `IDAT` chunk (or split
@@ -731,20 +1009,19 @@ struct Quick(bool);
 
 /// Filters every row (of every Adam7 pass when interlaced), handing the
 /// stream to `emit` in pieces of whole rows.
-fn filter_stream(
+fn filter_stream<E>(
     header: &Header,
     pixels: &[u8],
     strategy: FilterStrategy,
     quick: Quick,
-    emit: &mut dyn FnMut(&[u8]),
-) {
+    emit: &mut impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), E> {
     let bits = header.bits_per_pixel();
     let strategy = effective_strategy(header, strategy);
     let stride = header.filter_stride_bytes();
     let row = row_bytes(bits, header.width_px).unwrap_or(0);
     if !header.interlaced {
-        filter_rows(pixels, row, stride, strategy, quick, emit);
-        return;
+        return filter_rows(pixels, row, stride, strategy, quick, emit);
     }
     let mut pass_pixels = Vec::new();
     for pass in adam7::passes(header.width_px, header.height_px) {
@@ -753,8 +1030,9 @@ fn filter_stream(
         }
         adam7::gather(&pass, bits, pixels, row, &mut pass_pixels);
         let pass_row = row_bytes(bits, pass.width_px).unwrap_or(0);
-        filter_rows(&pass_pixels, pass_row, stride, strategy, quick, emit);
+        filter_rows(&pass_pixels, pass_row, stride, strategy, quick, emit)?;
     }
+    Ok(())
 }
 
 fn effective_strategy(header: &Header, strategy: FilterStrategy) -> FilterStrategy {
@@ -767,14 +1045,14 @@ fn effective_strategy(header: &Header, strategy: FilterStrategy) -> FilterStrate
 
 /// Filters the rows of one (pass) image, handing them to `emit` in pieces
 /// of whole rows of about [`crate::fast::SEGMENT_BYTES`].
-fn filter_rows(
+fn filter_rows<E>(
     pixels: &[u8],
     row_bytes: usize,
     stride: usize,
     strategy: FilterStrategy,
     quick: Quick,
-    emit: &mut dyn FnMut(&[u8]),
-) {
+    emit: &mut impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), E> {
     assert!(row_bytes > 0 && pixels.len().is_multiple_of(row_bytes));
     let zeros = vec![0u8; row_bytes];
     let rows_per_piece = (crate::fast::SEGMENT_BYTES / (row_bytes + 1)).max(1);
@@ -792,9 +1070,10 @@ fn filter_rows(
             first_row,
             &mut piece[..rows * (row_bytes + 1)],
         );
-        emit(&piece[..rows * (row_bytes + 1)]);
+        emit(&piece[..rows * (row_bytes + 1)])?;
         first_row += rows;
     }
+    Ok(())
 }
 
 fn filter_piece(
@@ -827,6 +1106,38 @@ fn filter_piece(
     }
 }
 
+/// Writes the PNG signature and all pre-`IDAT` chunks (`IHDR`, colour
+/// metadata, `PLTE`, `tRNS`, other metadata) into `out`.
+fn write_header_chunks(
+    out: &mut Vec<u8>,
+    header: &Header,
+    options: &EncodeOptions,
+) -> Result<(), EncodeError> {
+    out.extend_from_slice(&SIGNATURE);
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&header.width_px.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&header.height_px.to_be_bytes());
+    ihdr[8] = header.bit_depth.bits();
+    ihdr[9] = header.color_type.code();
+    ihdr[12] = u8::from(header.interlaced);
+    write_chunk(out, chunk::IHDR, &ihdr);
+    metadata::write_color_chunks(out, &options.metadata, options.level)?;
+    if let Some(palette) = &options.palette {
+        let bytes: Vec<u8> = palette.iter().flatten().copied().collect();
+        write_chunk(out, chunk::PLTE, &bytes);
+    }
+    if let Some(transparency) = &options.transparency {
+        let bytes = match transparency {
+            Transparency::Gray(g) => g.to_be_bytes().to_vec(),
+            Transparency::Rgb(rgb) => rgb.iter().flat_map(|v| v.to_be_bytes()).collect(),
+            Transparency::Palette(alpha) => alpha.clone(),
+        };
+        write_chunk(out, chunk::TRNS, &bytes);
+    }
+    metadata::write_other_chunks(out, &options.metadata, options.level)?;
+    Ok(())
+}
+
 /// Assembles a PNG file by streaming compressed `IDAT` data directly into `out`.
 fn write_file_direct(
     header: &Header,
@@ -835,35 +1146,14 @@ fn write_file_direct(
 ) -> Result<Vec<u8>, EncodeError> {
     let raw_len = filtered_len(header);
     let initial_cap = if options.level == 0 {
-        raw_len + raw_len / 65_535 * 5 + 1024
+        raw_len + raw_len / STORED_BLOCK_MAX_BYTES * 5 + 1024
     } else if options.level == 1 {
         raw_len / 2 + (crate::fast::SEGMENT_BYTES * 2) + 1024
     } else {
         raw_len / 2 + 32_768
     };
     let mut out = Vec::with_capacity(initial_cap);
-    out.extend_from_slice(&SIGNATURE);
-    let mut ihdr = [0u8; 13];
-    ihdr[0..4].copy_from_slice(&header.width_px.to_be_bytes());
-    ihdr[4..8].copy_from_slice(&header.height_px.to_be_bytes());
-    ihdr[8] = header.bit_depth.bits();
-    ihdr[9] = header.color_type.code();
-    ihdr[12] = u8::from(header.interlaced);
-    write_chunk(&mut out, chunk::IHDR, &ihdr);
-    metadata::write_color_chunks(&mut out, &options.metadata, options.level)?;
-    if let Some(palette) = &options.palette {
-        let bytes: Vec<u8> = palette.iter().flatten().copied().collect();
-        write_chunk(&mut out, chunk::PLTE, &bytes);
-    }
-    if let Some(transparency) = &options.transparency {
-        let bytes = match transparency {
-            Transparency::Gray(g) => g.to_be_bytes().to_vec(),
-            Transparency::Rgb(rgb) => rgb.iter().flat_map(|v| v.to_be_bytes()).collect(),
-            Transparency::Palette(alpha) => alpha.clone(),
-        };
-        write_chunk(&mut out, chunk::TRNS, &bytes);
-    }
-    metadata::write_other_chunks(&mut out, &options.metadata, options.level)?;
+    write_header_chunks(&mut out, header, options)?;
     let mut scratch = EncodeScratch::new(raw_len, options.level);
     out = append_idat_in_place(
         out,
@@ -873,8 +1163,37 @@ fn write_file_direct(
         options.level,
         &mut scratch,
     )?;
-    write_chunk(&mut out, chunk::IEND, &[]);
+    out.extend_from_slice(&IEND_CHUNK_BYTES);
     Ok(out)
+}
+
+/// Streams a PNG file directly to `writer` using bounded working memory for
+/// both filtering and compressed `IDAT` chunk emission.
+fn write_file_streaming<W: std::io::Write>(
+    header: &Header,
+    pixels: &[u8],
+    options: &EncodeOptions,
+    mut writer: W,
+) -> Result<(), WriteError> {
+    let mut prefix = Vec::with_capacity(64);
+    write_header_chunks(&mut prefix, header, options)?;
+    writer.write_all(&prefix)?;
+    drop(prefix);
+
+    let raw_len = filtered_len(header);
+    let mut scratch = EncodeScratch::new(raw_len, options.level);
+    let mut idat = IdatWriter::new(writer, raw_len / 2);
+    compress_image_to_sink(
+        header,
+        pixels,
+        options.filter,
+        options.level,
+        &mut scratch,
+        &mut |bytes| idat.write(bytes),
+    )?;
+    let mut writer = idat.finish()?;
+    writer.write_all(&IEND_CHUNK_BYTES)?;
+    Ok(())
 }
 
 /// An RGB(A) image reduced to palette indices.
@@ -1021,5 +1340,124 @@ mod tests {
             .flat_map(|i| [i as u8, (i >> 8) as u8, 0])
             .collect();
         assert!(palettize(&many, 300, ColorType::Rgb).is_none());
+    }
+
+    #[test]
+    fn iend_constant_matches_write_chunk() {
+        let mut buf = Vec::new();
+        write_chunk(&mut buf, chunk::IEND, &[]);
+        assert_eq!(buf.as_slice(), &IEND_CHUNK_BYTES);
+    }
+
+    #[test]
+    fn stored_zlib_handles_exact_block_boundaries() {
+        for len in [
+            0usize,
+            1,
+            STORED_BLOCK_MAX_BYTES - 1,
+            STORED_BLOCK_MAX_BYTES,
+            STORED_BLOCK_MAX_BYTES + 1,
+            2 * STORED_BLOCK_MAX_BYTES,
+            2 * STORED_BLOCK_MAX_BYTES + 1,
+        ] {
+            let input: Vec<u8> = (0..len)
+                .map(|i| (i.wrapping_mul(31) ^ (i >> 7)) as u8)
+                .collect();
+            let mut stored = StoredZlib::new(len);
+            let mut out = Vec::new();
+            let mut emit = |bytes: &[u8]| -> Result<(), core::convert::Infallible> {
+                out.extend_from_slice(bytes);
+                Ok(())
+            };
+            for piece in input.chunks(10_007) {
+                let Ok(()) = stored.push(piece, &mut emit);
+            }
+            let Ok(()) = stored.finish(&mut emit);
+            assert_eq!(
+                pdfc_flate::zlib_decompress(&out).unwrap(),
+                input,
+                "StoredZlib failed for len {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn encode_to_writer_validates_before_writing_and_propagates_io_errors() {
+        struct FailAfter {
+            remaining: usize,
+            written: usize,
+        }
+        impl std::io::Write for FailAfter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if self.remaining == 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "injected failure",
+                    ));
+                }
+                let take = buf.len().min(self.remaining);
+                self.remaining -= take;
+                self.written += take;
+                Ok(take)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // Validation failures must not write a single byte.
+        let mut sink = Vec::new();
+        let bad = encode_to_writer(
+            &[0; 3],
+            0,
+            1,
+            &EncodeOptions::new(ColorType::Rgb),
+            &mut sink,
+        );
+        assert!(matches!(
+            bad,
+            Err(WriteError::Encode(EncodeError::InvalidDimensions))
+        ));
+        assert_eq!(sink, []);
+
+        let mut bad_meta = EncodeOptions::new(ColorType::Rgb);
+        bad_meta
+            .metadata
+            .texts
+            .push(crate::TextEntry::latin1("", "empty keyword is invalid"));
+        let err = encode_to_writer(&[0; 3], 1, 1, &bad_meta, &mut sink);
+        assert!(matches!(
+            err,
+            Err(WriteError::Encode(EncodeError::InvalidMetadata(_)))
+        ));
+        assert_eq!(sink, []);
+
+        // I/O errors during header, IDAT (across multiple 64 KiB chunks), and
+        // IEND all propagate cleanly.
+        let mut seed = 0x1234_5678u32;
+        let pixels: Vec<u8> = (0..400 * 300 * 3)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u8
+            })
+            .collect();
+        let opts = EncodeOptions::new(ColorType::Rgb);
+        let full_len = encode(&pixels, 400, 300, &opts).unwrap().len();
+        assert!(full_len > STREAM_IDAT_CHUNK_BYTES * 2);
+        for fail_at in [0usize, 10, 100, STREAM_IDAT_CHUNK_BYTES + 20, full_len - 4] {
+            let mut writer = FailAfter {
+                remaining: fail_at,
+                written: 0,
+            };
+            let result = encode_to_writer(&pixels, 400, 300, &opts, &mut writer);
+            match result {
+                Err(WriteError::Io(io_err)) => {
+                    assert_eq!(io_err.kind(), std::io::ErrorKind::BrokenPipe);
+                }
+                other => panic!("expected WriteError::Io at {fail_at}, got {other:?}"),
+            }
+        }
     }
 }

@@ -26,9 +26,15 @@ use crate::filter::portable_only;
 use core::ops::Range;
 
 /// Maximum input bytes per DEFLATE block.
-const SEGMENT_BYTES: usize = 1 << 18;
+pub(crate) const SEGMENT_BYTES: usize = 1 << 18;
 /// Sliding window size (RFC 1951).
 const WINDOW_BYTES: usize = 32_768;
+/// Extra lookahead bytes buffered past `seg_end` before flushing a non-final
+/// segment so 8-byte hash loads at `seg_end - 1` stay in bounds and match
+/// full-buffer hashing bit-for-bit.
+const LOOKAHEAD_BYTES: usize = 8;
+/// Rebase logical stream positions before they can approach `EMPTY_POS`.
+const REBASE_THRESHOLD_BYTES: usize = 1 << 30;
 /// Farthest back-reference distance searched (`prev` slots never alias in-window).
 const DISTANCE_MAX: usize = WINDOW_BYTES - 1;
 /// Sentinel position farther back than any valid match from offset 0.
@@ -357,12 +363,33 @@ impl Chains {
         input_len.saturating_sub(7)
     }
 
+    /// Shifts all stored stream positions down by `shift`, which must be a
+    /// multiple of `self.prev.len()` so `prev` slot indices stay unchanged.
+    fn rebase(&mut self, shift: usize) {
+        debug_assert!(shift > 0 && shift.is_multiple_of(self.prev.len()));
+        for slot in &mut self.head {
+            if *slot != EMPTY_POS {
+                *slot = (*slot as usize)
+                    .checked_sub(shift)
+                    .map_or(EMPTY_POS, |v| v as u32);
+            }
+        }
+        for slot in &mut self.prev {
+            if *slot != EMPTY_POS {
+                *slot = (*slot as usize)
+                    .checked_sub(shift)
+                    .map_or(EMPTY_POS, |v| v as u32);
+            }
+        }
+    }
+
     #[inline(always)]
-    fn insert(&mut self, data: &[u8], pos: usize) -> u32 {
+    fn insert(&mut self, data: &[u8], pos: usize, stream_base: usize) -> u32 {
+        let stream_pos = stream_base + pos;
         let word = load_u64(data, pos);
         let slot = ((word << self.key_shift).wrapping_mul(HASH_MUL) >> self.hash_shift) as usize;
-        let prev_head = core::mem::replace(&mut self.head[slot], pos as u32);
-        self.prev[pos & self.prev_mask] = prev_head;
+        let prev_head = core::mem::replace(&mut self.head[slot], stream_pos as u32);
+        self.prev[stream_pos & self.prev_mask] = prev_head;
         prev_head
     }
 
@@ -370,7 +397,14 @@ impl Chains {
     /// Long matches (> 24 bytes) already exist verbatim earlier in the window,
     /// so indexing only their first and last few bytes keeps chains short.
     #[inline(always)]
-    fn insert_match_span(&mut self, data: &[u8], after_start: usize, end: usize, hash_end: usize) {
+    fn insert_match_span(
+        &mut self,
+        data: &[u8],
+        after_start: usize,
+        end: usize,
+        hash_end: usize,
+        stream_base: usize,
+    ) {
         let limit = end.min(hash_end);
         if after_start >= limit {
             return;
@@ -378,14 +412,14 @@ impl Chains {
         let span = limit - after_start;
         if span <= 24 {
             for p in after_start..limit {
-                self.insert(data, p);
+                self.insert(data, p, stream_base);
             }
         } else {
             for p in after_start..after_start + 4 {
-                self.insert(data, p);
+                self.insert(data, p, stream_base);
             }
             for p in limit - 5..limit {
-                self.insert(data, p);
+                self.insert(data, p, stream_base);
             }
         }
     }
@@ -395,6 +429,7 @@ impl Chains {
         &self,
         data: &[u8],
         pos: usize,
+        stream_base: usize,
         first_candidate: u32,
         search: Search,
     ) -> (usize, usize) {
@@ -404,6 +439,7 @@ impl Chains {
         }
         let here = load_u32(data, pos);
         let mut tail = load_u32(data, pos + best - 3);
+        let stream_pos = (stream_base + pos) as u32;
         let mut best_dist = 0usize;
         let mut candidate = first_candidate;
         let mut chain = search.max_chain.max(1);
@@ -412,7 +448,7 @@ impl Chains {
         let reach = DISTANCE_MAX.min(pos);
 
         loop {
-            let dist = (pos as u32).wrapping_sub(candidate) as usize;
+            let dist = stream_pos.wrapping_sub(candidate) as usize;
             if dist <= last_dist || dist > reach {
                 break;
             }
@@ -572,6 +608,8 @@ impl SegmentTokens {
 pub(crate) struct Scratch {
     chains: Chains,
     seg_tokens: SegmentTokens,
+    /// Bounded sliding input window (`<= WINDOW_BYTES + SEGMENT_BYTES + batch`).
+    window: Vec<u8>,
 }
 
 impl Scratch {
@@ -580,71 +618,260 @@ impl Scratch {
         Self {
             chains: Chains::new(max_input_len, cfg.hash_len),
             seg_tokens: SegmentTokens::new(),
+            window: Vec::new(),
         }
+    }
+}
+
+/// Streaming RFC 1950 zlib / DEFLATE encoder for levels 2 to 9.
+///
+/// Filtered rows are fed incrementally into a bounded sliding window so the
+/// encoder never materializes the full filtered raster in memory. When
+/// created with [`ZlibStream::new_streaming`], each completed 256 KiB segment
+/// is drained immediately to the caller's sink, bounding compressed output
+/// buffering to a single segment as well.
+pub(crate) struct ZlibStream<'a> {
+    scratch: &'a mut Scratch,
+    writer: BitWriter,
+    adler: pdfc_flate::Adler32,
+    cfg: Config,
+    /// Already-encoded lookback bytes retained at the front of `scratch.window`.
+    window_len: usize,
+    /// Logical stream offset of `scratch.window[0]`.
+    stream_base: usize,
+    /// Total input bytes pushed so far.
+    total_pushed: usize,
+    /// Remaining bytes allowed by the announced input size.
+    budget_bytes: usize,
+    /// Whether `writer` drains after each segment instead of accumulating.
+    streaming_out: bool,
+}
+
+impl<'a> ZlibStream<'a> {
+    /// Appends a zlib stream for at most `total_bytes` of input directly onto
+    /// `out`, keeping the full output in `out` with bounded input buffering.
+    pub(crate) fn append_to(
+        out: Vec<u8>,
+        total_bytes: usize,
+        level: u8,
+        scratch: &'a mut Scratch,
+    ) -> Self {
+        let extra_capacity = (total_bytes / 2)
+            .saturating_add(16_384)
+            .min(total_bytes.saturating_add(256));
+        Self::init(out, extra_capacity, total_bytes, level, scratch, false)
+    }
+
+    /// Creates a streaming zlib encoder whose compressed output buffer is
+    /// bounded to one DEFLATE segment and flushed to a sink per segment.
+    pub(crate) fn new_streaming(total_bytes: usize, level: u8, scratch: &'a mut Scratch) -> Self {
+        let initial_cap = total_bytes.min(SEGMENT_BYTES) / 2 + 1024;
+        Self::init(Vec::new(), initial_cap, total_bytes, level, scratch, true)
+    }
+
+    fn init(
+        out: Vec<u8>,
+        extra_capacity: usize,
+        total_bytes: usize,
+        level: u8,
+        scratch: &'a mut Scratch,
+        streaming_out: bool,
+    ) -> Self {
+        let cfg = config(level);
+        let flg: u8 = match level {
+            0..=1 => 0x01,
+            2..=5 => 0x5e,
+            6 => 0x9c,
+            _ => 0xda,
+        };
+        let mut writer = BitWriter::append_to(out, extra_capacity);
+        writer.put(0x78 | (u64::from(flg) << 8), 16);
+        scratch.chains.reset(total_bytes, cfg.hash_len);
+        scratch.window.clear();
+        Self {
+            scratch,
+            writer,
+            adler: pdfc_flate::Adler32::new(),
+            cfg,
+            window_len: 0,
+            stream_base: 0,
+            total_pushed: 0,
+            budget_bytes: total_bytes,
+            streaming_out,
+        }
+    }
+
+    /// Extends the internal sliding window by `len` zero-initialized bytes
+    /// and returns a mutable slice for filtering scanlines directly in place.
+    /// Must be followed immediately by [`Self::commit_appended`].
+    pub(crate) fn append_slot(&mut self, len: usize) -> &mut [u8] {
+        assert!(len <= self.budget_bytes, "more input than announced");
+        let start = self.scratch.window.len();
+        self.scratch.window.resize(start + len, 0);
+        &mut self.scratch.window[start..]
+    }
+
+    /// Commits `len` bytes just written via [`Self::append_slot`], compressing
+    /// any complete segments that are now ready.
+    pub(crate) fn commit_appended<E>(
+        &mut self,
+        len: usize,
+        emit: &mut impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        assert!(len <= self.budget_bytes, "more input than announced");
+        let start = self.scratch.window.len() - len;
+        self.budget_bytes -= len;
+        self.total_pushed += len;
+        self.adler.update(&self.scratch.window[start..]);
+        self.drain_complete_segments(emit)
+    }
+
+    /// Appends `data` to the sliding window and compresses any ready segments.
+    pub(crate) fn push<E>(
+        &mut self,
+        data: &[u8],
+        emit: &mut impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        assert!(data.len() <= self.budget_bytes, "more input than announced");
+        self.budget_bytes -= data.len();
+        self.total_pushed += data.len();
+        self.adler.update(data);
+        self.scratch.window.extend_from_slice(data);
+        self.drain_complete_segments(emit)
+    }
+
+    fn drain_complete_segments<E>(
+        &mut self,
+        emit: &mut impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        while self.scratch.window.len() - self.window_len >= SEGMENT_BYTES + LOOKAHEAD_BYTES {
+            if self.stream_base + self.window_len + SEGMENT_BYTES >= REBASE_THRESHOLD_BYTES {
+                self.slide_window();
+            }
+            let seg_start = self.window_len;
+            let seg_end = seg_start + SEGMENT_BYTES;
+            self.encode_segment(seg_start, seg_end, false);
+            if self.streaming_out {
+                self.writer.drain_into(&mut *emit)?;
+            }
+            self.window_len = seg_end;
+        }
+        self.slide_window();
+        Ok(())
+    }
+
+    /// Compresses `window[seg_start..seg_end]` as one DEFLATE block.
+    fn encode_segment(&mut self, seg_start: usize, seg_end: usize, is_final: bool) {
+        let data = &self.scratch.window;
+        self.scratch.seg_tokens.reset(seg_start);
+
+        parse_segment(
+            data,
+            seg_start..seg_end,
+            self.stream_base,
+            self.cfg,
+            &mut self.scratch.chains,
+            &mut self.scratch.seg_tokens,
+        );
+
+        write_segment_block(
+            &mut self.writer,
+            data,
+            seg_start,
+            seg_end,
+            &self.scratch.seg_tokens,
+            is_final,
+        );
+    }
+
+    /// Retains at most `WINDOW_BYTES` of already-encoded lookback before
+    /// `self.window_len`, rebasing hash chains if logical positions grow large.
+    fn slide_window(&mut self) {
+        if self.window_len > WINDOW_BYTES {
+            let drop = self.window_len - WINDOW_BYTES;
+            self.scratch.window.copy_within(drop.., 0);
+            self.scratch
+                .window
+                .truncate(self.scratch.window.len() - drop);
+            self.window_len = WINDOW_BYTES;
+            self.stream_base += drop;
+        }
+        if self.stream_base >= REBASE_THRESHOLD_BYTES {
+            let shift = self.stream_base & !(WINDOW_BYTES - 1);
+            if shift > 0 {
+                self.scratch.chains.rebase(shift);
+                self.stream_base -= shift;
+            }
+        }
+    }
+
+    fn finish_blocks<E>(&mut self, emit: &mut impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
+        if self.total_pushed == 0 {
+            self.writer.reserve(16);
+            self.writer.put(1 | (1 << 1), 3);
+            self.writer.put(0, 7);
+            self.writer.align_to_byte();
+            if self.streaming_out {
+                self.writer.drain_into(&mut *emit)?;
+            }
+            return Ok(());
+        }
+        while self.window_len < self.scratch.window.len() {
+            if self.stream_base + self.window_len + SEGMENT_BYTES >= REBASE_THRESHOLD_BYTES {
+                self.slide_window();
+            }
+            let seg_start = self.window_len;
+            let seg_end = (seg_start + SEGMENT_BYTES).min(self.scratch.window.len());
+            let is_final = seg_end == self.scratch.window.len();
+            self.encode_segment(seg_start, seg_end, is_final);
+            if self.streaming_out {
+                self.writer.drain_into(&mut *emit)?;
+            }
+            self.window_len = seg_end;
+        }
+        Ok(())
+    }
+
+    /// Finalizes an in-memory stream created with [`Self::append_to`].
+    pub(crate) fn finish_into_vec(mut self) -> Vec<u8> {
+        debug_assert!(!self.streaming_out);
+        let mut noop = |_: &[u8]| Ok::<(), core::convert::Infallible>(());
+        let Ok(()) = self.finish_blocks(&mut noop);
+        let mut out = self.writer.finish();
+        out.extend_from_slice(&self.adler.finalize().to_be_bytes());
+        out
+    }
+
+    /// Finalizes a streaming encoder created with [`Self::new_streaming`],
+    /// flushing the final compressed bytes and Adler-32 trailer to `emit`.
+    pub(crate) fn finish_to_sink<E>(
+        mut self,
+        emit: &mut impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        debug_assert!(self.streaming_out);
+        self.finish_blocks(emit)?;
+        self.writer.align_to_byte();
+        self.writer.drain_into(&mut *emit)?;
+        emit(&self.adler.finalize().to_be_bytes())
     }
 }
 
 /// Appends `data` compressed as a RFC 1950 zlib stream at `level` (`2..=9`)
 /// directly onto `out`, reusing `scratch` tables.
+#[cfg(test)]
 pub(crate) fn zlib_compress_into_with_scratch(
     data: &[u8],
     level: u8,
     out: Vec<u8>,
     scratch: &mut Scratch,
 ) -> Vec<u8> {
-    let cfg = config(level);
-    let flg: u8 = match level {
-        0..=1 => 0x01,
-        2..=5 => 0x5e,
-        6 => 0x9c,
-        _ => 0xda,
-    };
-    let extra_capacity = (data.len() / 2)
-        .saturating_add(16_384)
-        .min(data.len() + 256);
-    let mut writer = BitWriter::append_to(out, extra_capacity);
-    writer.put(0x78 | (u64::from(flg) << 8), 16);
-
-    if data.is_empty() {
-        writer.put(1 | (1 << 1), 3);
-        writer.put(0, 7);
-        writer.align_to_byte();
-        let mut out = writer.finish();
-        out.extend_from_slice(&1u32.to_be_bytes());
-        return out;
-    }
-
-    let adler = pdfc_flate::adler32(data);
-    scratch.chains.reset(data.len(), cfg.hash_len);
-
-    let mut seg_start = 0;
-    while seg_start < data.len() {
-        let seg_end = (seg_start + SEGMENT_BYTES).min(data.len());
-        let is_final = seg_end == data.len();
-        scratch.seg_tokens.reset(seg_start);
-
-        parse_segment(
-            data,
-            seg_start..seg_end,
-            cfg,
-            &mut scratch.chains,
-            &mut scratch.seg_tokens,
-        );
-
-        write_segment_block(
-            &mut writer,
-            data,
-            seg_start,
-            seg_end,
-            &scratch.seg_tokens,
-            is_final,
-        );
-        seg_start = seg_end;
-    }
-
-    let mut out = writer.finish();
-    out.extend_from_slice(&adler.to_be_bytes());
-    out
+    let mut stream = ZlibStream::append_to(out, data.len(), level, scratch);
+    let mut noop = |_: &[u8]| Ok::<(), core::convert::Infallible>(());
+    let Ok(()) = stream.push(data, &mut noop);
+    stream.finish_into_vec()
 }
 
 #[cfg(test)]
@@ -666,6 +893,7 @@ pub(crate) fn zlib_compress(data: &[u8], level: u8) -> Vec<u8> {
 fn parse_segment(
     data: &[u8],
     segment: Range<usize>,
+    stream_base: usize,
     cfg: Config,
     chains: &mut Chains,
     tokens: &mut SegmentTokens,
@@ -679,9 +907,9 @@ fn parse_segment(
         #[allow(unsafe_code)]
         // SAFETY: The features that `parse_segment_avx2` requires were checked
         // just above.
-        return unsafe { parse_segment_avx2(data, segment, cfg, chains, tokens) };
+        return unsafe { parse_segment_avx2(data, segment, stream_base, cfg, chains, tokens) };
     }
-    parse_segment_generic::<false>(data, segment, cfg, chains, tokens);
+    parse_segment_generic::<false>(data, segment, stream_base, cfg, chains, tokens);
 }
 
 /// [`parse_segment_generic`] compiled with AVX2.
@@ -690,27 +918,45 @@ fn parse_segment(
 fn parse_segment_avx2(
     data: &[u8],
     segment: Range<usize>,
+    stream_base: usize,
     cfg: Config,
     chains: &mut Chains,
     tokens: &mut SegmentTokens,
 ) {
-    parse_segment_generic::<true>(data, segment, cfg, chains, tokens);
+    parse_segment_generic::<true>(data, segment, stream_base, cfg, chains, tokens);
 }
 
 #[inline(always)]
 fn parse_segment_generic<const AVX2: bool>(
     data: &[u8],
     segment: Range<usize>,
+    stream_base: usize,
     cfg: Config,
     chains: &mut Chains,
     tokens: &mut SegmentTokens,
 ) {
     match cfg.strategy {
         Strategy::Greedy { insert_limit } => {
-            parse_segment_greedy::<AVX2>(data, segment, cfg, insert_limit, chains, tokens);
+            parse_segment_greedy::<AVX2>(
+                data,
+                segment,
+                stream_base,
+                cfg,
+                insert_limit,
+                chains,
+                tokens,
+            );
         }
         Strategy::Lazy { lazy, good } => {
-            parse_segment_lazy::<AVX2>(data, segment, cfg, [lazy, good], chains, tokens);
+            parse_segment_lazy::<AVX2>(
+                data,
+                segment,
+                stream_base,
+                cfg,
+                [lazy, good],
+                chains,
+                tokens,
+            );
         }
     }
 }
@@ -722,6 +968,7 @@ fn parse_segment_greedy<const AVX2: bool>(
         start: seg_start,
         end: seg_end,
     }: Range<usize>,
+    stream_base: usize,
     cfg: Config,
     insert_limit: usize,
     chains: &mut Chains,
@@ -735,22 +982,23 @@ fn parse_segment_greedy<const AVX2: bool>(
 
     while pos < parse_end {
         if let Some(run_end) = detect_uniform_run(data, pos, seg_end) {
-            chains.insert(data, pos);
+            chains.insert(data, pos, stream_base);
             tokens.push_uniform_run(data, pos, run_end);
             let tail_from = run_end.saturating_sub(5).max(pos + 1);
             for p in tail_from..run_end.min(global_hash_end) {
-                chains.insert(data, p);
+                chains.insert(data, p, stream_base);
             }
             pos = run_end;
             misses = 0;
             continue;
         }
 
-        let first = chains.insert(data, pos);
+        let first = chains.insert(data, pos, stream_base);
         let max_len = (seg_end - pos).min(MATCH_MAX_BYTES);
         let (len, dist) = chains.longest_match::<AVX2>(
             data,
             pos,
+            stream_base,
             first,
             Search {
                 beat: min_beat,
@@ -763,10 +1011,10 @@ fn parse_segment_greedy<const AVX2: bool>(
             tokens.push_match(pos, len, dist);
             let end = pos + len;
             if len <= insert_limit {
-                chains.insert_match_span(data, pos + 1, end, global_hash_end);
+                chains.insert_match_span(data, pos + 1, end, global_hash_end, stream_base);
             } else {
                 for p in end.saturating_sub(4).max(pos + 1)..end.min(global_hash_end) {
-                    chains.insert(data, p);
+                    chains.insert(data, p, stream_base);
                 }
             }
             pos = end;
@@ -785,6 +1033,7 @@ fn parse_segment_lazy<const AVX2: bool>(
         start: seg_start,
         end: seg_end,
     }: Range<usize>,
+    stream_base: usize,
     cfg: Config,
     [lazy, good]: [usize; 2],
     chains: &mut Chains,
@@ -801,18 +1050,18 @@ fn parse_segment_lazy<const AVX2: bool>(
         if pending.is_none()
             && let Some(run_end) = detect_uniform_run(data, pos, seg_end)
         {
-            chains.insert(data, pos);
+            chains.insert(data, pos, stream_base);
             tokens.push_uniform_run(data, pos, run_end);
             let tail_from = run_end.saturating_sub(5).max(pos + 1);
             for p in tail_from..run_end.min(global_hash_end) {
-                chains.insert(data, p);
+                chains.insert(data, p, stream_base);
             }
             pos = run_end;
             misses = 0;
             continue;
         }
 
-        let first = chains.insert(data, pos);
+        let first = chains.insert(data, pos, stream_base);
         if let Some((prev_len, prev_dist)) = pending {
             let max_len = (seg_end - pos).min(MATCH_MAX_BYTES);
             let (len, dist) = if prev_len >= lazy || prev_len >= max_len {
@@ -826,6 +1075,7 @@ fn parse_segment_lazy<const AVX2: bool>(
                 chains.longest_match::<AVX2>(
                     data,
                     pos,
+                    stream_base,
                     first,
                     Search {
                         beat: prev_len,
@@ -842,7 +1092,7 @@ fn parse_segment_lazy<const AVX2: bool>(
                 let match_start = pos - 1;
                 tokens.push_match(match_start, prev_len, prev_dist);
                 let end = match_start + prev_len;
-                chains.insert_match_span(data, pos + 1, end, global_hash_end);
+                chains.insert_match_span(data, pos + 1, end, global_hash_end, stream_base);
                 pending = None;
                 pos = end;
             }
@@ -851,6 +1101,7 @@ fn parse_segment_lazy<const AVX2: bool>(
             let (len, dist) = chains.longest_match::<AVX2>(
                 data,
                 pos,
+                stream_base,
                 first,
                 Search {
                     beat: min_beat,
@@ -874,7 +1125,7 @@ fn parse_segment_lazy<const AVX2: bool>(
         let match_start = pos - 1;
         tokens.push_match(match_start, prev_len, prev_dist);
         let end = match_start + prev_len;
-        chains.insert_match_span(data, pos, end, global_hash_end);
+        chains.insert_match_span(data, pos, end, global_hash_end, stream_base);
     }
 }
 
@@ -1401,8 +1652,13 @@ impl BitWriter {
         let needed = self.position + bytes + 8;
         if self.out.len() < needed {
             if needed > self.out.capacity() {
-                self.out
-                    .reserve(needed.max(self.out.len() + self.out.len() / 2) - self.out.len());
+                let grown = self
+                    .out
+                    .capacity()
+                    .saturating_add(self.out.capacity() / 2)
+                    .max(64);
+                let target = needed.max(grown);
+                self.out.reserve_exact(target - self.out.len());
             }
             self.out.resize(needed, 0);
         }
@@ -1449,6 +1705,15 @@ impl BitWriter {
         self.reserve(bytes.len());
         self.out[self.position..self.position + bytes.len()].copy_from_slice(bytes);
         self.position += bytes.len();
+    }
+
+    fn drain_into<E>(&mut self, emit: &mut impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
+        if self.position > 0 {
+            emit(&self.out[..self.position])?;
+            self.position = 0;
+            debug_assert!(self.out.len() >= 16);
+        }
+        Ok(())
     }
 
     fn finish(mut self) -> Vec<u8> {
@@ -1543,5 +1808,124 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn streaming_matches_single_shot_bit_for_bit() {
+        let mut seed = 0x517c_c1b7u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+
+        // > 2 full segments mixing photo noise, uniform runs crossing segment
+        // edges, repeated multi-byte glyphs, and incompressible stretches.
+        let total = 2 * SEGMENT_BYTES + 37_000;
+        let mut data = Vec::with_capacity(total);
+        while data.len() < total {
+            let phase = (data.len() / 20_000) % 4;
+            match phase {
+                0 => data.push(((next() % 11) as i8 - 5) as u8),
+                1 => {
+                    let take = 1200.min(total - data.len());
+                    data.extend(std::iter::repeat_n((next() % 3) as u8, take));
+                }
+                2 => {
+                    let glyph = [11u8, 22, 33, 44, 55, 66, 77, 88, 99, 111];
+                    let take = glyph.len().min(total - data.len());
+                    data.extend_from_slice(&glyph[..take]);
+                }
+                _ => data.push(next() as u8),
+            }
+        }
+
+        for level in [2u8, 3, 6, 7, 9] {
+            let reference = zlib_compress(&data, level);
+            assert_eq!(pdfc_flate::zlib_decompress(&reference).unwrap(), data);
+
+            for chunk_size in [
+                1001usize,
+                6001,
+                SEGMENT_BYTES - 3,
+                SEGMENT_BYTES,
+                SEGMENT_BYTES + 8,
+            ] {
+                let mut scratch = Scratch::new(data.len(), level);
+                let mut stream = ZlibStream::append_to(Vec::new(), data.len(), level, &mut scratch);
+                let mut noop = |_: &[u8]| Ok::<(), core::convert::Infallible>(());
+                for chunk in data.chunks(chunk_size) {
+                    let Ok(()) = stream.push(chunk, &mut noop);
+                }
+                let streamed_vec = stream.finish_into_vec();
+                assert_eq!(
+                    streamed_vec, reference,
+                    "append_to mismatch at level {level}, chunk_size {chunk_size}"
+                );
+                assert!(
+                    scratch.window.capacity() < data.len(),
+                    "window grew to full input ({} >= {})",
+                    scratch.window.capacity(),
+                    data.len()
+                );
+
+                let mut scratch2 = Scratch::new(data.len(), level);
+                let mut sink_stream = ZlibStream::new_streaming(data.len(), level, &mut scratch2);
+                let mut out = Vec::new();
+                let mut emit = |bytes: &[u8]| -> Result<(), core::convert::Infallible> {
+                    out.extend_from_slice(bytes);
+                    Ok(())
+                };
+                for chunk in data.chunks(chunk_size) {
+                    let Ok(()) = sink_stream.push(chunk, &mut emit);
+                }
+                let Ok(()) = sink_stream.finish_to_sink(&mut emit);
+                assert_eq!(
+                    out, reference,
+                    "sink mismatch at level {level}, chunk_size {chunk_size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn chains_rebase_preserves_window_matches() {
+        let mut data = Vec::with_capacity(SEGMENT_BYTES + 40_000);
+        let pattern = b"abcdef0123456789_repeating_png_scanline_";
+        while data.len() < SEGMENT_BYTES + 40_000 {
+            let take = pattern.len().min(SEGMENT_BYTES + 40_000 - data.len());
+            data.extend_from_slice(&pattern[..take]);
+        }
+        let mut scratch = Scratch::new(data.len(), 6);
+        let mut stream = ZlibStream::append_to(Vec::new(), data.len(), 6, &mut scratch);
+        let mut noop = |_: &[u8]| Ok::<(), core::convert::Infallible>(());
+        // Push past the first segment so `window_len == WINDOW_BYTES` and
+        // `stream_base > 0`, then force a rebase and push the rest.
+        let split = SEGMENT_BYTES + LOOKAHEAD_BYTES + 4096;
+        let Ok(()) = stream.push(&data[..split], &mut noop);
+        assert!(stream.stream_base >= WINDOW_BYTES);
+        let shift = stream.stream_base & !(WINDOW_BYTES - 1);
+        assert!(shift > 0);
+        stream.scratch.chains.rebase(shift);
+        stream.stream_base -= shift;
+        let Ok(()) = stream.push(&data[split..], &mut noop);
+        let compressed = stream.finish_into_vec();
+        assert_eq!(pdfc_flate::zlib_decompress(&compressed).unwrap(), data);
+        assert_eq!(compressed, zlib_compress(&data, 6));
+    }
+
+    #[test]
+    fn streaming_sink_error_stops_immediately() {
+        let data = vec![42u8; SEGMENT_BYTES + LOOKAHEAD_BYTES + 16];
+        let mut scratch = Scratch::new(data.len(), 6);
+        let mut stream = ZlibStream::new_streaming(data.len(), 6, &mut scratch);
+        let mut calls = 0usize;
+        let err = stream.push(&data, &mut |_| -> Result<(), &'static str> {
+            calls += 1;
+            Err("disk full")
+        });
+        assert_eq!(err, Err("disk full"));
+        assert_eq!(calls, 1);
     }
 }
