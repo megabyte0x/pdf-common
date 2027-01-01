@@ -43,6 +43,35 @@ export function pages(count, title = 'this file') {
   ]);
 }
 
+/** A page whose content holds the next one, 3,000 times over: forms, groups, patterns or soft masks. */
+export function deep(kind) {
+  const group = '/Group << /S /Transparency /I true >>';
+  const drawing = '/Type /XObject /Subtype /Form /BBox [0 0 100 100]';
+  const [dict, entry, show] = {
+    forms: [drawing, (next) => `/XObject << /X ${next} 0 R >>`, '1 0 0 rg 0 0 100 100 re f /X Do'],
+    groups: [`${drawing} ${group}`, (next) => `/XObject << /X ${next} 0 R >>`, '1 0 0 rg 0 0 100 100 re f /X Do'],
+    patterns: [
+      '/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 /YStep 100',
+      (next) => `/Pattern << /X ${next} 0 R >>`,
+      '/Pattern cs /X scn 0 0 100 100 re f',
+    ],
+    masks: [
+      `${drawing} ${group}`,
+      (next) => `/ExtGState << /X << /SMask << /S /Luminosity /G ${next} 0 R >> >> >>`,
+      '/X gs 1 0 0 rg 0 0 100 100 re f',
+    ],
+  }[kind];
+  return pdfOf([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << ${entry(5)} >> >>`,
+    stream(show),
+    ...Array.from({ length: 3000 }, (_, i) =>
+      i === 2999 ? stream('1 0 0 rg 0 0 100 100 re f', dict) : stream(show, `${dict} /Resources << ${entry(i + 6)} >>`),
+    ),
+  ]);
+}
+
 /** A page with a text field, a check box, two radio buttons and a list. */
 export function form() {
   const widget = (rect, rest) =>

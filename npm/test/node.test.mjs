@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { describe, test } from 'node:test';
 import { digest, runJobs } from './jobs.js';
 import { install } from './package.mjs';
-import { certified, form, pages, picture } from './samples.mjs';
+import { certified, deep, form, pages, picture } from './samples.mjs';
 import { mupdfPixels, popplerPage, popplerText, qpdfPages, save } from './tools.mjs';
 
 const folder = install();
@@ -31,7 +31,7 @@ test('the package says what it is', () => {
 });
 
 test('require and import give the same results', async () => {
-  const samples = { pages: pages(3), form: form(), picture: picture() };
+  const samples = { pages: pages(3), form: form(), picture: picture(), patterns: deep('patterns'), masks: deep('masks') };
   assert.equal(await digest(await runJobs(esm, samples)), await digest(await runJobs(cjs, samples)));
 });
 
@@ -276,6 +276,16 @@ for (const [kind, api] of Object.entries({ esm, cjs })) {
         }
       }
       assert.equal((await api.getInfo(pages(1))).pageCount, 1);
+    });
+
+    test('leaves out what is nested too deep', async () => {
+      for (const kind of ['forms', 'groups', 'patterns', 'masks']) {
+        const { data } = await api.renderPage(deep(kind), 1);
+        if (kind === 'forms' || kind === 'groups') assert.deepEqual([...data.subarray(0, 4)], [255, 0, 0, 255]);
+        assert.equal((await api.extractText(deep(kind))).length, 1);
+        await api.compress(deep(kind));
+        assert.equal((await api.getInfo(await api.merge([deep(kind), deep(kind)]))).pageCount, 2);
+      }
     });
   });
 }

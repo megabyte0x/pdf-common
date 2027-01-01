@@ -3,13 +3,15 @@
 // Node.js is right in a browser too.
 
 /** @param {typeof import('pdf-common')} api */
-export async function runJobs(api, { pages, form, picture }) {
+export async function runJobs(api, { pages, form, picture, patterns, masks }) {
   const filled = await api.fillForm(form, { name: 'Ngoc', agree: true, size: 'large', city: 'hn' });
   const drawn = await api.renderPage(picture, 1, { scale: 0.5 });
   const viewer = await api.openViewer(pages);
   const second = await viewer.render(2);
   viewer.close();
   const text = await api.extractText(pages);
+  // Nested far deeper than the stack of any browser would allow.
+  const deep = [await api.renderPage(patterns, 1), await api.renderPage(masks, 1)];
   // Made with random numbers, so never the same bytes twice.
   const locked = await api.encrypt(pages, { userPassword: 'mật khẩu' });
   const decrypted = await api.decrypt(locked, 'mật khẩu');
@@ -29,6 +31,7 @@ export async function runJobs(api, { pages, form, picture }) {
     decrypted: JSON.stringify(await api.extractText(decrypted)),
     drawn: new Uint8Array(drawn.data.buffer),
     second: new Uint8Array(second.data.buffer),
+    deep: deep.map(({ data }) => new Uint8Array(data.buffer)),
     png: await api.renderPagePng(pages, 1),
   };
 }

@@ -11,10 +11,10 @@ import * as vite from 'vite';
 import webpack from 'webpack';
 import { digest, runJobs } from './jobs.js';
 import { install } from './package.mjs';
-import { form, pages, picture, root } from './samples.mjs';
+import { deep, form, pages, picture, root } from './samples.mjs';
 
 const folder = install();
-const samples = { pages: pages(3), form: form(), picture: picture() };
+const samples = { pages: pages(3), form: form(), picture: picture(), patterns: deep('patterns'), masks: deep('masks') };
 const api = createRequire(join(folder, 'x.js'))('pdf-common');
 const expected = await digest(await runJobs(api, samples));
 
@@ -47,7 +47,8 @@ import * as api from 'pdf-common';
 import { digest, runJobs } from '${jobs}';
 const load = async (name) => new Uint8Array(await (await fetch('/samples/' + name)).arrayBuffer());
 export async function run() {
-  const samples = { pages: await load('pages'), form: await load('form'), picture: await load('picture') };
+  const samples = {};
+  for (const name of ['pages', 'form', 'picture', 'patterns', 'masks']) samples[name] = await load(name);
   return digest(await runJobs(api, samples));
 }
 `;
