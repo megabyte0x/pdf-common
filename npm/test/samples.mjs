@@ -52,7 +52,7 @@ export function form() {
     '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R 10 0 R] /DR << /Font << /Helv 3 0 R >> >> /DA (/Helv 12 Tf 0 g) >> >>',
     '<< /Type /Pages /Count 1 /Kids [4 0 R] >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [5 0 R 6 0 R 8 0 R 9 0 R 10 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << >> /Annots [5 0 R 6 0 R 8 0 R 9 0 R 10 0 R] >>',
     widget('20 340 280 360', '/FT /Tx /T (name) /MaxLen 20 /Ff 2 /DA (/Helv 12 Tf 0 g)'),
     widget('20 300 40 320', '/FT /Btn /T (agree) /V /Off /AS /Off /AP << /N << /Ja 11 0 R /Off 12 0 R >> >>'),
     '<< /FT /Btn /Ff 32768 /T (size) /Kids [8 0 R 9 0 R] >>',

@@ -91,7 +91,7 @@ These were not part of the plan for the first version:
 
 CI does all of this for each pull request, and checks each file against `npm/size-budget.json`.
 
-Before the first version, every function also ran on 646 PDFs from Ubuntu packages and the test files of Python PDF libraries. None crashed it. qpdf found no fault in the 4,667 files that came out, except where it finds the same kind of fault in the original (9 originals). Those PDFs are not in the repository.
+Before the first version, every function also ran on 646 PDFs from Ubuntu packages and the test files of Python PDF libraries. None crashed it. qpdf found no fault in the 4,673 files that came out, except where the original is damaged as well (14 originals). Those PDFs are not in the repository.
 
 ## Publishing
 
