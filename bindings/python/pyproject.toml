@@ -44,7 +44,7 @@ testpaths = ["tests"]
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["pypdfium2.*"]
+module = ["openpyxl.*", "pypdfium2.*"]
 ignore_missing_imports = true
 
 [tool.ruff]
