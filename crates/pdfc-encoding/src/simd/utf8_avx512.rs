@@ -2,8 +2,8 @@
 //! step is one vector, and four steps (a block) share one branch.
 
 use core::arch::x86_64::{
-    __m512i, _mm_loadu_si128, _mm512_broadcast_i32x4, _mm512_loadu_si512,
-    _mm512_maskz_permutexvar_epi8, _mm512_movepi8_mask, _mm512_permutex2var_epi8,
+    __m512i, _mm_loadu_si128, _mm512_alignr_epi8, _mm512_alignr_epi64, _mm512_broadcast_i32x4,
+    _mm512_loadu_si512, _mm512_maskz_permutexvar_epi8, _mm512_movepi8_mask,
     _mm512_permutexvar_epi8, _mm512_set1_epi8, _mm512_setzero_si512, _mm512_srli_epi16,
     _mm512_sub_epi8, _mm512_subs_epu8, _mm512_ternarylogic_epi32, _mm512_test_epi8_mask,
 };
@@ -68,25 +68,9 @@ pub(super) struct Tables {
     first_high: __m512i,
     first_low: __m512i,
     second_high: __m512i,
-    /// Indices of the byte 1, 2 and 3 places back in `previous:input`.
-    back: [__m512i; 3],
     min_three: __m512i,
     min_four: __m512i,
     bit7: __m512i,
-}
-
-#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
-#[inline]
-#[allow(unsafe_code)]
-fn back_indices(back: u8) -> __m512i {
-    debug_assert!((1..=3).contains(&back));
-    let mut indices = [0u8; STEP_BYTES];
-    for (index, slot) in indices.iter_mut().enumerate() {
-        // `STEP_BYTES + index - back`: below 64 picks from `previous`.
-        *slot = (STEP_BYTES as u8 + index as u8).wrapping_sub(back);
-    }
-    // SAFETY: `indices` holds 64 readable bytes, the width of the load.
-    unsafe { _mm512_loadu_si512(indices.as_ptr().cast()) }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
@@ -96,7 +80,6 @@ pub(super) fn tables() -> Tables {
         first_high: lookup_table(&FIRST_HIGH),
         first_low: lookup_table(&FIRST_LOW),
         second_high: lookup_table(&SECOND_HIGH),
-        back: [back_indices(1), back_indices(2), back_indices(3)],
         min_three: _mm512_set1_epi8(0x60),
         min_four: _mm512_set1_epi8(0x70),
         bit7: _mm512_set1_epi8(i8::MIN),
@@ -109,9 +92,13 @@ pub(super) fn tables() -> Tables {
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
 #[inline]
 fn error_parts(t: &Tables, input: __m512i, previous: __m512i) -> (__m512i, __m512i) {
-    let prev1 = _mm512_permutex2var_epi8(previous, t.back[0], input);
-    let prev2 = _mm512_permutex2var_epi8(previous, t.back[1], input);
-    let prev3 = _mm512_permutex2var_epi8(previous, t.back[2], input);
+    // The bytes 16 places back, and with them in the same lane those 1, 2 and 3
+    // places back. A permutation of two vectors would give each at once, but
+    // takes three steps of the one execution port for such moves.
+    let lane_before = _mm512_alignr_epi64::<6>(input, previous);
+    let prev1 = _mm512_alignr_epi8::<15>(input, lane_before);
+    let prev2 = _mm512_alignr_epi8::<14>(input, lane_before);
+    let prev3 = _mm512_alignr_epi8::<13>(input, lane_before);
     // The lookups use the low six bits of each index, and the tables repeat
     // every 16 entries, so the bits that `srli_epi16` shifts in from the
     // next byte do not matter.

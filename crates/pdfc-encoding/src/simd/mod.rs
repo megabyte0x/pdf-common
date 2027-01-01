@@ -27,6 +27,9 @@ mod utf8_avx2;
 pub(crate) mod short_avx512;
 #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
 #[clippy::msrv = "1.89"]
+mod utf16_avx512;
+#[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+#[clippy::msrv = "1.89"]
 mod utf8_avx512;
 #[cfg(target_arch = "x86_64")]
 mod utf8_x86;
