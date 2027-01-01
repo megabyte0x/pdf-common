@@ -23,8 +23,9 @@ const CAPACITY_MIN: usize = 4096;
 /// actually arrives, so a large malformed input cannot force a large
 /// up-front allocation.
 const CAPACITY_INITIAL_MAX: usize = 32 << 20;
-/// Room the fast decoding loop needs per iteration: one maximal match.
-pub(super) const FAST_ROOM_BYTES: usize = MATCH_LENGTH_MAX;
+/// Room the fast decoding loop needs per iteration: seven literals and
+/// one maximal match.
+pub(super) const FAST_ROOM_BYTES: usize = 7 + MATCH_LENGTH_MAX;
 /// Bytes zero-filled ahead of the write position at a time.
 const ZERO_STEP_BYTES: usize = 32 << 10;
 
@@ -347,6 +348,77 @@ impl<'p> Output<'p> {
     }
 }
 
+/// Bytes moved at a time in [`copy_match_unchecked`].
+const WORD: usize = 8;
+
+/// For a period of 1 to 7 bytes, the factor that repeats them through a word
+/// whose other bytes are 0.
+const REPEATS: [u64; WORD] = {
+    let mut repeats = [0; WORD];
+    let mut period = 1;
+    while period < WORD {
+        let mut at = 0;
+        while at < WORD {
+            repeats[period] |= 1 << (8 * at);
+            at += period;
+        }
+        period += 1;
+    }
+    repeats
+};
+/// For each period the most whole periods that fit in a word, in bytes.
+const STEPS: [u8; WORD] = [8, 8, 8, 6, 8, 5, 6, 7];
+
+/// [`copy_match`] for the fast loop, without range checks.
+///
+/// # Safety
+/// `1 <= dist <= pos` and `pos + len + SLACK_BYTES <= buf.len()` must hold, with
+/// `len` at most `MATCH_LENGTH_MAX`.
+#[inline(always)]
+#[allow(unsafe_code)]
+pub(super) unsafe fn copy_match_unchecked(buf: &mut [u8], pos: usize, dist: usize, len: usize) {
+    debug_assert!(dist >= 1 && dist <= pos);
+    debug_assert!((3..=MATCH_LENGTH_MAX).contains(&len));
+    debug_assert!(pos + len + SLACK_BYTES <= buf.len());
+    // SAFETY: reads start at or after `pos - dist`. Moves start before
+    // `pos + len`, by rounds of 32 bytes at most, so the last one ends at most
+    // 32 bytes past that, inside `SLACK_BYTES`. No read goes past the write
+    // it belongs to, but for the first word of a short period, which ends
+    // before `pos + 8`.
+    unsafe {
+        let mut to = buf.as_mut_ptr().add(pos);
+        let end = to.add(len);
+        if dist >= WORD {
+            // Most matches are at most 32 bytes long and take one round with
+            // no data-dependent branch. At most nine rounds.
+            loop {
+                for _ in 0..4 {
+                    let word = to.sub(dist).cast::<u64>().read_unaligned();
+                    to.cast::<u64>().write_unaligned(word);
+                    to = to.add(WORD);
+                }
+                if to >= end {
+                    break;
+                }
+            }
+        } else {
+            // The output repeats every `dist` bytes, so one word that holds
+            // whole periods serves for all of it. At most 52 moves.
+            let word = u64::from_le(to.sub(dist).cast::<u64>().read_unaligned());
+            let period = word & !(u64::MAX << (8 * dist));
+            let word = period.wrapping_mul(REPEATS[dist & (WORD - 1)]).to_le();
+            let step = usize::from(STEPS[dist & (WORD - 1)]);
+            loop {
+                to.cast::<u64>().write_unaligned(word);
+                to = to.add(step);
+                if to >= end {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Reads sixteen bytes at `at`.
 #[inline]
 fn load16(buf: &[u8], at: usize) -> [u8; 16] {
@@ -447,5 +519,38 @@ fn copy_short_distance(buf: &mut [u8], pos: usize, dist: usize, end: usize) {
     while at < end {
         buf[at..at + 8].copy_from_slice(&word);
         at += step;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_copy_alike_with_and_without_checks() {
+        let lengths = [3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 257, 258];
+        for dist in (1..=40).chain([255, 300]) {
+            for len in lengths {
+                let pos = 300;
+                let mut expected = vec![0u8; pos + len + SLACK_BYTES];
+                for (i, byte) in expected[..pos].iter_mut().enumerate() {
+                    *byte = (i * 31 % 251) as u8;
+                }
+                let mut checked = expected.clone();
+                let mut unchecked = expected.clone();
+                for i in pos..pos + len {
+                    expected[i] = expected[i - dist];
+                }
+                assert_eq!(copy_match(&mut checked, pos, dist, len), pos + len);
+                assert_eq!(checked[..pos + len], expected[..pos + len]);
+                #[allow(unsafe_code)]
+                // SAFETY: `dist <= pos`, and the buffer ends `SLACK_BYTES`
+                // after the match.
+                unsafe {
+                    copy_match_unchecked(&mut unchecked, pos, dist, len);
+                }
+                assert_eq!(unchecked[..pos + len], expected[..pos + len]);
+            }
+        }
     }
 }
