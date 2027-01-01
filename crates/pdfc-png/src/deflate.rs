@@ -21,6 +21,10 @@
 //! segments; literal stretches remain in place in the input slice and pack
 //! four literals per 64-bit store from a 1 KiB L1-resident table.
 
+#[cfg(target_arch = "x86_64")]
+use crate::filter::portable_only;
+use core::ops::Range;
+
 /// Maximum input bytes per DEFLATE block.
 const SEGMENT_BYTES: usize = 1 << 18;
 /// Sliding window size (RFC 1951).
@@ -236,10 +240,26 @@ fn load_u64(data: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes)
 }
 
+/// How many bytes are the same at `a` and `b`, `max` at most. `AVX2` says that
+/// the CPU has it, and that the caller is compiled for it.
 #[inline(always)]
-fn common_prefix(data: &[u8], a: usize, b: usize, max: usize) -> usize {
+fn common_prefix<const AVX2: bool>(data: &[u8], a: usize, b: usize, max: usize) -> usize {
     debug_assert!(a < b && b + max <= data.len());
     let mut n = 0;
+    #[cfg(target_arch = "x86_64")]
+    if AVX2 {
+        for (x, y) in
+            (data[a..a + max].as_chunks::<32>().0.iter()).zip(data[b..b + max].as_chunks::<32>().0)
+        {
+            #[allow(unsafe_code)]
+            // SAFETY: `same_bytes` only requires `avx2`, which `AVX2` says.
+            let same = unsafe { same_bytes(x, y) };
+            if same != u32::MAX {
+                return n + same.trailing_ones() as usize;
+            }
+            n += 32;
+        }
+    }
     while n + 8 <= max {
         let diff = load_u64(data, a + n) ^ load_u64(data, b + n);
         if diff != 0 {
@@ -251,6 +271,23 @@ fn common_prefix(data: &[u8], a: usize, b: usize, max: usize) -> usize {
         n += 1;
     }
     n
+}
+
+/// A bit for each byte that is the same in both.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+fn same_bytes(x: &[u8; 32], y: &[u8; 32]) -> u32 {
+    use core::arch::x86_64::{_mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8};
+    #[allow(unsafe_code)]
+    // SAFETY: Both loads read the 32 bytes of an array.
+    let (x, y) = unsafe {
+        (
+            _mm256_loadu_si256(x.as_ptr().cast()),
+            _mm256_loadu_si256(y.as_ptr().cast()),
+        )
+    };
+    _mm256_movemask_epi8(_mm256_cmpeq_epi8(x, y)).cast_unsigned()
 }
 
 /// Whether a match of `len` bytes at `dist` saves bits over `len` filtered
@@ -354,7 +391,7 @@ impl Chains {
     }
 
     #[inline(always)]
-    fn longest_match(
+    fn longest_match<const AVX2: bool>(
         &self,
         data: &[u8],
         pos: usize,
@@ -366,29 +403,30 @@ impl Chains {
             return (0, 0);
         }
         let here = load_u32(data, pos);
+        let mut tail = load_u32(data, pos + best - 3);
         let mut best_dist = 0usize;
         let mut candidate = first_candidate;
         let mut chain = search.max_chain.max(1);
         let mut last_dist = 0usize;
         let nice_target = search.nice.min(search.max_len);
+        let reach = DISTANCE_MAX.min(pos);
 
         loop {
             let dist = (pos as u32).wrapping_sub(candidate) as usize;
-            if dist <= last_dist || dist > DISTANCE_MAX || dist > pos {
+            if dist <= last_dist || dist > reach {
                 break;
             }
             last_dist = dist;
             let start = pos - dist;
-            if load_u32(data, start + best - 3) == load_u32(data, pos + best - 3)
-                && load_u32(data, start) == here
-            {
-                let len = common_prefix(data, start, pos, search.max_len);
+            if load_u32(data, start + best - 3) == tail && load_u32(data, start) == here {
+                let len = common_prefix::<AVX2>(data, start, pos, search.max_len);
                 if len > best && is_profitable_match(len, dist) {
                     best = len;
                     best_dist = dist;
                     if len >= nice_target {
                         break;
                     }
+                    tail = load_u32(data, pos + best - 3);
                 }
             }
             chain -= 1;
@@ -578,7 +616,6 @@ pub(crate) fn zlib_compress_into_with_scratch(
 
     let adler = pdfc_flate::adler32(data);
     scratch.chains.reset(data.len(), cfg.hash_len);
-    let global_hash_end = Chains::hash_end(data.len());
 
     let mut seg_start = 0;
     while seg_start < data.len() {
@@ -586,33 +623,13 @@ pub(crate) fn zlib_compress_into_with_scratch(
         let is_final = seg_end == data.len();
         scratch.seg_tokens.reset(seg_start);
 
-        match cfg.strategy {
-            Strategy::Greedy { insert_limit } => {
-                parse_segment_greedy(
-                    data,
-                    seg_start,
-                    seg_end,
-                    global_hash_end,
-                    cfg,
-                    insert_limit,
-                    &mut scratch.chains,
-                    &mut scratch.seg_tokens,
-                );
-            }
-            Strategy::Lazy { lazy, good } => {
-                parse_segment_lazy(
-                    data,
-                    seg_start,
-                    seg_end,
-                    global_hash_end,
-                    cfg,
-                    lazy,
-                    good,
-                    &mut scratch.chains,
-                    &mut scratch.seg_tokens,
-                );
-            }
-        }
+        parse_segment(
+            data,
+            seg_start..seg_end,
+            cfg,
+            &mut scratch.chains,
+            &mut scratch.seg_tokens,
+        );
 
         write_segment_block(
             &mut writer,
@@ -642,17 +659,75 @@ pub(crate) fn zlib_compress(data: &[u8], level: u8) -> Vec<u8> {
     zlib_compress_into(data, level, Vec::new())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn parse_segment_greedy(
+/// Finds the matches of one segment.
+///
+/// Uses the AVX2 build of the parser when the CPU has it: comparing 32 bytes
+/// at a time saves most of the hard-to-predict branches.
+fn parse_segment(
     data: &[u8],
-    seg_start: usize,
-    seg_end: usize,
-    global_hash_end: usize,
+    segment: Range<usize>,
+    cfg: Config,
+    chains: &mut Chains,
+    tokens: &mut SegmentTokens,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2")
+        && std::is_x86_feature_detected!("bmi1")
+        && std::is_x86_feature_detected!("bmi2")
+        && !portable_only()
+    {
+        #[allow(unsafe_code)]
+        // SAFETY: The features that `parse_segment_avx2` requires were checked
+        // just above.
+        return unsafe { parse_segment_avx2(data, segment, cfg, chains, tokens) };
+    }
+    parse_segment_generic::<false>(data, segment, cfg, chains, tokens);
+}
+
+/// [`parse_segment_generic`] compiled with AVX2.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,bmi1,bmi2")]
+fn parse_segment_avx2(
+    data: &[u8],
+    segment: Range<usize>,
+    cfg: Config,
+    chains: &mut Chains,
+    tokens: &mut SegmentTokens,
+) {
+    parse_segment_generic::<true>(data, segment, cfg, chains, tokens);
+}
+
+#[inline(always)]
+fn parse_segment_generic<const AVX2: bool>(
+    data: &[u8],
+    segment: Range<usize>,
+    cfg: Config,
+    chains: &mut Chains,
+    tokens: &mut SegmentTokens,
+) {
+    match cfg.strategy {
+        Strategy::Greedy { insert_limit } => {
+            parse_segment_greedy::<AVX2>(data, segment, cfg, insert_limit, chains, tokens);
+        }
+        Strategy::Lazy { lazy, good } => {
+            parse_segment_lazy::<AVX2>(data, segment, cfg, [lazy, good], chains, tokens);
+        }
+    }
+}
+
+#[inline(always)]
+fn parse_segment_greedy<const AVX2: bool>(
+    data: &[u8],
+    Range {
+        start: seg_start,
+        end: seg_end,
+    }: Range<usize>,
     cfg: Config,
     insert_limit: usize,
     chains: &mut Chains,
     tokens: &mut SegmentTokens,
 ) {
+    let global_hash_end = Chains::hash_end(data.len());
     let parse_end = seg_end.min(global_hash_end);
     let min_beat = (cfg.hash_len as usize - 1).max(CHAIN_MATCH_MIN - 1);
     let mut pos = seg_start;
@@ -673,7 +748,7 @@ fn parse_segment_greedy(
 
         let first = chains.insert(data, pos);
         let max_len = (seg_end - pos).min(MATCH_MAX_BYTES);
-        let (len, dist) = chains.longest_match(
+        let (len, dist) = chains.longest_match::<AVX2>(
             data,
             pos,
             first,
@@ -703,18 +778,19 @@ fn parse_segment_greedy(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn parse_segment_lazy(
+#[inline(always)]
+fn parse_segment_lazy<const AVX2: bool>(
     data: &[u8],
-    seg_start: usize,
-    seg_end: usize,
-    global_hash_end: usize,
+    Range {
+        start: seg_start,
+        end: seg_end,
+    }: Range<usize>,
     cfg: Config,
-    lazy: usize,
-    good: usize,
+    [lazy, good]: [usize; 2],
     chains: &mut Chains,
     tokens: &mut SegmentTokens,
 ) {
+    let global_hash_end = Chains::hash_end(data.len());
     let parse_end = seg_end.min(global_hash_end);
     let min_beat = (cfg.hash_len as usize - 1).max(CHAIN_MATCH_MIN - 1);
     let mut pos = seg_start;
@@ -747,7 +823,7 @@ fn parse_segment_lazy(
                 } else {
                     cfg.max_chain
                 };
-                chains.longest_match(
+                chains.longest_match::<AVX2>(
                     data,
                     pos,
                     first,
@@ -772,7 +848,7 @@ fn parse_segment_lazy(
             }
         } else {
             let max_len = (seg_end - pos).min(MATCH_MAX_BYTES);
-            let (len, dist) = chains.longest_match(
+            let (len, dist) = chains.longest_match::<AVX2>(
                 data,
                 pos,
                 first,
@@ -1391,6 +1467,14 @@ mod tests {
     fn check_all_levels(data: &[u8]) {
         for level in 2..=9u8 {
             let compressed = zlib_compress(data, level);
+            #[cfg(target_arch = "x86_64")]
+            {
+                use crate::filter::PORTABLE_ONLY;
+                PORTABLE_ONLY.set(true);
+                let portable = zlib_compress(data, level);
+                PORTABLE_ONLY.set(false);
+                assert!(compressed == portable, "level {level}, len {}", data.len());
+            }
             let back = pdfc_flate::zlib_decompress(&compressed)
                 .unwrap_or_else(|e| panic!("level {level}, len {}: {e:?}", data.len()));
             assert_eq!(back, data, "level {level}, len {}", data.len());
@@ -1441,5 +1525,23 @@ mod tests {
             }
         }
         check_all_levels(&screen);
+    }
+
+    #[test]
+    fn common_prefix_ends_at_the_first_difference() {
+        for max in [0, 1, 7, 8, 31, 32, 33, 63, 64, 100, MATCH_MAX_BYTES] {
+            for differs in (0..=max + 1).filter(|d| d % 7 < 2 || d + 2 > max) {
+                let mut data = vec![5_u8; 300 + max];
+                if differs < max {
+                    data[300 + differs] = 6;
+                }
+                let expected = differs.min(max);
+                assert_eq!(common_prefix::<false>(&data, 0, 300, max), expected);
+                #[cfg(target_arch = "x86_64")]
+                if std::is_x86_feature_detected!("avx2") {
+                    assert_eq!(common_prefix::<true>(&data, 0, 300, max), expected);
+                }
+            }
+        }
     }
 }
