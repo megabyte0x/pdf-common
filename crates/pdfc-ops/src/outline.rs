@@ -7,9 +7,7 @@
 //! replaces the outline with new items that point at pages with
 //! `[page /XYZ null null null]` destinations.
 
-use std::collections::{HashMap, HashSet};
-
-use pdfc_core::{Dictionary, Document, Object, ObjectId};
+use pdfc_core::{Dictionary, Document, IdMap, IdSet, Object, ObjectId};
 
 use crate::doc::catalog_id;
 use crate::error::{OpsError, OpsResult, invalid};
@@ -89,14 +87,14 @@ pub fn read_bookmarks(document: &Document<'_>) -> OpsResult<Vec<Bookmark>> {
             .map(|(index, id)| (id, index))
             .collect(),
     };
-    let mut visited = HashSet::new();
+    let mut visited = IdSet::default();
     let mut budget = MAX_OUTLINE_ITEMS;
     reader.children(root, 0, &mut visited, &mut budget)
 }
 
 struct Reader<'d, 'a> {
     document: &'d Document<'a>,
-    page_index: HashMap<ObjectId, usize>,
+    page_index: IdMap<usize>,
 }
 
 impl Reader<'_, '_> {
@@ -106,7 +104,7 @@ impl Reader<'_, '_> {
         &self,
         parent: &Dictionary<'_>,
         depth: usize,
-        visited: &mut HashSet<ObjectId>,
+        visited: &mut IdSet,
         budget: &mut usize,
     ) -> OpsResult<Vec<Bookmark>> {
         if depth >= MAX_OUTLINE_DEPTH {

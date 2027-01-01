@@ -22,9 +22,9 @@
 //! Scripts that format or compute values are never run, and rich text is
 //! drawn as plain text.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
+use pdfc_core::{Dictionary, Document, IdMap, Object, ObjectId, Stream};
 
 use crate::error::{OpsError, OpsResult, invalid};
 use crate::geom::push_number;
@@ -428,8 +428,8 @@ fn rectangle(document: &Document<'_>, widget: ObjectId) -> Option<[f64; 4]> {
         .then(|| [a.min(c), b.min(d), a.max(c), b.max(d)])
 }
 
-fn pages_of_annotations(document: &Document<'_>) -> HashMap<ObjectId, usize> {
-    let mut map = HashMap::new();
+fn pages_of_annotations(document: &Document<'_>) -> IdMap<usize> {
+    let mut map = IdMap::default();
     for (index, page) in document.page_ids().into_iter().enumerate() {
         if let Ok(page) = document.get_dictionary(page) {
             for annotation in references(document, page, b"Annots") {
@@ -440,11 +440,7 @@ fn pages_of_annotations(document: &Document<'_>) -> HashMap<ObjectId, usize> {
     map
 }
 
-fn describe(
-    document: &Document<'_>,
-    terminal: &Terminal,
-    pages: &HashMap<ObjectId, usize>,
-) -> FormField {
+fn describe(document: &Document<'_>, terminal: &Terminal, pages: &IdMap<usize>) -> FormField {
     let attributes = &terminal.attributes;
     let kind = kind_of(attributes);
     let options = match kind {

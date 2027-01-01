@@ -27,7 +27,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId, StringFormat};
+use pdfc_core::{Dictionary, Document, IdMap, IdSet, Object, ObjectId, StringFormat};
 
 use crate::field_scripts::{FieldScripts, ScriptFacts};
 use crate::merge::MergeNoteKind;
@@ -169,7 +169,7 @@ pub(crate) struct NamedUses {
     /// order of a hash set.
     names: [BTreeSet<Vec<u8>>; 2],
     /// Indirect objects that are a destination name by themselves.
-    indirect: HashMap<ObjectId, usize>,
+    indirect: IdMap<usize>,
     fields: FieldUses,
 }
 
@@ -179,9 +179,9 @@ struct FieldUses {
     /// What the scripts define and use.
     scripts: ScriptFacts,
     /// Indirect scripts.
-    script_ids: HashSet<ObjectId>,
+    script_ids: IdSet,
     /// Indirect names of fields, and arrays of them.
-    name_ids: HashSet<ObjectId>,
+    name_ids: IdSet,
     /// Some script or action may use a name.
     any: bool,
 }
@@ -479,7 +479,7 @@ fn read_outline(document: &Document<'_>, catalog: &Dictionary<'_>) -> Option<Sou
         root: value.as_reference().ok(),
         ..SourceOutline::default()
     };
-    let mut visited: HashSet<ObjectId> = HashSet::new();
+    let mut visited: IdSet = IdSet::default();
     // Each entry: an item, whether it is shown, whether it is top-level.
     let mut stack = vec![(link(root, b"First")?, true, true)];
     // Every pass visits a new item or drops the entry, and each item adds
@@ -601,7 +601,7 @@ pub(crate) fn read_layers<'a>(
     layers.off = if base_off {
         // Every layer is off unless listed in /ON: say so layer by layer,
         // because the merged document has one base state for all inputs.
-        let on: HashSet<ObjectId> = array_of(document, config, b"ON")
+        let on: IdSet = array_of(document, config, b"ON")
             .iter()
             .filter_map(|group| group.as_reference().ok())
             .collect();
@@ -686,8 +686,8 @@ pub(crate) struct LevelEdits {
     /// Whether the input selects destinations by name objects, which
     /// become strings.
     convert: bool,
-    indirect: HashMap<ObjectId, usize>,
-    objects: HashMap<ObjectId, ObjectEdit>,
+    indirect: IdMap<usize>,
+    objects: IdMap<ObjectEdit>,
     /// New form font names by old name.
     fonts: HashMap<Vec<u8>, Vec<u8>>,
     /// The address that relative links of this input are resolved against.
@@ -695,8 +695,8 @@ pub(crate) struct LevelEdits {
     /// The new names of form fields, when scripts or actions use them.
     scripts: Option<FieldScripts>,
     /// Indirect scripts, and indirect names of fields.
-    script_ids: HashSet<ObjectId>,
-    name_ids: HashSet<ObjectId>,
+    script_ids: IdSet,
+    name_ids: IdSet,
     /// Whether any edit needs a walk through every copied object.
     walk: bool,
 }

@@ -18,9 +18,9 @@
 //! as [`crate::split`] describes.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId};
+use pdfc_core::{Dictionary, Document, IdMap, IdSet, Object, ObjectId};
 
 use crate::about::{About, opening_destination};
 use crate::doc::{self, page_list};
@@ -51,9 +51,9 @@ struct Follow<'s, 'a> {
 pub struct PageSubsetter<'a> {
     document: Document<'a>,
     pages: Vec<ObjectId>,
-    page_set: HashSet<ObjectId>,
+    page_set: IdSet,
     /// Objects never copied: the catalog and the page-tree nodes.
-    excluded: HashSet<ObjectId>,
+    excluded: IdSet,
     /// The tags, when the document has them.
     tags: Option<TagIndex<'a>>,
     /// The document parts, when the document has them. Every page then
@@ -101,8 +101,8 @@ impl<'a> PageSubsetter<'a> {
         tags: Option<TagIndex<'a>>,
     ) -> Self {
         let parts = part_pages::mark_pages(&mut document, &pages).into_nodes();
-        let page_set: HashSet<ObjectId> = pages.iter().copied().collect();
-        let mut excluded = HashSet::new();
+        let page_set: IdSet = pages.iter().copied().collect();
+        let mut excluded = IdSet::default();
         if let Ok(root) = doc::catalog_id(&document) {
             excluded.insert(root);
         }
@@ -161,7 +161,7 @@ impl<'a> PageSubsetter<'a> {
             let plan = self.plan(indices, None);
             return Ok(self.build(plan, None, indices));
         };
-        let chosen: HashSet<ObjectId> = indices.iter().map(|&index| self.pages[index]).collect();
+        let chosen: IdSet = indices.iter().map(|&index| self.pages[index]).collect();
         let selection = tags.select(&self.document, &chosen);
         let plan = self.plan(indices, Some((tags, &selection)));
         Ok(self.build(plan, Some(selection), indices))
@@ -183,7 +183,7 @@ impl<'a> PageSubsetter<'a> {
     ) -> Plan<'a> {
         let mut next = PAGES_ID.0 + 1;
         let mut plan = Plan {
-            id_map: HashMap::with_capacity(indices.len() * 4),
+            id_map: IdMap::with_capacity_and_hasher(indices.len() * 4, Default::default()),
             kids: Vec::with_capacity(indices.len()),
             repeats: Vec::new(),
             order: Vec::new(),
@@ -430,7 +430,7 @@ impl<'a> Tags<'a> {
 
 /// Which source objects go into one output, and their new ids.
 struct Plan<'a> {
-    id_map: HashMap<ObjectId, ObjectId>,
+    id_map: IdMap<ObjectId>,
     /// Output page ids in order.
     kids: Vec<ObjectId>,
     /// Extra output ids for pages selected more than once.
@@ -465,7 +465,7 @@ fn collect_references(object: &Object<'_>, is_page: bool, out: &mut Vec<ObjectId
 }
 
 /// Rewrites references through `id_map`; others become `null`.
-pub(crate) fn remap_references(object: &mut Object<'_>, id_map: &HashMap<ObjectId, ObjectId>) {
+pub(crate) fn remap_references(object: &mut Object<'_>, id_map: &IdMap<ObjectId>) {
     let mut pending: Vec<&mut Object<'_>> = vec![object];
     // Every node is pushed once.
     while let Some(node) = pending.pop() {

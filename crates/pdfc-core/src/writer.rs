@@ -951,6 +951,9 @@ fn write_real(out: &mut Vec<u8>, value: f64) {
         out.push(b'0');
         return;
     }
+    if write_short_real(out, value) {
+        return;
+    }
     // Rust's `Display` for f64 never uses exponent notation and prints the
     // shortest representation that round-trips.
     let text = value.to_string();
@@ -958,6 +961,46 @@ fn write_real(out: &mut Vec<u8>, value: f64) {
     if !text.contains('.') {
         out.extend_from_slice(b".0");
     }
+}
+
+/// Writes `value` if it is a decimal of at most [`DECIMALS`] places and 15
+/// digits, as nearly all numbers in PDF files are, and answers whether it was.
+///
+/// Dividing a whole number below 2^53 by a power of ten that is exact gives the
+/// double nearest to the quotient, which is what reading the decimal gives. And
+/// as no two decimals of up to 15 digits read as the same double, no shorter one
+/// does: this is the representation that `Display` finds.
+fn write_short_real(out: &mut Vec<u8>, value: f64) -> bool {
+    /// Places after the point, in whole units.
+    const DECIMALS: usize = 6;
+    const UNITS: u64 = 10u64.pow(DECIMALS as u32);
+    /// Less than 10^15, so that there are at most 15 digits.
+    const UNITS_MAX: f64 = 1e15;
+
+    let magnitude = value.abs();
+    let units = (magnitude * UNITS as f64).round();
+    if units >= UNITS_MAX || (units / UNITS as f64).to_bits() != magnitude.to_bits() {
+        return false;
+    }
+    if value.is_sign_negative() {
+        out.push(b'-');
+    }
+    let units = units as u64;
+    write_u64(out, units / UNITS);
+    let mut digits = [b'0'; 1 + DECIMALS];
+    digits[0] = b'.';
+    let mut rest = units % UNITS;
+    for digit in digits[1..].iter_mut().rev() {
+        *digit = b'0' + (rest % 10) as u8;
+        rest /= 10;
+    }
+    // At least one place, as in `1.0`.
+    let mut len = digits.len();
+    while len > 2 && digits[len - 1] == b'0' {
+        len -= 1;
+    }
+    out.extend_from_slice(&digits[..len]);
+    true
 }
 
 pub(crate) fn write_name(out: &mut Vec<u8>, name: &[u8]) {
@@ -998,4 +1041,56 @@ fn write_hex(out: &mut Vec<u8>, bytes: &[u8]) {
         out.push(HEX[usize::from(byte & 0x0F)]);
     }
     out.push(b'>');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_real;
+
+    #[test]
+    fn reals_are_written_as_display_writes_them() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut values = vec![
+            0.0,
+            -0.0,
+            0.1,
+            0.000_001,
+            0.000_000_5,
+            999_999_999.999_999,
+            1_000_000_000.0,
+            -1_000_000_000.5,
+            1e15,
+            1e21,
+            1e-9,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            0.1 + 0.2,
+            1.0 / 3.0,
+        ];
+        for _ in 0..200_000 {
+            let places = 10f64.powi((next() % 9) as i32);
+            values.push((next() % 10u64.pow(1 + (next() % 16) as u32)) as f64 / places);
+            values.push(f64::from(f32::from_bits(next() as u32)));
+            values.push(-f64::from((next() % 100_000) as f32 / 1000.0));
+        }
+        for value in values {
+            let mut expected = if value.is_finite() {
+                value.to_string()
+            } else {
+                "0".to_string()
+            };
+            if value.is_finite() && !expected.contains('.') {
+                expected.push_str(".0");
+            }
+            let mut out = Vec::new();
+            write_real(&mut out, value);
+            assert_eq!(out, expected.as_bytes(), "{value:e}");
+        }
+    }
 }

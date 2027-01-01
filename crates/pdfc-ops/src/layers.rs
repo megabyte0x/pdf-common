@@ -5,9 +5,7 @@
 //! Without this a viewer knows nothing of the layers of the imported
 //! content and shows all of it, also what its own document hides.
 
-use std::collections::HashMap;
-
-use pdfc_core::{Dictionary, Document, Object, ObjectId};
+use pdfc_core::{Dictionary, Document, IdMap, Object, ObjectId};
 
 use crate::doc::{DictLocation, dictionary_at, locate_dictionary};
 use crate::error::OpsResult;
@@ -19,7 +17,7 @@ const ORDER_DEPTH_MAX: usize = 32;
 /// Rewrites lists of layers of the source for the target.
 struct Mapper<'s, 'd> {
     source: &'s Document<'d>,
-    id_map: &'s HashMap<ObjectId, ObjectId>,
+    id_map: &'s IdMap<ObjectId>,
     /// Entries that may still be read, against lists that repeat.
     left: usize,
 }
@@ -137,7 +135,7 @@ fn append(
 pub(crate) fn carry_layers(
     target: &mut Document<'_>,
     source: &Document<'_>,
-    id_map: &HashMap<ObjectId, ObjectId>,
+    id_map: &IdMap<ObjectId>,
 ) -> OpsResult<()> {
     let Some(layers) = source
         .catalog()

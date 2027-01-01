@@ -18,10 +18,8 @@
 //! Text in a font with an unknown multi-byte encoding is removed per
 //! string rather than per glyph.
 
-use std::collections::HashMap;
-
 use pdfc_core::content::{Operation, encode_content, parse_content};
-use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
+use pdfc_core::{Dictionary, Document, IdMap, Object, ObjectId, Stream};
 
 use crate::boxes::push_rect;
 use crate::doc::{self, add_content_stream, page_list};
@@ -109,7 +107,7 @@ pub fn redact_page(
         areas,
         options: *options,
         report: RedactionReport::default(),
-        fonts: HashMap::new(),
+        fonts: IdMap::default(),
     };
     let (operations, _) =
         redactor.run(document, operations, &mut resources, Matrix::IDENTITY, 0)?;
@@ -237,7 +235,7 @@ struct Redactor<'r> {
     areas: &'r [Rect],
     options: RedactOptions,
     report: RedactionReport,
-    fonts: HashMap<ObjectId, GlyphMetrics>,
+    fonts: IdMap<GlyphMetrics>,
 }
 
 fn numbers(operation: &Operation) -> Vec<f64> {

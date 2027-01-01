@@ -13,7 +13,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId, StringFormat};
+use pdfc_core::{Dictionary, Document, IdMap, IdSet, Object, ObjectId, StringFormat};
 
 use crate::merge::MergeError;
 use crate::metadata::xml_escape;
@@ -352,9 +352,10 @@ pub(crate) fn walk_elements(
     tree: &Dictionary<'_>,
     cut_loops: bool,
     mut on_content: impl FnMut(usize, usize, Option<ObjectId>),
-) -> Result<(Vec<Node>, HashMap<ObjectId, usize>), MergeError> {
+) -> Result<(Vec<Node>, IdMap<usize>), MergeError> {
     let mut nodes: Vec<Node> = Vec::new();
-    let mut index_of: HashMap<ObjectId, usize> = HashMap::with_capacity(document.objects.len());
+    let mut index_of: IdMap<usize> =
+        IdMap::with_capacity_and_hasher(document.objects.len(), Default::default());
     let mut stack: Vec<(ObjectId, Option<usize>, usize)> = Vec::new();
     for (position, kid) in kids_of(document, tree).iter().enumerate().rev() {
         if let Kid::Element(id) = classify_kid(document, kid, None)? {
@@ -471,8 +472,8 @@ struct Renames {
 /// How the objects of one input are changed while they are copied.
 #[derive(Debug)]
 pub(crate) struct SourceEdits {
-    elements: HashSet<ObjectId>,
-    top: HashSet<ObjectId>,
+    elements: IdSet,
+    top: IdSet,
     /// Language set on top elements that declare none.
     top_language: Option<Vec<u8>>,
     renames: Renames,

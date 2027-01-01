@@ -1,10 +1,10 @@
 //! Copying pages (and everything they reference) into a new document.
 //! Shared by [`crate::merge`] and [`crate::split`].
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::io::Write;
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId, ObjectWriter};
+use pdfc_core::{Dictionary, Document, IdMap, IdSet, Object, ObjectId, ObjectWriter};
 
 use crate::about::{AboutOutput, opening_destination};
 use crate::level::{LevelOutput, NamedUses, SourceLevel, collect_named_uses};
@@ -22,13 +22,13 @@ const PAGES_ID: ObjectId = (2, 0);
 /// Which source objects are copied, and under which new ids.
 struct CopyPlan {
     /// The selected page ids of the source.
-    selected: HashSet<ObjectId>,
+    selected: IdSet,
     /// Source id to output id, for every object copied once.
-    id_map: HashMap<ObjectId, ObjectId>,
+    id_map: IdMap<ObjectId>,
     /// Extra output ids of pages selected more than once.
     repeats: Vec<(ObjectId, ObjectId)>,
     /// Source ids that stand for objects the output already has.
-    shared: HashSet<ObjectId>,
+    shared: IdSet,
 }
 
 /// The pages of one source that a plan is made for.
@@ -368,15 +368,15 @@ impl<'a> OutputBuilder<'a> {
         mut level: Option<(&SourceLevel<'_>, &mut NamedUses)>,
     ) -> Result<CopyPlan, MergeError> {
         let (all_pages, selected) = (source.all_pages, source.selected);
-        let selected_set: HashSet<ObjectId> = selected.iter().copied().collect();
+        let selected_set: IdSet = selected.iter().copied().collect();
         // Document parts without a selected page stay behind.
         let filter = source.parts.map(|parts| parts.filter(document, selected));
         let filter = filter.as_ref();
         let mut excluded = collect_excluded_ids(document, all_pages);
         excluded.extend(all_pages.iter().filter(|id| !selected_set.contains(id)));
 
-        let mut id_map: HashMap<ObjectId, ObjectId> =
-            HashMap::with_capacity(document.objects.len());
+        let mut id_map: IdMap<ObjectId> =
+            IdMap::with_capacity_and_hasher(document.objects.len(), Default::default());
         let mut queue: VecDeque<ObjectId> = VecDeque::new();
         let mut repeats: Vec<(ObjectId, ObjectId)> = Vec::new();
         for &page_id in selected {
@@ -391,7 +391,7 @@ impl<'a> OutputBuilder<'a> {
         }
 
         let checked = named != NamedDestinations::Ignored;
-        let mut shared = HashSet::new();
+        let mut shared = IdSet::default();
         let mut referenced = Vec::new();
         let mut pending = Vec::new();
         if let Some(source) = structure {
@@ -433,7 +433,7 @@ impl<'a> OutputBuilder<'a> {
             )?;
         }
         // The document's own scripts.
-        let mut lasting: HashSet<ObjectId> = HashSet::new();
+        let mut lasting: IdSet = IdSet::default();
         if let Some((source, uses)) = &mut level {
             for event in source.events() {
                 collect_named_uses(document, event, uses, false, &mut pending);
@@ -489,8 +489,8 @@ impl<'a> OutputBuilder<'a> {
         &mut self,
         document: &Document<'_>,
         referenced: &[ObjectId],
-        (excluded, filter): (&HashSet<ObjectId>, Option<&PartFilter<'_>>),
-        id_map: &mut HashMap<ObjectId, ObjectId>,
+        (excluded, filter): (&IdSet, Option<&PartFilter<'_>>),
+        id_map: &mut IdMap<ObjectId>,
         queue: &mut VecDeque<ObjectId>,
     ) -> Result<(), MergeError> {
         for &target_id in referenced {
@@ -707,8 +707,8 @@ fn write_error(error: pdfc_core::Error) -> MergeError {
 /// Objects never copied: the catalog, every page-tree ancestor of a page,
 /// object and cross-reference streams, linearization dictionaries, and
 /// every `/Pages` or `/Catalog` dictionary.
-fn collect_excluded_ids(document: &Document<'_>, page_ids: &[ObjectId]) -> HashSet<ObjectId> {
-    let mut excluded = HashSet::with_capacity(page_ids.len() + 16);
+fn collect_excluded_ids(document: &Document<'_>, page_ids: &[ObjectId]) -> IdSet {
+    let mut excluded = IdSet::with_capacity_and_hasher(page_ids.len() + 16, Default::default());
     if let Ok(root_id) = document.trailer.get(b"Root").and_then(Object::as_reference) {
         excluded.insert(root_id);
     }
@@ -804,7 +804,7 @@ fn collect_object_references<'o, 'a: 'o>(
 
 /// Rewrites references through `id_map`; references to objects that were
 /// not copied become `null`. The order of the walk does not matter here.
-fn remap_object_references(object: &mut Object<'_>, id_map: &HashMap<ObjectId, ObjectId>) {
+fn remap_object_references(object: &mut Object<'_>, id_map: &IdMap<ObjectId>) {
     // Only nested containers go on the stack, so flat objects allocate
     // nothing.
     let mut pending = Vec::new();
@@ -836,7 +836,7 @@ fn remap_object_references(object: &mut Object<'_>, id_map: &HashMap<ObjectId, O
 /// Remaps `value` if it is a reference, or queues it if it is a container.
 fn remap_value<'o, 'a>(
     value: &'o mut Object<'a>,
-    id_map: &HashMap<ObjectId, ObjectId>,
+    id_map: &IdMap<ObjectId>,
     pending: &mut Vec<&'o mut Object<'a>>,
 ) {
     match value {

@@ -1,9 +1,7 @@
 //! Name trees and number trees (ISO 32000-2 §7.9.6, §7.9.7): reading
 //! with cycle and depth limits, and writing as one flat node.
 
-use std::collections::HashSet;
-
-use pdfc_core::{Dictionary, Document, Object, ObjectId};
+use pdfc_core::{Dictionary, Document, IdSet, Object};
 
 /// Maximum depth of a name or number tree that is read.
 pub const MAX_TREE_DEPTH: usize = 64;
@@ -46,7 +44,7 @@ fn walk<'a>(
     kind: &[u8],
     visit: &mut dyn FnMut(&Object<'a>, &Object<'a>),
 ) {
-    let mut visited: HashSet<ObjectId> = HashSet::new();
+    let mut visited: IdSet = IdSet::default();
     let mut stack: Vec<(&Object<'a>, usize)> = vec![(root, 0)];
     let mut entries = 0_usize;
     // Each referenced node is expanded once; direct nodes are bounded by

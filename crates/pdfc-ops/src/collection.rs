@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId};
+use pdfc_core::{Dictionary, Document, IdSet, Object, ObjectId};
 
 use crate::doc::catalog_id;
 use crate::error::{OpsError, OpsResult, invalid};
@@ -324,7 +324,7 @@ pub fn read_collection(document: &Document<'_>) -> OpsResult<Option<Collection>>
     });
     let folders = match dict.get(b"Folders").and_then(Object::as_reference) {
         Ok(root) => {
-            let mut seen = HashSet::new();
+            let mut seen = IdSet::default();
             Some(read_folder(document, root, &mut seen, 1)?)
         }
         Err(_) => None,
@@ -367,7 +367,7 @@ fn read_sort(document: &Document<'_>, dict: &Dictionary<'_>) -> Vec<SortKey> {
 fn read_folder(
     document: &Document<'_>,
     id: ObjectId,
-    seen: &mut HashSet<ObjectId>,
+    seen: &mut IdSet,
     depth: usize,
 ) -> OpsResult<Folder> {
     if depth > COLLECTION_FOLDER_DEPTH_MAX {

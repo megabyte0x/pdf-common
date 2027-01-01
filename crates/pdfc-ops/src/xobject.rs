@@ -2,9 +2,9 @@
 //! block of n-up, booklets and PDF watermarks, and importing a page from
 //! another document.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
+use pdfc_core::{Dictionary, Document, IdMap, IdSet, Object, ObjectId, Stream};
 
 use crate::doc::{self, inherited, rotation};
 use crate::error::{OpsError, OpsResult, invalid};
@@ -336,11 +336,11 @@ pub(crate) struct PageImporter<'s, 'a> {
     source: &'s Document<'a>,
     pages: Vec<ObjectId>,
     /// The pages again, which are never copied as part of something else.
-    excluded: HashSet<ObjectId>,
+    excluded: IdSet,
     /// Where each copied object went.
-    id_map: HashMap<ObjectId, ObjectId>,
+    id_map: IdMap<ObjectId>,
     /// Copies of page content, which only the page copies use.
-    contents: HashSet<ObjectId>,
+    contents: IdSet,
     /// The forms made.
     forms: Vec<ObjectId>,
 }
@@ -355,8 +355,8 @@ impl<'s, 'a> PageImporter<'s, 'a> {
             source,
             pages,
             excluded,
-            id_map: HashMap::new(),
-            contents: HashSet::new(),
+            id_map: IdMap::default(),
+            contents: IdSet::default(),
             forms: Vec::new(),
         })
     }

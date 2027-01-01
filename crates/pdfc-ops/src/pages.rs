@@ -22,7 +22,7 @@
 
 use std::collections::HashSet;
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
+use pdfc_core::{Dictionary, Document, IdSet, Object, ObjectId, Stream};
 
 use crate::about;
 use crate::doc::{
@@ -117,7 +117,7 @@ fn place_pages(
     current: &[ObjectId],
     pages: &[PageSource],
 ) -> OpsResult<Vec<ObjectId>> {
-    let mut used: HashSet<ObjectId> = HashSet::with_capacity(pages.len());
+    let mut used: IdSet = IdSet::with_capacity_and_hasher(pages.len(), Default::default());
     let mut kids = Vec::with_capacity(pages.len());
     let mut blank_content = None;
     for source in pages {
@@ -152,7 +152,7 @@ fn place_pages(
         }
         kids.push(id);
     }
-    let removed: HashSet<ObjectId> = current
+    let removed: IdSet = current
         .iter()
         .copied()
         .filter(|id| !used.contains(id))
@@ -202,7 +202,7 @@ fn shield_from_root(document: &mut Document<'_>, root: ObjectId, page: ObjectId)
 
 /// Removes every `/Pages` node below `root` (the pages themselves stay).
 fn remove_intermediate_nodes(document: &mut Document<'_>, root: ObjectId, pages: &[ObjectId]) {
-    let page_set: HashSet<ObjectId> = pages.iter().copied().collect();
+    let page_set: IdSet = pages.iter().copied().collect();
     let mut nodes = Vec::new();
     let mut visited = HashSet::new();
     let mut stack = vec![root];
