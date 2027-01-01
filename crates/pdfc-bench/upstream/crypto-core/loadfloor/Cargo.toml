@@ -1,6 +1,6 @@
 [package]
 name = "pdfc-core-loadfloor"
-description = "Allocation-replay floor for pdfc-core's eager load vs qpdf 12.4.3 (research tool; never shipped)"
+description = "Allocation-replay floor for pdfc-core's eager load vs qpdf 12.4.4 (research tool; never shipped)"
 version = "0.0.0"
 edition = "2024"
 publish = false

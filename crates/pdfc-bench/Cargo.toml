@@ -62,7 +62,7 @@ pdfc-ocr.workspace = true
 pdfc-ua.workspace = true
 # The libraries being replaced, or their closest Rust equivalents.
 lopdf = { version = "=0.48.0", default-features = false }
-flate2 = "=1.1.11"
+flate2 = "=1.2.0"
 crc32fast = "=1.5.6"
 adler2 = "=2.0.1"
 md-5 = "=0.11.0"
@@ -76,7 +76,7 @@ rsa = { version = "=0.10.0", features = ["pkcs1v15"] }
 p256 = { version = "=0.14.0", features = ["ecdsa"] }
 ed25519-dalek = "=3.0.0"
 cbc = { version = "=0.2.1", features = ["alloc"] }
-zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
+zip = { version = "=9.10.1", default-features = false, features = ["deflate"] }
 jpeg-encoder = "=0.7.1"
 encoding_rs = "=0.8.44"
 # RFC 4013 password preparation (the reference for pdfc-encoding's saslprep).
@@ -87,11 +87,11 @@ webp = { version = "=0.3.1", default-features = false }
 skrifa = "=0.50.0"
 harfrust = "=0.16.2"
 subsetter = "=0.2.6"
-brotli = "=9.1.5"
-zune-jpeg = "=0.5.15"
-zune-core = "=0.5.4"
+brotli = "=9.1.6"
+zune-jpeg = "=0.5.19"
+zune-core = "=0.5.6"
 tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
-ammonia = "=4.2.6"
+ammonia = "=4.2.9"
 hyper = { version = "=1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "=0.1.22", features = ["tokio"] }
 http-body-util = "=0.1.5"
@@ -111,7 +111,7 @@ freetype-rs = { version = "=0.38.0", optional = true }
 turbojpeg = { version = "=1.6.0", default-features = false, features = ["pkg-config"], optional = true }
 lcms2 = { version = "=6.3.0", optional = true }
 skia-safe = { version = "=0.159.0", optional = true }
-pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_latest", "thread_safe"], optional = true }
+pdfium-render = { version = "=0.9.8", default-features = false, features = ["pdfium_latest", "thread_safe"], optional = true }
 qpdf = { version = "=0.3.8", optional = true }
 
 [build-dependencies]

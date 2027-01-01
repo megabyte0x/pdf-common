@@ -1,15 +1,18 @@
 {
- "platform": "Intel Xeon @ 2.10 GHz (family 6 model 207, a 5th-generation Xeon Scalable; AVX-512, VNNI, SHA, VAES), 4 vCPUs in a cloud VM, 15 GB RAM, Ubuntu 24.04, x86-64",
- "short": "Intel Xeon (5th gen), 4 vCPUs, Linux x86-64",
- "date": "2026-12-23 and 2026-12-24",
- "commit": "f342fee",
- "before_commit": "6e70725",
+ "platform": "Intel Xeon @ 2.30 GHz (family 6 model 167; AVX-512, VNNI, SHA, VAES), 4 vCPUs in a cloud VM, 15 GB RAM, Ubuntu 24.04, x86-64",
+ "short": "Intel Xeon at 2.30 GHz, 4 vCPUs, Linux x86-64",
+ "date": "2026-12-31 and 2027-01-01",
+ "commit": "d0b475f",
+ "label": "Now",
+ "before_commit": "a25dfcb",
+ "before_label": "0.1.0",
+ "earlier_label": "Dec 23",
+ "earlier": "2026-12-23, commit `f342fee`, a 2.10 GHz Xeon of another model, so small differences mean nothing",
  "rust": "1.100.1",
  "malloc": "glibc.malloc.mmap_threshold=268435456:glibc.malloc.trim_threshold=268435456",
  "not_measured": [
-  "pdf-lib, pptxgenjs, Ghostscript and LibreOffice rows (creation, editing n-up and stamp, pptx, Office): those reference tools weren't installed for this run. They measured 15\u00d7 to 41,590\u00d7 on the Mac.",
   "Indic shaping rows (Bengali, Devanagari, Gujarati, Gurmukhi): they use macOS system fonts.",
-  "PyMuPDF and pdf.js context rows in the reading group.",
+  "LibreOffice is Ubuntu's 24.2.7, not the 26.8.3 that REFERENCES.md names.",
   "Font pages use Liberation Sans, Serif and Mono in place of Arial, Times New Roman and Courier New, for both engines.",
   "Fonts for the font and engines groups are the Ubuntu packages (DejaVu Sans 2.37, Inter 4.0); the pinned files named in engines.md weren't available."
  ]

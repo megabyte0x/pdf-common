@@ -2,13 +2,13 @@
 
 Start with the plain-language guide: [../BENCHMARKS.md](../BENCHMARKS.md). This page holds the charts.
 
-## Intel Xeon, Linux x86-64 (2026-12-23, current code)
+## Intel Xeon, Linux x86-64 (2027-01-01, `main` `d0b475f`)
 
 Speedup = reference time ÷ pdf-common time. The target is 1.5×. Tables: [RESULTS-x86.md](RESULTS-x86.md). The references' own benchmarks: [UPSTREAM.md](UPSTREAM.md).
 
-![On Intel x86-64, 91 of 122 races now reach 1.5x, up from 55](x86-overview.svg)
+![Races won by at least 1.5x on Intel x86-64, in 0.1.0 and now](x86-overview.svg)
 
-![Speedup per race before and after this round of work](x86-rows.svg)
+![Speedup per race in 0.1.0 and now](x86-rows.svg)
 
 ## Apple M2 Pro, macOS arm64 (2026-12-15, code before this round)
 
@@ -35,7 +35,7 @@ WebAssembly shows linear memory capacity in a fresh instance per size, including
 
 ## Regenerate
 
-For the x86 charts, tables and site, run `python3 scripts/benchmark-report.py x86` (see [../BENCHMARKS.md](../BENCHMARKS.md#run-it-yourself)). The Apple charts are a record of the 2026-12-15 run. A new Mac run goes through the same script.
+For the x86 charts and tables, run `python3 scripts/benchmark-report.py x86`, with `--site` for the site's race data too (see [../BENCHMARKS.md](../BENCHMARKS.md#run-it-yourself)). The Apple charts are a record of the 2026-12-15 run. A new Mac run goes through the same script.
 
 To measure peak heap again:
 

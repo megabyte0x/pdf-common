@@ -165,7 +165,10 @@ fn main() {
                 failure = Some("page size");
                 break;
             }
-            let page = pdoc.pages().get(i as i32).expect("page");
+            let Ok(page) = pdoc.pages().get(i as i32) else {
+                failure = Some("pdfium: load page");
+                break;
+            };
             let config = PdfRenderConfig::new()
                 .set_target_width(w as i32)
                 .set_target_height(h as i32)

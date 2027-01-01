@@ -21,9 +21,9 @@ pub const EXPECTED_FREETYPE: &str = "2.15.0";
 /// Expected `LittleCMS` version.
 pub const EXPECTED_LCMS2: &str = "2.20";
 /// Expected `qpdf` version.
-pub const EXPECTED_QPDF: &str = "12.4.3";
+pub const EXPECTED_QPDF: &str = "12.4.4";
 /// Expected `libjpeg-turbo` version.
-pub const EXPECTED_LIBJPEG_TURBO: &str = "3.2.1";
+pub const EXPECTED_LIBJPEG_TURBO: &str = "3.2.2";
 
 unsafe extern "C" {
     fn hb_version_string() -> *const c_char;

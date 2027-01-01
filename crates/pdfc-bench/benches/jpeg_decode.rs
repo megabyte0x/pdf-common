@@ -1,4 +1,4 @@
-//! pdfc-jpeg's decoder against libjpeg-turbo 3.2.1 (target) and zune-jpeg
+//! pdfc-jpeg's decoder against libjpeg-turbo 3.2.2 (target) and zune-jpeg
 //! (Rust context). Inputs are photograph-like images of a scanned page's size,
 //! encoded by pdfc-jpeg (baseline) or jpeg-encoder (progressive, CMYK) at
 //! quality 85.

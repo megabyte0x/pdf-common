@@ -25,4 +25,4 @@ checksum = "7386a71562102ab9cdf8c0d48b30112f0fcd44660539c6b671a1d48a91c58833"
 
 [[package]]
 name = "pdfc-ccitt"
-version = "0.1.0"
+version = "0.2.0"

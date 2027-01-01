@@ -1,6 +1,6 @@
 //! Records every heap call of one `pdfc_core::Document::load` + drop, then times a replay of
 //! exactly those malloc/realloc/free calls (same sizes, same order), interleaved with the real
-//! load and with qpdf 12.4.3's load (`QPdf::read_from_memory`, as in benches/pdf.rs). The replay
+//! load and with qpdf 12.4.4's load (`QPdf::read_from_memory`, as in benches/pdf.rs). The replay
 //! is the cost of the allocations that the public object model (one heap vector per name,
 //! dictionary, array and string) makes unavoidable for an eager load. See ../README.md.
 //!

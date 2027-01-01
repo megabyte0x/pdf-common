@@ -42,7 +42,7 @@ pub mod ocr;
 /// Decks for the pdfc-pptx benchmarks and parity tests, and the runner of
 /// the pptxgenjs reference script.
 pub mod pptx_decks;
-/// Industry-standard `qpdf` 12.4.3 reference operations.
+/// Industry-standard `qpdf` 12.4.4 reference operations.
 #[cfg(feature = "industry-refs")]
 pub mod qpdf_ref;
 /// Runtime version verification for linked C/C++ reference libraries.

@@ -1,4 +1,4 @@
-//! pdfc-ops page editing against qpdf 12.4.3 (target for split, extract,
+//! pdfc-ops page editing against qpdf 12.4.4 (target for split, extract,
 //! delete, encrypt), pdf-lib 1.17.1 (target for stamp-text and n-up), and
 //! lopdf 0.48 (Rust context), on a 400-page text PDF.
 #![allow(missing_docs, clippy::expect_used)]

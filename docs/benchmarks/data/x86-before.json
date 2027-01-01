@@ -4,1939 +4,2459 @@
   "ours": "hash-4MB/md5/pdfc-crypto",
   "ref": "hash-4MB/md5/openssl",
   "kind": "target",
-  "ours_us": 5912.0,
-  "ref_us": 6676.1,
-  "ratio": 1.129245602165088,
-  "runs": 1
+  "ours_us": 4405.3,
+  "ref_us": 4963.599999999999,
+  "ratio": 1.1267337071255077,
+  "runs": 3
  },
  {
   "bench": "crypto",
   "ours": "hash-4MB/md5/pdfc-crypto",
   "ref": "hash-4MB/md5/md-5",
   "kind": "context",
-  "ours_us": 5912.0,
-  "ref_us": 9089.5,
-  "ratio": 1.5374661705006767,
-  "runs": 1
+  "ours_us": 4405.3,
+  "ref_us": 6763.3,
+  "ratio": 1.535264340680544,
+  "runs": 3
  },
  {
   "bench": "crypto",
   "ours": "hash-4MB/sha256/pdfc-crypto",
   "ref": "hash-4MB/sha256/openssl",
   "kind": "target",
-  "ours_us": 3034.9,
-  "ref_us": 3038.0,
-  "ratio": 1.0010214504596526,
-  "runs": 1
+  "ours_us": 2272.3,
+  "ref_us": 2280.1,
+  "ratio": 1.0034326453373232,
+  "runs": 3
  },
  {
   "bench": "crypto",
   "ours": "hash-4MB/sha256/pdfc-crypto",
   "ref": "hash-4MB/sha256/sha2",
   "kind": "context",
-  "ours_us": 3034.9,
-  "ref_us": 3026.5,
-  "ratio": 0.9972321987544894,
-  "runs": 1
+  "ours_us": 2272.3,
+  "ref_us": 2275.2,
+  "ratio": 1.0012762399331072,
+  "runs": 3
  },
  {
   "bench": "crypto",
   "ours": "hash-4MB/sha512/pdfc-crypto",
   "ref": "hash-4MB/sha512/openssl",
   "kind": "target",
-  "ours_us": 8254.6,
-  "ref_us": 6856.7,
-  "ratio": 0.8306520000969156,
-  "runs": 1
+  "ours_us": 6145.7,
+  "ref_us": 5148.4,
+  "ratio": 0.8377239370616854,
+  "runs": 3
  },
  {
   "bench": "crypto",
   "ours": "hash-4MB/sha512/pdfc-crypto",
   "ref": "hash-4MB/sha512/sha2",
   "kind": "context",
-  "ours_us": 8254.6,
-  "ref_us": 8165.699999999999,
-  "ratio": 0.9892302473772198,
-  "runs": 1
+  "ours_us": 6145.7,
+  "ref_us": 5866.799999999999,
+  "ratio": 0.954618676472981,
+  "runs": 3
  },
  {
   "bench": "crypto",
   "ours": "aes256-cbc-decrypt-1MB/pdfc-crypto",
   "ref": "aes256-cbc-decrypt-1MB/openssl",
   "kind": "target",
-  "ours_us": 108.51,
-  "ref_us": 190.97,
-  "ratio": 1.7599299603723157,
-  "runs": 1
+  "ours_us": 62.831,
+  "ref_us": 144.59,
+  "ratio": 2.3012525664083014,
+  "runs": 3
  },
  {
   "bench": "crypto",
   "ours": "aes256-cbc-decrypt-1MB/pdfc-crypto",
   "ref": "aes256-cbc-decrypt-1MB/aes+cbc",
   "kind": "context",
-  "ours_us": 108.51,
-  "ref_us": 184.64,
-  "ratio": 1.7015943231038613,
-  "runs": 1
+  "ours_us": 64.732,
+  "ref_us": 153.09,
+  "ratio": 2.364981770994253,
+  "runs": 3
+ },
+ {
+  "bench": "editing",
+  "ours": "split-singles/text-400p/pdfc-ops",
+  "ref": "split-singles/text-400p/qpdf",
+  "kind": "target",
+  "ours_us": 5223.3,
+  "ref_us": 11075.0,
+  "ratio": 2.1203070855589377,
+  "runs": 3
+ },
+ {
+  "bench": "editing",
+  "ours": "split-singles/text-400p/pdfc-ops",
+  "ref": "split-singles/text-400p/lopdf",
+  "kind": "context",
+  "ours_us": 5266.0,
+  "ref_us": 184290.0,
+  "ratio": 34.99620205089252,
+  "runs": 3
+ },
+ {
+  "bench": "editing",
+  "ours": "extract-100/text-400p/pdfc-ops",
+  "ref": "extract-100/text-400p/qpdf",
+  "kind": "target",
+  "ours_us": 712.78,
+  "ref_us": 2859.3,
+  "ratio": 4.011476191812341,
+  "runs": 3
+ },
+ {
+  "bench": "editing",
+  "ours": "extract-100/text-400p/pdfc-ops",
+  "ref": "extract-100/text-400p/lopdf",
+  "kind": "context",
+  "ours_us": 713.3,
+  "ref_us": 1274.0,
+  "ratio": 1.7860647693817469,
+  "runs": 3
+ },
+ {
+  "bench": "editing",
+  "ours": "delete-every-other/text-400p/pdfc-ops",
+  "ref": "delete-every-other/text-400p/qpdf",
+  "kind": "target",
+  "ours_us": 742.45,
+  "ref_us": 3064.6,
+  "ratio": 4.127685366017913,
+  "runs": 3
+ },
+ {
+  "bench": "editing",
+  "ours": "delete-every-other/text-400p/pdfc-ops",
+  "ref": "delete-every-other/text-400p/lopdf",
+  "kind": "context",
+  "ours_us": 742.45,
+  "ref_us": 1146.4,
+  "ratio": 1.5440770422250656,
+  "runs": 3
+ },
+ {
+  "bench": "editing",
+  "ours": "encrypt-aes256/text-400p/pdfc-ops",
+  "ref": "encrypt-aes256/text-400p/qpdf",
+  "kind": "target",
+  "ours_us": 2318.5,
+  "ref_us": 17283.0,
+  "ratio": 7.454388613327582,
+  "runs": 3
+ },
+ {
+  "bench": "editing",
+  "ours": "encrypt-aes256/text-400p/pdfc-ops",
+  "ref": "encrypt-aes256/text-400p/lopdf",
+  "kind": "context",
+  "ours_us": 2318.5,
+  "ref_us": 4050.3,
+  "ratio": 1.746948458054777,
+  "runs": 3
+ },
+ {
+  "bench": "editing",
+  "ours": "stamp-text/text-400p/pdfc-ops",
+  "ref": "stamp-text/text-400p/lopdf",
+  "kind": "context",
+  "ours_us": 1375.6,
+  "ref_us": 2264.5,
+  "ratio": 1.6461907531259088,
+  "runs": 3
+ },
+ {
+  "bench": "editing",
+  "ours": "n-up-4/text-400p/pdfc-ops",
+  "ref": "n-up-4/text-400p/lopdf",
+  "kind": "context",
+  "ours_us": 1754.2,
+  "ref_us": 3748.0,
+  "ratio": 2.1365864781666857,
+  "runs": 3
  },
  {
   "bench": "encoding",
   "ours": "utf8-validate/ascii/pdfc-encoding",
   "ref": "utf8-validate/ascii/encoding_rs",
   "kind": "target",
-  "ours_us": 12.178,
-  "ref_us": 11.008,
-  "ratio": 0.9039251108556412,
-  "runs": 1
+  "ours_us": 6.1443,
+  "ref_us": 12.919,
+  "ratio": 2.1025991569422064,
+  "runs": 3
  },
  {
   "bench": "encoding",
   "ours": "utf8-validate/mixed/pdfc-encoding",
   "ref": "utf8-validate/mixed/encoding_rs",
   "kind": "target",
-  "ours_us": 80.857,
-  "ref_us": 80.954,
-  "ratio": 1.0011996487626302,
-  "runs": 1
+  "ours_us": 34.28,
+  "ref_us": 64.18,
+  "ratio": 1.8722287047841308,
+  "runs": 3
  },
  {
   "bench": "encoding",
   "ours": "utf8-decode/ascii/pdfc-encoding",
   "ref": "utf8-decode/ascii/encoding_rs",
   "kind": "target",
-  "ours_us": 30.001,
-  "ref_us": 10.735,
-  "ratio": 0.3578214059531349,
-  "runs": 1
+  "ours_us": 6.2433,
+  "ref_us": 12.98,
+  "ratio": 2.0790287187865393,
+  "runs": 3
  },
  {
   "bench": "encoding",
   "ours": "utf8-decode/mixed/pdfc-encoding",
   "ref": "utf8-decode/mixed/encoding_rs",
   "kind": "target",
-  "ours_us": 1687.6,
-  "ref_us": 78.894,
-  "ratio": 0.04674922967527851,
-  "runs": 1
+  "ours_us": 34.299,
+  "ref_us": 63.917,
+  "ratio": 1.86352371789265,
+  "runs": 3
  },
  {
   "bench": "encoding",
   "ours": "utf8-decode/mixed-malformed/pdfc-encoding",
   "ref": "utf8-decode/mixed-malformed/encoding_rs",
   "kind": "target",
-  "ours_us": 1918.7,
-  "ref_us": 1871.5,
-  "ratio": 0.9754000104237244,
-  "runs": 1
+  "ours_us": 379.65,
+  "ref_us": 1408.5,
+  "ratio": 3.7099960489924935,
+  "runs": 3
  },
  {
   "bench": "encoding",
   "ours": "utf16be-decode/ascii/pdfc-encoding",
   "ref": "utf16be-decode/ascii/encoding_rs",
   "kind": "target",
-  "ours_us": 776.92,
-  "ref_us": 547.17,
-  "ratio": 0.7042810070534933,
-  "runs": 1
+  "ours_us": 142.62,
+  "ref_us": 472.11,
+  "ratio": 3.3102650399663442,
+  "runs": 3
  },
  {
   "bench": "encoding",
   "ours": "utf16be-decode/mixed/pdfc-encoding",
   "ref": "utf16be-decode/mixed/encoding_rs",
   "kind": "target",
-  "ours_us": 1339.2,
-  "ref_us": 814.94,
-  "ratio": 0.6085274790919952,
-  "runs": 1
+  "ours_us": 126.18,
+  "ref_us": 621.15,
+  "ratio": 4.922729434141702,
+  "runs": 3
  },
  {
   "bench": "encoding",
   "ours": "windows-1252-decode/latin/pdfc-encoding",
   "ref": "windows-1252-decode/latin/encoding_rs",
   "kind": "target",
-  "ours_us": 2290.7000000000003,
-  "ref_us": 1529.8,
-  "ratio": 0.667830794080412,
-  "runs": 1
+  "ours_us": 338.98,
+  "ref_us": 1219.6,
+  "ratio": 3.5978523806714255,
+  "runs": 3
  },
  {
   "bench": "encoding",
   "ours": "windows-1252-encode/latin/pdfc-encoding",
   "ref": "windows-1252-encode/latin/encoding_rs",
   "kind": "target",
-  "ours_us": 1411.3,
-  "ref_us": 1656.5,
-  "ratio": 1.1737405229221285,
-  "runs": 1
+  "ours_us": 344.53,
+  "ref_us": 1411.0,
+  "ratio": 4.095434359852553,
+  "runs": 3
  },
  {
   "bench": "encoding",
   "ours": "shift_jis-decode/japanese/pdfc-encoding",
   "ref": "shift_jis-decode/japanese/encoding_rs",
   "kind": "target",
-  "ours_us": 1159.0,
-  "ref_us": 7003.2,
-  "ratio": 6.042450388265746,
-  "runs": 1
+  "ours_us": 906.06,
+  "ref_us": 4126.9,
+  "ratio": 4.5547756219234925,
+  "runs": 3
  },
  {
   "bench": "encoding",
   "ours": "gbk-decode/chinese/pdfc-encoding",
   "ref": "gbk-decode/chinese/encoding_rs",
   "kind": "target",
-  "ours_us": 1918.6000000000001,
-  "ref_us": 1869.1,
-  "ratio": 0.9741999374543937,
-  "runs": 1
+  "ours_us": 899.94,
+  "ref_us": 1423.5,
+  "ratio": 1.5817721181412092,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "ccitt/g3-2701x210/pdfc-ccitt",
   "ref": "ccitt/g3-2701x210/fax",
   "kind": "target",
-  "ours_us": 9.7795,
-  "ref_us": 17.15,
-  "ratio": 1.7536683879543942,
-  "runs": 1
+  "ours_us": 6.3892,
+  "ref_us": 12.406,
+  "ratio": 1.941714142615664,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "ccitt/g3-2701x210/pdfc-ccitt",
   "ref": "ccitt/g3-2701x210/hayro-ccitt",
   "kind": "context",
-  "ours_us": 9.7795,
-  "ref_us": 10.742,
-  "ratio": 1.0984201646300935,
-  "runs": 1
+  "ours_us": 6.4408,
+  "ref_us": 7.2975,
+  "ratio": 1.1330114271519065,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "ccitt/g4-2701x210/pdfc-ccitt",
   "ref": "ccitt/g4-2701x210/fax",
   "kind": "target",
-  "ours_us": 7.7223,
-  "ref_us": 9.9788,
-  "ratio": 1.292205690014633,
-  "runs": 1
+  "ours_us": 4.3507,
+  "ref_us": 7.1302,
+  "ratio": 1.638862711747535,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "ccitt/g4-2701x210/pdfc-ccitt",
   "ref": "ccitt/g4-2701x210/hayro-ccitt",
   "kind": "context",
-  "ours_us": 7.7223,
-  "ref_us": 7.4239,
-  "ratio": 0.9613586625746215,
-  "runs": 1
+  "ours_us": 4.3432,
+  "ref_us": 5.1749,
+  "ratio": 1.1914947504144409,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "jbig2/mmr-single/pdfc-jbig2",
   "ref": "jbig2/mmr-single/hayro-jbig2",
   "kind": "target",
-  "ours_us": 15.447,
-  "ref_us": 68.936,
-  "ratio": 4.46274357480417,
-  "runs": 1
+  "ours_us": 9.7983,
+  "ref_us": 39.757,
+  "ratio": 4.057540593776472,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "jbig2/mmr-overlap/pdfc-jbig2",
   "ref": "jbig2/mmr-overlap/hayro-jbig2",
   "kind": "target",
-  "ours_us": 50.916,
-  "ref_us": 410.65,
-  "ratio": 8.065244716788436,
-  "runs": 1
+  "ours_us": 35.212,
+  "ref_us": 279.45,
+  "ratio": 7.936214926729523,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "jbig2/arith-generic/pdfc-jbig2",
   "ref": "jbig2/arith-generic/hayro-jbig2",
   "kind": "target",
-  "ours_us": 1279.7,
-  "ref_us": 209.68,
-  "ratio": 0.1638509025552864,
-  "runs": 1
+  "ours_us": 143.99,
+  "ref_us": 155.44,
+  "ratio": 1.079519411070213,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "jbig2/symbol-text/pdfc-jbig2",
   "ref": "jbig2/symbol-text/hayro-jbig2",
   "kind": "target",
-  "ours_us": 209.23,
-  "ref_us": 76.109,
-  "ratio": 0.3637575873440711,
-  "runs": 1
+  "ours_us": 53.789,
+  "ref_us": 56.959,
+  "ratio": 1.0589339827845843,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "jpx/jp2-64x64/pdfc-jpx",
   "ref": "jpx/jp2-64x64/hayro-jpeg2000",
   "kind": "target",
-  "ours_us": 286.71,
-  "ref_us": 622.94,
-  "ratio": 2.1727180774999133,
-  "runs": 1
+  "ours_us": 195.45,
+  "ref_us": 451.33,
+  "ratio": 2.309183934510105,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "jpx/j2k-119x101/pdfc-jpx",
   "ref": "jpx/j2k-119x101/hayro-jpeg2000",
   "kind": "target",
-  "ours_us": 1071.5,
-  "ref_us": 2683.6000000000004,
-  "ratio": 2.5045263649090064,
-  "runs": 1
+  "ours_us": 677.58,
+  "ref_us": 1965.7,
+  "ratio": 2.9010596534726525,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "jpx/rgb-53-128x128/pdfc-jpx",
   "ref": "jpx/rgb-53-128x128/hayro-jpeg2000",
   "kind": "target",
-  "ours_us": 4752.5,
-  "ref_us": 7805.2,
-  "ratio": 1.6423356128353497,
-  "runs": 1
+  "ours_us": 2847.5,
+  "ref_us": 5698.400000000001,
+  "ratio": 2.0011940298507467,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "jpx/rgb-97-128x128/pdfc-jpx",
   "ref": "jpx/rgb-97-128x128/hayro-jpeg2000",
   "kind": "target",
-  "ours_us": 5057.7,
-  "ref_us": 7199.6,
-  "ratio": 1.42349289202602,
-  "runs": 1
+  "ours_us": 2767.9,
+  "ref_us": 5373.5,
+  "ratio": 1.9413634885653384,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "icc-rgb/v2/pdfc-color",
   "ref": "icc-rgb/v2/lcms2",
   "kind": "target",
-  "ours_us": 15.1,
-  "ref_us": 41.079,
-  "ratio": 2.7204635761589406,
-  "runs": 1
+  "ours_us": 10.888,
+  "ref_us": 29.989,
+  "ratio": 2.7543166789125646,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "icc-rgb/v2/pdfc-color",
   "ref": "icc-rgb/v2/moxcms",
   "kind": "context",
-  "ours_us": 15.1,
-  "ref_us": 9.1037,
-  "ratio": 0.6028940397350994,
-  "runs": 1
+  "ours_us": 10.838,
+  "ref_us": 6.8396,
+  "ratio": 0.631075844251707,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "icc-rgb/v4/pdfc-color",
   "ref": "icc-rgb/v4/lcms2",
   "kind": "target",
-  "ours_us": 15.199,
-  "ref_us": 41.064,
-  "ratio": 2.7017566945193763,
-  "runs": 1
+  "ours_us": 10.97,
+  "ref_us": 29.678,
+  "ratio": 2.7053783044667274,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "icc-rgb/v4/pdfc-color",
   "ref": "icc-rgb/v4/moxcms",
   "kind": "context",
-  "ours_us": 15.199,
-  "ref_us": 10.156,
-  "ratio": 0.6682018553852228,
-  "runs": 1
+  "ours_us": 10.97,
+  "ref_us": 7.6056,
+  "ratio": 0.6933090246125797,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "icc-lut/rgb-lut16/pdfc-color",
   "ref": "icc-lut/rgb-lut16/lcms2",
   "kind": "target",
-  "ours_us": 73.977,
-  "ref_us": 129.55,
-  "ratio": 1.751219973775633,
-  "runs": 1
+  "ours_us": 58.052,
+  "ref_us": 86.534,
+  "ratio": 1.49062909115965,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "icc-lut/rgb-lut16/pdfc-color",
   "ref": "icc-lut/rgb-lut16/moxcms",
   "kind": "context",
-  "ours_us": 73.977,
-  "ref_us": 21.669,
-  "ratio": 0.29291536558660125,
-  "runs": 1
+  "ours_us": 58.052,
+  "ref_us": 16.286,
+  "ratio": 0.2805415834079791,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "icc-lut/rgb-mab/pdfc-color",
   "ref": "icc-lut/rgb-mab/lcms2",
   "kind": "target",
-  "ours_us": 75.103,
-  "ref_us": 129.78,
-  "ratio": 1.7280268431354275,
-  "runs": 1
+  "ours_us": 58.781,
+  "ref_us": 86.006,
+  "ratio": 1.463159864582093,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "icc-lut/rgb-mab/pdfc-color",
   "ref": "icc-lut/rgb-mab/moxcms",
   "kind": "context",
-  "ours_us": 75.103,
-  "ref_us": 21.661,
-  "ratio": 0.2884172403232894,
-  "runs": 1
+  "ours_us": 58.183,
+  "ref_us": 16.446,
+  "ratio": 0.28265988347111703,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "icc-cmyk/lut8/pdfc-color",
   "ref": "icc-cmyk/lut8/lcms2",
   "kind": "target",
-  "ours_us": 74.626,
-  "ref_us": 171.28,
-  "ratio": 2.2951786240720393,
-  "runs": 1
+  "ours_us": 56.368,
+  "ref_us": 109.05,
+  "ratio": 1.9346082883905762,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "icc-cmyk/lut8/pdfc-color",
   "ref": "icc-cmyk/lut8/moxcms",
   "kind": "context",
-  "ours_us": 74.626,
-  "ref_us": 26.397,
-  "ratio": 0.35372390319727703,
-  "runs": 1
+  "ours_us": 56.368,
+  "ref_us": 20.067,
+  "ratio": 0.35599985807550383,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "icc-cmyk/lut16/pdfc-color",
   "ref": "icc-cmyk/lut16/lcms2",
   "kind": "target",
-  "ours_us": 74.524,
-  "ref_us": 170.86,
-  "ratio": 2.292684235950835,
-  "runs": 1
+  "ours_us": 83.431,
+  "ref_us": 179.96,
+  "ratio": 2.1569920053697067,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "icc-cmyk/lut16/pdfc-color",
   "ref": "icc-cmyk/lut16/moxcms",
   "kind": "context",
-  "ours_us": 74.524,
-  "ref_us": 26.376,
-  "ratio": 0.35392625194568195,
-  "runs": 1
+  "ours_us": 55.409,
+  "ref_us": 19.684,
+  "ratio": 0.3552491472504467,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "icc-cmyk/mab/pdfc-color",
   "ref": "icc-cmyk/mab/lcms2",
   "kind": "target",
-  "ours_us": 62.925,
-  "ref_us": 168.58,
-  "ratio": 2.6790623758442593,
-  "runs": 1
+  "ours_us": 47.359,
+  "ref_us": 108.86,
+  "ratio": 2.298612724086235,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "icc-cmyk/mab/pdfc-color",
   "ref": "icc-cmyk/mab/moxcms",
   "kind": "context",
-  "ours_us": 62.925,
-  "ref_us": 26.159,
-  "ratio": 0.4157171235597934,
-  "runs": 1
+  "ours_us": 47.426,
+  "ref_us": 19.752,
+  "ratio": 0.41648041158858007,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "lab/d50/pdfc-color",
   "ref": "lab/d50/lcms2",
   "kind": "target",
-  "ours_us": 44.034,
-  "ref_us": 112.03,
-  "ratio": 2.5441704137711767,
-  "runs": 1
+  "ours_us": 32.22,
+  "ref_us": 88.589,
+  "ratio": 2.749503414028554,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "lab/d50/pdfc-color",
   "ref": "lab/d50/moxcms",
   "kind": "context",
-  "ours_us": 44.034,
-  "ref_us": 21.671,
-  "ratio": 0.49214243539083435,
-  "runs": 1
+  "ours_us": 31.853,
+  "ref_us": 16.278,
+  "ratio": 0.5110350673405958,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "shape/latin/pdfc-shape",
   "ref": "shape/latin/harfbuzz",
   "kind": "target",
-  "ours_us": 3.3671,
-  "ref_us": 1.4076,
-  "ratio": 0.41804520210269963,
-  "runs": 1
+  "ours_us": 1.0319,
+  "ref_us": 1.0052,
+  "ratio": 0.9741253997480377,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "shape/latin/pdfc-shape",
   "ref": "shape/latin/harfrust",
   "kind": "context",
-  "ours_us": 3.3671,
-  "ref_us": 3.3628,
-  "ratio": 0.9987229366517181,
-  "runs": 1
+  "ours_us": 1.032,
+  "ref_us": 2.3168,
+  "ratio": 2.2449612403100776,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "shape/arabic/pdfc-shape",
   "ref": "shape/arabic/harfbuzz",
   "kind": "target",
-  "ours_us": 2.0212,
-  "ref_us": 0.71247,
-  "ratio": 0.3524985157332278,
-  "runs": 1
+  "ours_us": 0.35102999999999995,
+  "ref_us": 0.48202,
+  "ratio": 1.3731589892601774,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "shape/arabic/pdfc-shape",
   "ref": "shape/arabic/harfrust",
   "kind": "context",
-  "ours_us": 2.0212,
-  "ref_us": 4.7825,
-  "ratio": 2.3661686127053234,
-  "runs": 1
+  "ours_us": 0.35102999999999995,
+  "ref_us": 3.4379,
+  "ratio": 9.793749821952542,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "shape/marks-latin/pdfc-shape",
   "ref": "shape/marks-latin/harfbuzz",
   "kind": "target",
-  "ours_us": 3.9095,
-  "ref_us": 2.4517,
-  "ratio": 0.6271134416165751,
-  "runs": 1
+  "ours_us": 1.8295,
+  "ref_us": 1.7152,
+  "ratio": 0.937523913637606,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "shape/marks-latin/pdfc-shape",
   "ref": "shape/marks-latin/harfrust",
   "kind": "context",
-  "ours_us": 3.9095,
-  "ref_us": 4.9577,
-  "ratio": 1.268116127382018,
-  "runs": 1
+  "ours_us": 1.8536,
+  "ref_us": 3.5037,
+  "ratio": 1.8902136383254209,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "shape/marks-arabic/pdfc-shape",
   "ref": "shape/marks-arabic/harfbuzz",
   "kind": "target",
-  "ours_us": 4.7752,
-  "ref_us": 3.2795,
-  "ratio": 0.6867775171720557,
-  "runs": 1
+  "ours_us": 2.4003,
+  "ref_us": 2.2077,
+  "ratio": 0.9197600299962504,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "shape/marks-arabic/pdfc-shape",
   "ref": "shape/marks-arabic/harfrust",
   "kind": "context",
-  "ours_us": 4.7752,
-  "ref_us": 7.5673,
-  "ratio": 1.584708493885073,
-  "runs": 1
+  "ours_us": 2.3538,
+  "ref_us": 5.4508,
+  "ratio": 2.3157447531650948,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "shape/bidi/pdfc-shape",
   "ref": "shape/bidi/harfbuzz",
   "kind": "target",
-  "ours_us": 4.2486,
-  "ref_us": 2.1528,
-  "ratio": 0.5067080920773902,
-  "runs": 1
+  "ours_us": 1.8281,
+  "ref_us": 2.5929,
+  "ratio": 1.418357857885236,
+  "runs": 3
  },
  {
   "bench": "engines",
   "ours": "shape/bidi/pdfc-shape",
   "ref": "shape/bidi/harfrust",
   "kind": "context",
-  "ours_us": 4.2486,
-  "ref_us": 11.295,
-  "ratio": 2.658522807513063,
-  "runs": 1
+  "ours_us": 1.8281,
+  "ref_us": 13.214,
+  "ratio": 7.2282697883047975,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/content-stream-2MB/pdfc-flate/1",
+  "ref": "zlib-compress/content-stream-2MB/zlib/1",
+  "kind": "target",
+  "ours_us": 2114.3999999999996,
+  "ref_us": 7551.599999999999,
+  "ratio": 3.5715096481271287,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/content-stream-2MB/pdfc-flate/1",
+  "ref": "zlib-compress/content-stream-2MB/flate2/1",
+  "kind": "context",
+  "ours_us": 2114.3999999999996,
+  "ref_us": 2863.2,
+  "ratio": 1.3541430192962545,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/content-stream-2MB/pdfc-flate/6",
+  "ref": "zlib-compress/content-stream-2MB/zlib/6",
+  "kind": "target",
+  "ours_us": 15696.0,
+  "ref_us": 23900.0,
+  "ratio": 1.5226809378185524,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/content-stream-2MB/pdfc-flate/6",
+  "ref": "zlib-compress/content-stream-2MB/flate2/6",
+  "kind": "context",
+  "ours_us": 15696.0,
+  "ref_us": 15773.0,
+  "ratio": 1.0049057084607544,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/content-stream-2MB/pdfc-flate/9",
+  "ref": "zlib-compress/content-stream-2MB/zlib/9",
+  "kind": "target",
+  "ours_us": 25598.0,
+  "ref_us": 132450.0,
+  "ratio": 5.1742323619032735,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/content-stream-2MB/pdfc-flate/9",
+  "ref": "zlib-compress/content-stream-2MB/flate2/9",
+  "kind": "context",
+  "ours_us": 25655.0,
+  "ref_us": 37999.0,
+  "ratio": 1.481153771194699,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/text-4MB/pdfc-flate/1",
+  "ref": "zlib-compress/text-4MB/zlib/1",
+  "kind": "target",
+  "ours_us": 7673.4,
+  "ref_us": 29087.0,
+  "ratio": 3.790627362055934,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/text-4MB/pdfc-flate/1",
+  "ref": "zlib-compress/text-4MB/flate2/1",
+  "kind": "context",
+  "ours_us": 7673.4,
+  "ref_us": 9410.0,
+  "ratio": 1.2263142805014726,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/text-4MB/pdfc-flate/6",
+  "ref": "zlib-compress/text-4MB/zlib/6",
+  "kind": "target",
+  "ours_us": 72376.0,
+  "ref_us": 175640.0,
+  "ratio": 2.4267713054051065,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/text-4MB/pdfc-flate/6",
+  "ref": "zlib-compress/text-4MB/flate2/6",
+  "kind": "context",
+  "ours_us": 72376.0,
+  "ref_us": 129139.99999999999,
+  "ratio": 1.7842931358461367,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/text-4MB/pdfc-flate/9",
+  "ref": "zlib-compress/text-4MB/zlib/9",
+  "kind": "target",
+  "ours_us": 132610.0,
+  "ref_us": 415560.0,
+  "ratio": 3.1337003242591055,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/text-4MB/pdfc-flate/9",
+  "ref": "zlib-compress/text-4MB/flate2/9",
+  "kind": "context",
+  "ours_us": 132610.0,
+  "ref_us": 206180.0,
+  "ratio": 1.5547847070356684,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/random-4MB/pdfc-flate/1",
+  "ref": "zlib-compress/random-4MB/zlib/1",
+  "kind": "target",
+  "ours_us": 10355.0,
+  "ref_us": 79743.0,
+  "ratio": 7.700917431192661,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/random-4MB/pdfc-flate/1",
+  "ref": "zlib-compress/random-4MB/flate2/1",
+  "kind": "context",
+  "ours_us": 10355.0,
+  "ref_us": 39920.0,
+  "ratio": 3.8551424432641235,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/random-4MB/pdfc-flate/6",
+  "ref": "zlib-compress/random-4MB/zlib/6",
+  "kind": "target",
+  "ours_us": 12909.0,
+  "ref_us": 105530.0,
+  "ratio": 8.174916724765668,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/random-4MB/pdfc-flate/6",
+  "ref": "zlib-compress/random-4MB/flate2/6",
+  "kind": "context",
+  "ours_us": 9719.6,
+  "ref_us": 70977.0,
+  "ratio": 7.302461006625787,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/random-4MB/pdfc-flate/9",
+  "ref": "zlib-compress/random-4MB/zlib/9",
+  "kind": "target",
+  "ours_us": 9296.4,
+  "ref_us": 77072.0,
+  "ratio": 8.290521061916442,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-compress/random-4MB/pdfc-flate/9",
+  "ref": "zlib-compress/random-4MB/flate2/9",
+  "kind": "context",
+  "ours_us": 9296.4,
+  "ref_us": 73656.0,
+  "ratio": 7.923066993674971,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-decompress/content-stream-2MB/pdfc-flate",
+  "ref": "zlib-decompress/content-stream-2MB/zlib",
+  "kind": "target",
+  "ours_us": 1074.0,
+  "ref_us": 3364.6,
+  "ratio": 3.1327746741154563,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-decompress/content-stream-2MB/pdfc-flate",
+  "ref": "zlib-decompress/content-stream-2MB/flate2",
+  "kind": "context",
+  "ours_us": 1074.0,
+  "ref_us": 1488.8,
+  "ratio": 1.386219739292365,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-decompress/text-4MB/pdfc-flate",
+  "ref": "zlib-decompress/text-4MB/zlib",
+  "kind": "target",
+  "ours_us": 2684.6,
+  "ref_us": 10584.0,
+  "ratio": 3.9424867764285185,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-decompress/text-4MB/pdfc-flate",
+  "ref": "zlib-decompress/text-4MB/flate2",
+  "kind": "context",
+  "ours_us": 2749.6,
+  "ref_us": 3883.9,
+  "ratio": 1.4125327320337504,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-decompress/random-4MB/pdfc-flate",
+  "ref": "zlib-decompress/random-4MB/zlib",
+  "kind": "target",
+  "ours_us": 422.07,
+  "ref_us": 1834.6,
+  "ratio": 4.346672352927239,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "zlib-decompress/random-4MB/pdfc-flate",
+  "ref": "zlib-decompress/random-4MB/flate2",
+  "kind": "context",
+  "ours_us": 422.07,
+  "ref_us": 584.31,
+  "ratio": 1.3843912147274149,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "crc32/4MB/pdfc-flate",
+  "ref": "crc32/4MB/zlib",
+  "kind": "target",
+  "ours_us": 153.48,
+  "ref_us": 1234.0,
+  "ratio": 8.040135522543654,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "crc32/4MB/pdfc-flate",
+  "ref": "crc32/4MB/crc32fast",
+  "kind": "context",
+  "ours_us": 151.89,
+  "ref_us": 151.31,
+  "ratio": 0.996181447099875,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "adler32/4MB/pdfc-flate",
+  "ref": "adler32/4MB/zlib",
+  "kind": "target",
+  "ours_us": 167.38,
+  "ref_us": 1376.1000000000001,
+  "ratio": 8.221412355120087,
+  "runs": 3
+ },
+ {
+  "bench": "flate",
+  "ours": "adler32/4MB/pdfc-flate",
+  "ref": "adler32/4MB/adler2",
+  "kind": "context",
+  "ours_us": 143.87,
+  "ref_us": 563.49,
+  "ratio": 3.9166608744005003,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-parse-cmap/truetype-dejavu/pdfc-font",
   "ref": "font-parse-cmap/truetype-dejavu/freetype",
   "kind": "target",
-  "ours_us": 1913.5,
-  "ref_us": 1296.8,
-  "ratio": 0.6777110007839038,
-  "runs": 1
+  "ours_us": 169.87,
+  "ref_us": 964.7,
+  "ratio": 5.679048684287985,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-parse-cmap/truetype-dejavu/pdfc-font",
   "ref": "font-parse-cmap/truetype-dejavu/skrifa",
   "kind": "context",
-  "ours_us": 1913.5,
-  "ref_us": 1312.8999999999999,
-  "ratio": 0.6861249020120198,
-  "runs": 1
+  "ours_us": 171.2,
+  "ref_us": 983.53,
+  "ratio": 5.744918224299066,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-outlines/truetype-dejavu/pdfc-font",
   "ref": "font-outlines/truetype-dejavu/freetype",
   "kind": "target",
-  "ours_us": 2327.4,
-  "ref_us": 4560.0,
-  "ratio": 1.9592678525393141,
-  "runs": 1
+  "ours_us": 1721.4,
+  "ref_us": 3270.7000000000003,
+  "ratio": 1.9000232369001975,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-outlines/truetype-dejavu/pdfc-font",
   "ref": "font-outlines/truetype-dejavu/skrifa",
   "kind": "context",
-  "ours_us": 2327.4,
-  "ref_us": 4738.3,
-  "ratio": 2.0358769442296123,
-  "runs": 1
+  "ours_us": 1732.0,
+  "ref_us": 3439.9,
+  "ratio": 1.9860854503464205,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-layout/truetype-dejavu/pdfc-font",
   "ref": "font-layout/truetype-dejavu/harfbuzz",
   "kind": "target",
-  "ours_us": 8755.1,
-  "ref_us": 6088.9,
-  "ratio": 0.6954689266827334,
-  "runs": 1
+  "ours_us": 3911.1,
+  "ref_us": 4742.4,
+  "ratio": 1.2125488992866456,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-layout/truetype-dejavu/pdfc-font",
   "ref": "font-layout/truetype-dejavu/harfrust",
   "kind": "context",
-  "ours_us": 8755.1,
-  "ref_us": 5546.700000000001,
-  "ratio": 0.6335393085173214,
-  "runs": 1
+  "ours_us": 3911.0,
+  "ref_us": 4188.0,
+  "ratio": 1.0708258757351061,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-subset/truetype-dejavu/pdfc-font",
   "ref": "font-subset/truetype-dejavu/hb-subset",
   "kind": "target",
-  "ours_us": 44.769,
-  "ref_us": 677.1,
-  "ratio": 15.12430476445755,
-  "runs": 1
+  "ours_us": 33.129,
+  "ref_us": 467.13,
+  "ratio": 14.100335053880286,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-subset/truetype-dejavu/pdfc-font",
   "ref": "font-subset/truetype-dejavu/subsetter",
   "kind": "context",
-  "ours_us": 44.769,
-  "ref_us": 120.76,
-  "ratio": 2.6974022202863592,
-  "runs": 1
+  "ours_us": 33.129,
+  "ref_us": 77.17,
+  "ratio": 2.329379093845272,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-parse-cmap/cff-inter/pdfc-font",
   "ref": "font-parse-cmap/cff-inter/freetype",
   "kind": "target",
-  "ours_us": 2288.8,
-  "ref_us": 2115.9,
-  "ratio": 0.9244582313876266,
-  "runs": 1
+  "ours_us": 172.97,
+  "ref_us": 1499.4,
+  "ratio": 8.668555240793202,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-parse-cmap/cff-inter/pdfc-font",
   "ref": "font-parse-cmap/cff-inter/skrifa",
   "kind": "context",
-  "ours_us": 2288.8,
-  "ref_us": 2068.2999999999997,
-  "ratio": 0.9036613072352322,
-  "runs": 1
+  "ours_us": 172.97,
+  "ref_us": 1510.5,
+  "ratio": 8.73272821876626,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-outlines/cff-inter/pdfc-font",
   "ref": "font-outlines/cff-inter/freetype",
   "kind": "target",
-  "ours_us": 1193.3,
-  "ref_us": 7762.6,
-  "ratio": 6.505153775245119,
-  "runs": 1
+  "ours_us": 874.31,
+  "ref_us": 5162.3,
+  "ratio": 5.904427491393213,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-outlines/cff-inter/pdfc-font",
   "ref": "font-outlines/cff-inter/skrifa",
   "kind": "context",
-  "ours_us": 1193.3,
-  "ref_us": 2604.5,
-  "ratio": 2.1826028660018437,
-  "runs": 1
+  "ours_us": 874.31,
+  "ref_us": 1896.9,
+  "ratio": 2.1695965961729824,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-layout/cff-inter/pdfc-font",
   "ref": "font-layout/cff-inter/harfbuzz",
   "kind": "target",
-  "ours_us": 28343.0,
-  "ref_us": 14787.0,
-  "ratio": 0.5217161203824577,
-  "runs": 1
+  "ours_us": 7878.0,
+  "ref_us": 11109.0,
+  "ratio": 1.41012947448591,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-layout/cff-inter/pdfc-font",
   "ref": "font-layout/cff-inter/harfrust",
   "kind": "context",
-  "ours_us": 28343.0,
-  "ref_us": 15676.0,
-  "ratio": 0.5530818897082171,
-  "runs": 1
+  "ours_us": 7878.0,
+  "ref_us": 11565.0,
+  "ratio": 1.468012185833968,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-subset/cff-inter/pdfc-font",
   "ref": "font-subset/cff-inter/hb-subset",
   "kind": "target",
-  "ours_us": 166.37,
-  "ref_us": 1534.0,
-  "ratio": 9.220412333954439,
-  "runs": 1
+  "ours_us": 120.21,
+  "ref_us": 1096.8,
+  "ratio": 9.124032942350887,
+  "runs": 3
  },
  {
   "bench": "font",
   "ours": "font-subset/cff-inter/pdfc-font",
   "ref": "font-subset/cff-inter/subsetter",
   "kind": "context",
-  "ours_us": 166.37,
-  "ref_us": 561.71,
-  "ratio": 3.376269760173108,
-  "runs": 1
+  "ours_us": 120.21,
+  "ref_us": 400.86,
+  "ratio": 3.3346643374095337,
+  "runs": 3
+ },
+ {
+  "bench": "http",
+  "ours": "http-parse/pdfc-http/browser-get-13-headers",
+  "ref": "http-parse/hyper/browser-get-13-headers",
+  "kind": "target",
+  "ours_us": 0.49738,
+  "ref_us": 1.5644,
+  "ratio": 3.1452812738751055,
+  "runs": 3
+ },
+ {
+  "bench": "http",
+  "ours": "http-keepalive/pdfc-http/small-response",
+  "ref": "http-keepalive/hyper/small-response",
+  "kind": "target",
+  "ours_us": 36.392,
+  "ref_us": 43991.0,
+  "ratio": 1208.8096284897779,
+  "runs": 3
+ },
+ {
+  "bench": "http",
+  "ours": "http-static/pdfc-http/1mb-file",
+  "ref": "http-static/hyper/1mb-file",
+  "kind": "target",
+  "ours_us": 284.33,
+  "ref_us": 459.23,
+  "ratio": 1.6151303063341893,
+  "runs": 3
+ },
+ {
+  "bench": "http",
+  "ours": "http-concurrent/pdfc-http/64-connections",
+  "ref": "http-concurrent/hyper/64-connections",
+  "kind": "target",
+  "ours_us": 1343.3999999999999,
+  "ref_us": 6851.200000000001,
+  "ratio": 5.099895786809589,
+  "runs": 3
  },
  {
   "bench": "jpeg",
   "ours": "jpeg-encode-letter-200dpi/pdfc-jpeg/65",
   "ref": "jpeg-encode-letter-200dpi/libjpeg-turbo/65",
   "kind": "target",
-  "ours_us": 25417.0,
-  "ref_us": 24157.0,
-  "ratio": 0.9504268796474801,
-  "runs": 1
+  "ours_us": 13390.0,
+  "ref_us": 20433.0,
+  "ratio": 1.5259895444361464,
+  "runs": 3
  },
  {
   "bench": "jpeg",
   "ours": "jpeg-encode-letter-200dpi/pdfc-jpeg/65",
   "ref": "jpeg-encode-letter-200dpi/jpeg-encoder/65",
   "kind": "context",
-  "ours_us": 25417.0,
-  "ref_us": 66954.0,
-  "ratio": 2.6342211905417634,
-  "runs": 1
+  "ours_us": 14383.0,
+  "ref_us": 56872.0,
+  "ratio": 3.954112493916429,
+  "runs": 3
  },
  {
   "bench": "jpeg",
   "ours": "jpeg-encode-letter-200dpi/pdfc-jpeg/85",
   "ref": "jpeg-encode-letter-200dpi/libjpeg-turbo/85",
   "kind": "target",
-  "ours_us": 32464.0,
-  "ref_us": 38055.0,
-  "ratio": 1.172221537703302,
-  "runs": 1
+  "ours_us": 18373.0,
+  "ref_us": 30203.0,
+  "ratio": 1.6438796059435041,
+  "runs": 3
  },
  {
   "bench": "jpeg",
   "ours": "jpeg-encode-letter-200dpi/pdfc-jpeg/85",
   "ref": "jpeg-encode-letter-200dpi/jpeg-encoder/85",
   "kind": "context",
-  "ours_us": 32464.0,
-  "ref_us": 84584.0,
-  "ratio": 2.605470675209463,
-  "runs": 1
+  "ours_us": 18373.0,
+  "ref_us": 64946.0,
+  "ratio": 3.5348609372448703,
+  "runs": 3
  },
  {
   "bench": "jpeg",
   "ours": "jpeg-encode-letter-200dpi/pdfc-jpeg/97",
   "ref": "jpeg-encode-letter-200dpi/libjpeg-turbo/97",
   "kind": "target",
-  "ours_us": 76392.0,
-  "ref_us": 110300.0,
-  "ratio": 1.443868467902398,
-  "runs": 1
+  "ours_us": 52779.0,
+  "ref_us": 83266.0,
+  "ratio": 1.5776350442410807,
+  "runs": 3
  },
  {
   "bench": "jpeg",
   "ours": "jpeg-encode-letter-200dpi/pdfc-jpeg/97",
   "ref": "jpeg-encode-letter-200dpi/jpeg-encoder/97",
   "kind": "context",
-  "ours_us": 76392.0,
-  "ref_us": 174350.0,
-  "ratio": 2.2823070478584144,
-  "runs": 1
+  "ours_us": 52779.0,
+  "ref_us": 131340.0,
+  "ratio": 2.4884897402375943,
+  "runs": 3
  },
  {
   "bench": "jpeg",
   "ours": "jpeg-encode-progressive-letter-200dpi/pdfc-jpeg/65",
   "ref": "jpeg-encode-progressive-letter-200dpi/libjpeg-turbo/65",
   "kind": "target",
-  "ours_us": 113230.0,
-  "ref_us": 48482.0,
-  "ratio": 0.4281727457387618,
-  "runs": 1
+  "ours_us": 17940.0,
+  "ref_us": 54764.0,
+  "ratio": 3.052619843924192,
+  "runs": 3
  },
  {
   "bench": "jpeg",
   "ours": "jpeg-encode-progressive-letter-200dpi/pdfc-jpeg/65",
   "ref": "jpeg-encode-progressive-letter-200dpi/jpeg-encoder/65",
   "kind": "context",
-  "ours_us": 113230.0,
-  "ref_us": 66106.0,
-  "ratio": 0.5838205422591186,
-  "runs": 1
+  "ours_us": 17940.0,
+  "ref_us": 55416.0,
+  "ratio": 3.088963210702341,
+  "runs": 3
  },
  {
   "bench": "jpeg",
   "ours": "jpeg-encode-progressive-letter-200dpi/pdfc-jpeg/85",
   "ref": "jpeg-encode-progressive-letter-200dpi/libjpeg-turbo/85",
   "kind": "target",
-  "ours_us": 124810.0,
-  "ref_us": 66428.0,
-  "ratio": 0.5322329941511097,
-  "runs": 1
+  "ours_us": 23870.0,
+  "ref_us": 66692.0,
+  "ratio": 2.793967322999581,
+  "runs": 3
  },
  {
   "bench": "jpeg",
   "ours": "jpeg-encode-progressive-letter-200dpi/pdfc-jpeg/85",
   "ref": "jpeg-encode-progressive-letter-200dpi/jpeg-encoder/85",
   "kind": "context",
-  "ours_us": 124810.0,
-  "ref_us": 83016.0,
-  "ratio": 0.6651390112971717,
-  "runs": 1
+  "ours_us": 23594.0,
+  "ref_us": 80790.0,
+  "ratio": 3.424175637874036,
+  "runs": 3
  },
  {
   "bench": "jpeg_decode",
   "ours": "jpeg-decode-baseline-420/pdfc-jpeg",
   "ref": "jpeg-decode-baseline-420/libjpeg-turbo",
   "kind": "target",
-  "ours_us": 14252.0,
-  "ref_us": 25336.0,
-  "ratio": 1.7777154083637383,
-  "runs": 1
+  "ours_us": 12200.0,
+  "ref_us": 20358.0,
+  "ratio": 1.668688524590164,
+  "runs": 3
  },
  {
   "bench": "jpeg_decode",
   "ours": "jpeg-decode-baseline-420/pdfc-jpeg",
   "ref": "jpeg-decode-baseline-420/zune-jpeg",
   "kind": "context",
-  "ours_us": 14252.0,
-  "ref_us": 30466.0,
-  "ratio": 2.1376648891383665,
-  "runs": 1
+  "ours_us": 12200.0,
+  "ref_us": 24240.0,
+  "ratio": 1.9868852459016393,
+  "runs": 3
  },
  {
   "bench": "jpeg_decode",
   "ours": "jpeg-decode-baseline-444/pdfc-jpeg",
   "ref": "jpeg-decode-baseline-444/libjpeg-turbo",
   "kind": "target",
-  "ours_us": 18953.0,
-  "ref_us": 33529.0,
-  "ratio": 1.769060307075397,
-  "runs": 1
+  "ours_us": 16045.000000000002,
+  "ref_us": 27151.0,
+  "ratio": 1.6921782486755996,
+  "runs": 3
  },
  {
   "bench": "jpeg_decode",
   "ours": "jpeg-decode-baseline-444/pdfc-jpeg",
   "ref": "jpeg-decode-baseline-444/zune-jpeg",
   "kind": "context",
-  "ours_us": 18953.0,
-  "ref_us": 41010.0,
-  "ratio": 2.1637735450852107,
-  "runs": 1
+  "ours_us": 16045.000000000002,
+  "ref_us": 32290.0,
+  "ratio": 2.0124649423496415,
+  "runs": 3
  },
  {
   "bench": "jpeg_decode",
   "ours": "jpeg-decode-progressive-420/pdfc-jpeg",
   "ref": "jpeg-decode-progressive-420/libjpeg-turbo",
   "kind": "target",
-  "ours_us": 22666.0,
-  "ref_us": 41000.0,
-  "ratio": 1.8088767316685785,
-  "runs": 1
+  "ours_us": 21272.0,
+  "ref_us": 36629.0,
+  "ratio": 1.7219349379465965,
+  "runs": 3
  },
  {
   "bench": "jpeg_decode",
   "ours": "jpeg-decode-progressive-420/pdfc-jpeg",
   "ref": "jpeg-decode-progressive-420/zune-jpeg",
   "kind": "context",
-  "ours_us": 22666.0,
-  "ref_us": 48647.0,
-  "ratio": 2.146254301597106,
-  "runs": 1
+  "ours_us": 19071.0,
+  "ref_us": 43106.0,
+  "ratio": 2.260290493419328,
+  "runs": 3
  },
  {
   "bench": "jpeg_decode",
   "ours": "jpeg-decode-gray/pdfc-jpeg",
   "ref": "jpeg-decode-gray/libjpeg-turbo",
   "kind": "target",
-  "ours_us": 8650.1,
-  "ref_us": 15311.0,
-  "ratio": 1.770037340608779,
-  "runs": 1
+  "ours_us": 7582.3,
+  "ref_us": 11993.0,
+  "ratio": 1.5817100352135895,
+  "runs": 3
  },
  {
   "bench": "jpeg_decode",
   "ours": "jpeg-decode-gray/pdfc-jpeg",
   "ref": "jpeg-decode-gray/zune-jpeg",
   "kind": "context",
-  "ours_us": 8650.1,
-  "ref_us": 23009.0,
-  "ratio": 2.659969248910417,
-  "runs": 1
+  "ours_us": 7582.3,
+  "ref_us": 21645.0,
+  "ratio": 2.8546747029265527,
+  "runs": 3
  },
  {
   "bench": "jpeg_decode",
   "ours": "jpeg-decode-cmyk/pdfc-jpeg",
   "ref": "jpeg-decode-cmyk/libjpeg-turbo",
   "kind": "target",
-  "ours_us": 25226.0,
-  "ref_us": 49477.0,
-  "ratio": 1.9613494014112425,
-  "runs": 1
+  "ours_us": 21655.0,
+  "ref_us": 37714.0,
+  "ratio": 1.7415839298083584,
+  "runs": 3
  },
  {
   "bench": "jpeg_decode",
   "ours": "jpeg-decode-cmyk/pdfc-jpeg",
   "ref": "jpeg-decode-cmyk/zune-jpeg",
   "kind": "context",
-  "ours_us": 25226.0,
-  "ref_us": 55543.0,
-  "ratio": 2.2018155870926823,
-  "runs": 1
+  "ours_us": 21655.0,
+  "ref_us": 42589.0,
+  "ratio": 1.966705148926345,
+  "runs": 3
  },
  {
   "bench": "jpeg_decode",
   "ours": "jpeg-decode-restart-420/pdfc-jpeg",
   "ref": "jpeg-decode-restart-420/libjpeg-turbo",
   "kind": "target",
-  "ours_us": 14525.0,
-  "ref_us": 26188.0,
-  "ratio": 1.802960413080895,
-  "runs": 1
+  "ours_us": 11798.0,
+  "ref_us": 21332.0,
+  "ratio": 1.808103068316664,
+  "runs": 3
  },
  {
   "bench": "jpeg_decode",
   "ours": "jpeg-decode-restart-420/pdfc-jpeg",
   "ref": "jpeg-decode-restart-420/zune-jpeg",
   "kind": "context",
-  "ours_us": 14525.0,
-  "ref_us": 30699.0,
-  "ratio": 2.113528399311532,
-  "runs": 1
+  "ours_us": 11798.0,
+  "ref_us": 25000.0,
+  "ratio": 2.119003220884896,
+  "runs": 3
  },
  {
   "bench": "jpeg_decode",
   "ours": "jpeg-decode-thumbnail-1-8/pdfc-jpeg",
   "ref": "jpeg-decode-thumbnail-1-8/libjpeg-turbo",
   "kind": "target",
-  "ours_us": 11479.0,
-  "ref_us": 11445.0,
-  "ratio": 0.9970380695182507,
-  "runs": 1
+  "ours_us": 4558.4,
+  "ref_us": 8449.1,
+  "ratio": 1.8535231660231664,
+  "runs": 3
  },
  {
   "bench": "ocr",
   "ours": "ocr-page-14px-sans/pdfc-ocr",
   "ref": "ocr-page-14px-sans/tesseract",
   "kind": "target",
-  "ours_us": 1367900.0,
-  "ref_us": 1778100.0,
-  "ratio": 1.2998757219094963,
-  "runs": 1
+  "ours_us": 575800.0,
+  "ref_us": 1092400.0,
+  "ratio": 1.897186523098298,
+  "runs": 3
  },
  {
   "bench": "ocr",
   "ours": "ocr-page-20px-serif-noisy-rotated/pdfc-ocr",
   "ref": "ocr-page-20px-serif-noisy-rotated/tesseract",
   "kind": "target",
-  "ours_us": 1165000.0,
-  "ref_us": 1674700.0,
-  "ratio": 1.437510729613734,
-  "runs": 1
+  "ours_us": 529310.0,
+  "ref_us": 934100.0,
+  "ratio": 1.764750335342238,
+  "runs": 3
  },
  {
   "bench": "ocr",
   "ours": "ocr-page-32px-mono/pdfc-ocr",
   "ref": "ocr-page-32px-mono/tesseract",
   "kind": "target",
-  "ours_us": 805720.0,
-  "ref_us": 1423300.0,
-  "ratio": 1.7664945638683414,
-  "runs": 1
+  "ours_us": 360730.0,
+  "ref_us": 821620.0,
+  "ratio": 2.277659191084745,
+  "runs": 3
  },
  {
   "bench": "ocr",
   "ours": "ocr-page-14px-sans-lexicon/pdfc-ocr",
   "ref": "ocr-page-14px-sans-lexicon/tesseract",
   "kind": "target",
-  "ours_us": 1392800.0,
-  "ref_us": 1811000.0,
-  "ratio": 1.3002584721424468,
-  "runs": 1
+  "ours_us": 584800.0,
+  "ref_us": 1111500.0,
+  "ratio": 1.9006497948016416,
+  "runs": 3
  },
  {
   "bench": "ocr",
   "ours": "ocr-page-14px-sans-orientation-cw90/pdfc-ocr",
   "ref": "ocr-page-14px-sans-orientation-cw90/tesseract",
   "kind": "target",
-  "ours_us": 2997000.0,
-  "ref_us": 2601700.0,
-  "ratio": 0.8681014347681014,
-  "runs": 1
+  "ours_us": 1076600.0,
+  "ref_us": 1875400.0,
+  "ratio": 1.7419654467768901,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "load/text-40p/pdfc-core",
   "ref": "load/text-40p/qpdf",
   "kind": "target",
-  "ours_us": 46.249,
-  "ref_us": 35.109,
-  "ratio": 0.7591299271335596,
-  "runs": 1
+  "ours_us": 30.966,
+  "ref_us": 25.409,
+  "ratio": 0.8205451139959955,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "load/text-40p/pdfc-core",
   "ref": "load/text-40p/lopdf",
   "kind": "context",
-  "ours_us": 46.249,
-  "ref_us": 87.44,
-  "ratio": 1.8906354731994204,
-  "runs": 1
+  "ours_us": 30.966,
+  "ref_us": 65.1,
+  "ratio": 2.1023057546987016,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "load/text-40p-objstm/pdfc-core",
   "ref": "load/text-40p-objstm/qpdf",
   "kind": "target",
-  "ours_us": 61.179,
-  "ref_us": 118.72,
-  "ratio": 1.9405351509504896,
-  "runs": 1
+  "ours_us": 43.044,
+  "ref_us": 88.167,
+  "ratio": 2.048299414552551,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "load/text-40p-objstm/pdfc-core",
   "ref": "load/text-40p-objstm/lopdf",
   "kind": "context",
-  "ours_us": 61.179,
-  "ref_us": 96.798,
-  "ratio": 1.5822095817192174,
-  "runs": 1
+  "ours_us": 41.893,
+  "ref_us": 71.726,
+  "ratio": 1.7121237438235504,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "load/text-400p/pdfc-core",
   "ref": "load/text-400p/qpdf",
   "kind": "target",
-  "ours_us": 585.34,
-  "ref_us": 238.26,
-  "ratio": 0.407045477841938,
-  "runs": 1
+  "ours_us": 277.87,
+  "ref_us": 180.12,
+  "ratio": 0.6482167920250477,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "load/text-400p/pdfc-core",
   "ref": "load/text-400p/lopdf",
   "kind": "context",
-  "ours_us": 585.34,
-  "ref_us": 762.69,
-  "ratio": 1.30298629856152,
-  "runs": 1
+  "ours_us": 277.87,
+  "ref_us": 569.24,
+  "ratio": 2.0485838701551087,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "load/image-6MiB/pdfc-core",
   "ref": "load/image-6MiB/qpdf",
   "kind": "target",
-  "ours_us": 4.672,
-  "ref_us": 477.71,
-  "ratio": 102.24957191780823,
-  "runs": 1
+  "ours_us": 3.3389,
+  "ref_us": 470.06,
+  "ratio": 140.78289256940909,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "load/image-6MiB/pdfc-core",
   "ref": "load/image-6MiB/lopdf",
   "kind": "context",
-  "ours_us": 4.672,
-  "ref_us": 428.53,
-  "ratio": 91.7230308219178,
-  "runs": 1
+  "ours_us": 3.3389,
+  "ref_us": 460.74,
+  "ratio": 137.99155410464525,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "size-analysis/text-40p/pdfc-ops",
   "ref": "size-analysis/text-40p/qpdf",
   "kind": "target",
-  "ours_us": 52.522,
-  "ref_us": 355.32,
-  "ratio": 6.765165073683409,
-  "runs": 1
+  "ours_us": 35.14,
+  "ref_us": 250.46,
+  "ratio": 7.127490039840637,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "size-analysis/text-40p/pdfc-ops",
   "ref": "size-analysis/text-40p/lopdf",
   "kind": "context",
-  "ours_us": 52.522,
-  "ref_us": 112.62,
-  "ratio": 2.1442443166673013,
-  "runs": 1
+  "ours_us": 35.14,
+  "ref_us": 80.822,
+  "ratio": 2.3,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "size-analysis/text-40p-objstm/pdfc-ops",
   "ref": "size-analysis/text-40p-objstm/qpdf",
   "kind": "target",
-  "ours_us": 65.461,
-  "ref_us": 332.57,
-  "ratio": 5.080429568750859,
-  "runs": 1
+  "ours_us": 45.915,
+  "ref_us": 239.84,
+  "ratio": 5.223565283676359,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "size-analysis/text-40p-objstm/pdfc-ops",
   "ref": "size-analysis/text-40p-objstm/lopdf",
   "kind": "context",
-  "ours_us": 65.461,
-  "ref_us": 122.04,
-  "ratio": 1.8643161577122258,
-  "runs": 1
+  "ours_us": 44.244,
+  "ref_us": 84.673,
+  "ratio": 1.9137736190217882,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "size-analysis/text-400p/pdfc-ops",
   "ref": "size-analysis/text-400p/qpdf",
   "kind": "target",
-  "ours_us": 656.83,
-  "ref_us": 3469.3999999999996,
-  "ratio": 5.282036447787098,
-  "runs": 1
+  "ours_us": 329.77,
+  "ref_us": 2581.0,
+  "ratio": 7.826667070988871,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "size-analysis/text-400p/pdfc-ops",
   "ref": "size-analysis/text-400p/lopdf",
   "kind": "context",
-  "ours_us": 656.83,
-  "ref_us": 1028.6,
-  "ratio": 1.5660064247978926,
-  "runs": 1
+  "ours_us": 331.41,
+  "ref_us": 775.25,
+  "ratio": 2.339247457831689,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "size-analysis/image-6MiB/pdfc-ops",
   "ref": "size-analysis/image-6MiB/qpdf",
   "kind": "target",
-  "ours_us": 5.1197,
-  "ref_us": 509.51,
-  "ratio": 99.51950309588453,
-  "runs": 1
+  "ours_us": 3.5463,
+  "ref_us": 497.17,
+  "ratio": 140.1940050193159,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "size-analysis/image-6MiB/pdfc-ops",
   "ref": "size-analysis/image-6MiB/lopdf",
   "kind": "context",
-  "ours_us": 5.1197,
-  "ref_us": 478.62,
-  "ratio": 93.48594644217435,
-  "runs": 1
+  "ours_us": 3.5463,
+  "ref_us": 463.7,
+  "ratio": 130.75599921044468,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "merge-2x/text-40p/pdfc-ops",
   "ref": "merge-2x/text-40p/qpdf",
   "kind": "target",
-  "ours_us": 402.97,
-  "ref_us": 1288.8999999999999,
-  "ratio": 3.198501129116311,
-  "runs": 1
+  "ours_us": 256.11,
+  "ref_us": 899.44,
+  "ratio": 3.5119284682363046,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "merge-2x/text-40p/pdfc-ops",
   "ref": "merge-2x/text-40p/lopdf",
   "kind": "context",
-  "ours_us": 402.97,
-  "ref_us": 732.48,
-  "ratio": 1.8177035511328385,
-  "runs": 1
+  "ours_us": 262.61,
+  "ref_us": 514.01,
+  "ratio": 1.9573131259281824,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "merge-2x/text-40p-objstm/pdfc-ops",
   "ref": "merge-2x/text-40p-objstm/qpdf",
   "kind": "target",
-  "ours_us": 436.06,
-  "ref_us": 1243.2,
-  "ratio": 2.8509838095674906,
-  "runs": 1
+  "ours_us": 292.21,
+  "ref_us": 886.02,
+  "ratio": 3.032134423873242,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "merge-2x/text-40p-objstm/pdfc-ops",
   "ref": "merge-2x/text-40p-objstm/lopdf",
   "kind": "context",
-  "ours_us": 436.06,
-  "ref_us": 767.02,
-  "ratio": 1.7589781222767509,
-  "runs": 1
+  "ours_us": 292.21,
+  "ref_us": 548.02,
+  "ratio": 1.8754320522911605,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "merge-2x/text-400p/pdfc-ops",
   "ref": "merge-2x/text-400p/qpdf",
   "kind": "target",
-  "ours_us": 3843.6,
-  "ref_us": 11789.0,
-  "ratio": 3.0671766052658964,
-  "runs": 1
+  "ours_us": 2560.9,
+  "ref_us": 8855.0,
+  "ratio": 3.457768753172713,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "merge-2x/text-400p/pdfc-ops",
   "ref": "merge-2x/text-400p/lopdf",
   "kind": "context",
-  "ours_us": 3843.6,
-  "ref_us": 6495.7,
-  "ratio": 1.6900041627640754,
-  "runs": 1
+  "ours_us": 2543.5,
+  "ref_us": 4890.7,
+  "ratio": 1.9228228818557105,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "merge-2x/image-6MiB/pdfc-ops",
   "ref": "merge-2x/image-6MiB/qpdf",
   "kind": "target",
-  "ours_us": 966.61,
-  "ref_us": 522390.0,
-  "ratio": 540.4351289558354,
-  "runs": 1
+  "ours_us": 944.53,
+  "ref_us": 385980.0,
+  "ratio": 408.6476872095116,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "merge-2x/image-6MiB/pdfc-ops",
   "ref": "merge-2x/image-6MiB/lopdf",
   "kind": "context",
-  "ours_us": 966.61,
-  "ref_us": 2950.8,
-  "ratio": 3.052730677315567,
-  "runs": 1
+  "ours_us": 1079.8000000000002,
+  "ref_us": 3403.5,
+  "ratio": 3.151972587516206,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "rotate-90/text-40p/pdfc-ops",
   "ref": "rotate-90/text-40p/qpdf",
   "kind": "target",
-  "ours_us": 112.19,
-  "ref_us": 461.28,
-  "ratio": 4.111596398966039,
-  "runs": 1
+  "ours_us": 78.072,
+  "ref_us": 333.22,
+  "ratio": 4.268111486832668,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "rotate-90/text-40p/pdfc-ops",
   "ref": "rotate-90/text-40p/lopdf",
   "kind": "context",
-  "ours_us": 112.19,
-  "ref_us": 223.89,
-  "ratio": 1.9956324093056421,
-  "runs": 1
+  "ours_us": 78.072,
+  "ref_us": 160.47,
+  "ratio": 2.0554103904088534,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "rotate-90/text-40p-objstm/pdfc-ops",
   "ref": "rotate-90/text-40p-objstm/qpdf",
   "kind": "target",
-  "ours_us": 129.25,
-  "ref_us": 539.84,
-  "ratio": 4.176711798839459,
-  "runs": 1
+  "ours_us": 91.18,
+  "ref_us": 370.81,
+  "ratio": 4.066790962930467,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "rotate-90/text-40p-objstm/pdfc-ops",
   "ref": "rotate-90/text-40p-objstm/lopdf",
   "kind": "context",
-  "ours_us": 129.25,
-  "ref_us": 239.85,
-  "ratio": 1.855705996131528,
-  "runs": 1
+  "ours_us": 90.116,
+  "ref_us": 167.86,
+  "ratio": 1.8627102845221717,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "rotate-90/text-400p/pdfc-ops",
   "ref": "rotate-90/text-400p/qpdf",
   "kind": "target",
-  "ours_us": 1220.1,
-  "ref_us": 4226.4,
-  "ratio": 3.4639783624293092,
-  "runs": 1
+  "ours_us": 778.4,
+  "ref_us": 3226.7000000000003,
+  "ratio": 4.145298047276465,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "rotate-90/text-400p/pdfc-ops",
   "ref": "rotate-90/text-400p/lopdf",
   "kind": "context",
-  "ours_us": 1220.1,
-  "ref_us": 1997.7,
-  "ratio": 1.637324809441849,
-  "runs": 1
+  "ours_us": 778.4,
+  "ref_us": 1436.1,
+  "ratio": 1.8449383350462487,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "rotate-90/image-6MiB/pdfc-ops",
   "ref": "rotate-90/image-6MiB/qpdf",
   "kind": "target",
-  "ours_us": 521.08,
-  "ref_us": 259630.0,
-  "ratio": 498.2536270822138,
-  "runs": 1
+  "ours_us": 555.13,
+  "ref_us": 192460.0,
+  "ratio": 346.69356727253074,
+  "runs": 3
  },
  {
   "bench": "pdf",
   "ours": "rotate-90/image-6MiB/pdfc-ops",
   "ref": "rotate-90/image-6MiB/lopdf",
   "kind": "context",
-  "ours_us": 521.08,
-  "ref_us": 1033.0,
-  "ratio": 1.9824211253550317,
-  "runs": 1
+  "ours_us": 468.43,
+  "ref_us": 942.45,
+  "ratio": 2.011933479922294,
+  "runs": 3
  },
  {
   "bench": "png",
   "ours": "png-decode/rgb8-photo/pdfc-png",
   "ref": "png-decode/rgb8-photo/png",
   "kind": "target",
-  "ours_us": 33322.0,
-  "ref_us": 44294.0,
-  "ratio": 1.3292719524638377,
-  "runs": 1
+  "ours_us": 22337.0,
+  "ref_us": 35829.0,
+  "ratio": 1.6040202354837265,
+  "runs": 3
  },
  {
   "bench": "png",
   "ours": "png-decode/rgb8-screenshot/pdfc-png",
   "ref": "png-decode/rgb8-screenshot/png",
   "kind": "target",
-  "ours_us": 3717.0,
-  "ref_us": 5829.5,
-  "ratio": 1.56833467850417,
-  "runs": 1
+  "ours_us": 2802.4,
+  "ref_us": 4570.700000000001,
+  "ratio": 1.6309948615472454,
+  "runs": 3
  },
  {
   "bench": "png",
   "ours": "png-decode/rgba8-photo/pdfc-png",
   "ref": "png-decode/rgba8-photo/png",
   "kind": "target",
-  "ours_us": 42710.0,
-  "ref_us": 57865.0,
-  "ratio": 1.3548349332708967,
-  "runs": 1
+  "ours_us": 27959.0,
+  "ref_us": 45916.0,
+  "ratio": 1.6422618834722271,
+  "runs": 3
  },
  {
   "bench": "png",
   "ours": "png-decode/rgba8-screenshot/pdfc-png",
   "ref": "png-decode/rgba8-screenshot/png",
   "kind": "target",
-  "ours_us": 4622.5,
-  "ref_us": 6834.0,
-  "ratio": 1.4784207679826933,
-  "runs": 1
+  "ours_us": 3019.2000000000003,
+  "ref_us": 5335.099999999999,
+  "ratio": 1.7670574986751455,
+  "runs": 3
  },
  {
   "bench": "png",
   "ours": "png-decode/palette8-screenshot/pdfc-png",
   "ref": "png-decode/palette8-screenshot/png",
   "kind": "target",
-  "ours_us": 2705.5,
-  "ref_us": 4417.099999999999,
-  "ratio": 1.6326372204768063,
-  "runs": 1
+  "ours_us": 2018.2000000000003,
+  "ref_us": 3418.6,
+  "ratio": 1.6938856406699037,
+  "runs": 3
  },
  {
   "bench": "png",
   "ours": "png-decode/gray16-photo/pdfc-png",
   "ref": "png-decode/gray16-photo/png",
   "kind": "target",
-  "ours_us": 24770.0,
-  "ref_us": 30428.0,
-  "ratio": 1.2284214775938636,
-  "runs": 1
+  "ours_us": 15081.0,
+  "ref_us": 24489.0,
+  "ratio": 1.6238313109210265,
+  "runs": 3
  },
  {
   "bench": "png",
   "ours": "png-decode/rgb8-photo-interlaced/pdfc-png",
   "ref": "png-decode/rgb8-photo-interlaced/png",
   "kind": "target",
-  "ours_us": 30536.0,
-  "ref_us": 37086.0,
-  "ratio": 1.2145009169504846,
-  "runs": 1
+  "ours_us": 21556.0,
+  "ref_us": 33809.0,
+  "ratio": 1.5684264241974393,
+  "runs": 3
  },
  {
   "bench": "png",
   "ours": "png-encode/rgb8-photo/fast/pdfc-png",
   "ref": "png-encode/rgb8-photo/fast/png",
   "kind": "target",
-  "ours_us": 15232.0,
-  "ref_us": 28377.0,
-  "ratio": 1.862985819327731,
-  "runs": 1
+  "ours_us": 13899.0,
+  "ref_us": 23357.0,
+  "ratio": 1.6804806101158356,
+  "runs": 3
  },
  {
   "bench": "png",
   "ours": "png-encode/rgb8-photo/default/pdfc-png",
   "ref": "png-encode/rgb8-photo/default/png",
   "kind": "target",
-  "ours_us": 26136.0,
-  "ref_us": 218860.0,
-  "ratio": 8.373890419344965,
-  "runs": 1
+  "ours_us": 24936.0,
+  "ref_us": 167820.0,
+  "ratio": 6.730028873917228,
+  "runs": 3
  },
  {
   "bench": "png",
   "ours": "png-encode/rgb8-screenshot/fast/pdfc-png",
   "ref": "png-encode/rgb8-screenshot/fast/png",
   "kind": "target",
-  "ours_us": 8268.599999999999,
-  "ref_us": 15139.0,
-  "ratio": 1.8309024502334135,
-  "runs": 1
+  "ours_us": 7638.3,
+  "ref_us": 12020.0,
+  "ratio": 1.573648586727413,
+  "runs": 3
  },
  {
   "bench": "png",
   "ours": "png-encode/rgb8-screenshot/default/pdfc-png",
   "ref": "png-encode/rgb8-screenshot/default/png",
   "kind": "target",
-  "ours_us": 35305.0,
-  "ref_us": 57418.0,
-  "ratio": 1.6263418779209744,
-  "runs": 1
+  "ours_us": 32414.0,
+  "ref_us": 43793.0,
+  "ratio": 1.3510520145616092,
+  "runs": 3
  },
  {
   "bench": "png",
   "ours": "apng-encode/rgba8-8x512/fast/pdfc-png",
   "ref": "apng-encode/rgba8-8x512/fast/png",
   "kind": "target",
-  "ours_us": 10861.0,
-  "ref_us": 19847.0,
-  "ratio": 1.8273639628026885,
-  "runs": 1
+  "ours_us": 9315.099999999999,
+  "ref_us": 15329.0,
+  "ratio": 1.6456076692681778,
+  "runs": 3
  },
  {
   "bench": "png",
   "ours": "apng-encode/rgba8-8x512/default/pdfc-png",
   "ref": "apng-encode/rgba8-8x512/default/png",
   "kind": "target",
-  "ours_us": 19470.0,
-  "ref_us": 164480.0,
-  "ratio": 8.447868515665126,
-  "runs": 1
+  "ours_us": 15270.0,
+  "ref_us": 124930.0,
+  "ratio": 8.181401440733465,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "fill-glyphs-nonzero/pdfc-raster",
   "ref": "fill-glyphs-nonzero/skia",
   "kind": "target",
-  "ours_us": 12730.0,
-  "ref_us": 9106.400000000001,
-  "ratio": 0.7153495679497252,
-  "runs": 1
+  "ours_us": 9130.4,
+  "ref_us": 6742.8,
+  "ratio": 0.7384999561903094,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "fill-glyphs-nonzero/pdfc-raster",
   "ref": "fill-glyphs-nonzero/tiny-skia",
   "kind": "context",
-  "ours_us": 12730.0,
-  "ref_us": 9695.4,
-  "ratio": 0.7616182246661429,
-  "runs": 1
+  "ours_us": 9229.300000000001,
+  "ref_us": 7265.6,
+  "ratio": 0.7872319677548676,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "fill-glyphs-evenodd/pdfc-raster",
   "ref": "fill-glyphs-evenodd/skia",
   "kind": "target",
-  "ours_us": 14201.0,
-  "ref_us": 12552.0,
-  "ratio": 0.8838814168016337,
-  "runs": 1
+  "ours_us": 10191.0,
+  "ref_us": 9240.6,
+  "ratio": 0.9067412422725935,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "fill-glyphs-evenodd/pdfc-raster",
   "ref": "fill-glyphs-evenodd/tiny-skia",
   "kind": "context",
-  "ours_us": 14201.0,
-  "ref_us": 11782.0,
-  "ratio": 0.8296598831068235,
-  "runs": 1
+  "ours_us": 10191.0,
+  "ref_us": 8739.3,
+  "ratio": 0.8575507801000882,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "stroke-round-dashed/pdfc-raster",
   "ref": "stroke-round-dashed/skia",
   "kind": "target",
-  "ours_us": 246.39,
-  "ref_us": 3764.3,
-  "ratio": 15.277811599496735,
-  "runs": 1
+  "ours_us": 179.12,
+  "ref_us": 2729.1,
+  "ratio": 15.236154533273782,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "stroke-round-dashed/pdfc-raster",
   "ref": "stroke-round-dashed/tiny-skia",
   "kind": "context",
-  "ours_us": 246.39,
-  "ref_us": 4384.2,
-  "ratio": 17.793741629124558,
-  "runs": 1
+  "ours_us": 178.73,
+  "ref_us": 3189.1,
+  "ratio": 17.843115313601523,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "many-small-rects/pdfc-raster",
   "ref": "many-small-rects/skia",
   "kind": "target",
-  "ours_us": 3993.7999999999997,
-  "ref_us": 10906.0,
-  "ratio": 2.730732635585157,
-  "runs": 1
+  "ours_us": 2889.7,
+  "ref_us": 7924.0,
+  "ratio": 2.7421531646883763,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "many-small-rects/pdfc-raster",
   "ref": "many-small-rects/tiny-skia",
   "kind": "context",
-  "ours_us": 3993.7999999999997,
-  "ref_us": 11741.0,
-  "ratio": 2.939806700385598,
-  "runs": 1
+  "ours_us": 2889.7,
+  "ref_us": 8474.6,
+  "ratio": 2.9326919749454965,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "clip-then-fill/pdfc-raster",
   "ref": "clip-then-fill/skia",
   "kind": "target",
-  "ours_us": 3318.0,
-  "ref_us": 2502.5,
-  "ratio": 0.7542194092827004,
-  "runs": 1
+  "ours_us": 2092.1,
+  "ref_us": 1868.1000000000001,
+  "ratio": 0.8929305482529517,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "clip-then-fill/pdfc-raster",
   "ref": "clip-then-fill/tiny-skia",
   "kind": "context",
-  "ours_us": 3318.0,
-  "ref_us": 3247.3,
-  "ratio": 0.9786919831223629,
-  "runs": 1
+  "ours_us": 2092.1,
+  "ref_us": 2413.5,
+  "ratio": 1.1536255437120597,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "image-rotated-bilinear-1000/pdfc-raster",
   "ref": "image-rotated-bilinear-1000/skia",
   "kind": "target",
-  "ours_us": 6064.5,
-  "ref_us": 7455.0,
-  "ratio": 1.229285184269107,
-  "runs": 1
+  "ours_us": 1799.3,
+  "ref_us": 5582.6,
+  "ratio": 3.1026510309564834,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "image-rotated-bilinear-1000/pdfc-raster",
   "ref": "image-rotated-bilinear-1000/tiny-skia",
   "kind": "context",
-  "ours_us": 6064.5,
-  "ref_us": 10587.0,
-  "ratio": 1.7457333663121444,
-  "runs": 1
+  "ours_us": 1799.3,
+  "ref_us": 7958.5,
+  "ratio": 4.423108986828211,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "blend-normal-2000/pdfc-raster",
   "ref": "blend-normal-2000/skia",
   "kind": "target",
-  "ours_us": 10896.0,
-  "ref_us": 5689.3,
-  "ratio": 0.5221457415565345,
-  "runs": 1
+  "ours_us": 1500.6,
+  "ref_us": 14340.0,
+  "ratio": 9.556177528988405,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "blend-normal-2000/pdfc-raster",
   "ref": "blend-normal-2000/tiny-skia",
   "kind": "context",
-  "ours_us": 10896.0,
-  "ref_us": 25482.0,
-  "ratio": 2.3386563876651985,
-  "runs": 1
+  "ours_us": 1500.6,
+  "ref_us": 21950.0,
+  "ratio": 14.627482340397176,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "blend-multiply-2000/pdfc-raster",
   "ref": "blend-multiply-2000/skia",
   "kind": "target",
-  "ours_us": 12842.0,
-  "ref_us": 6647.599999999999,
-  "ratio": 0.517645226600218,
-  "runs": 1
+  "ours_us": 3629.1000000000004,
+  "ref_us": 4993.1,
+  "ratio": 1.375850761896889,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "blend-multiply-2000/pdfc-raster",
   "ref": "blend-multiply-2000/tiny-skia",
   "kind": "context",
-  "ours_us": 12842.0,
-  "ref_us": 29342.0,
-  "ratio": 2.2848465971032548,
-  "runs": 1
+  "ours_us": 8555.9,
+  "ref_us": 24238.0,
+  "ratio": 2.8328989352376723,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "blend-overlay-2000/pdfc-raster",
   "ref": "blend-overlay-2000/skia",
   "kind": "target",
-  "ours_us": 14963.0,
-  "ref_us": 9863.4,
-  "ratio": 0.6591859921138808,
-  "runs": 1
+  "ours_us": 12342.0,
+  "ref_us": 9200.8,
+  "ratio": 0.7454869551126235,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "blend-overlay-2000/pdfc-raster",
   "ref": "blend-overlay-2000/tiny-skia",
   "kind": "context",
-  "ours_us": 14963.0,
-  "ref_us": 32005.000000000004,
-  "ratio": 2.1389427253892936,
-  "runs": 1
+  "ours_us": 12342.0,
+  "ref_us": 25822.0,
+  "ratio": 2.0922054772322154,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "blend-softlight-2000/pdfc-raster",
   "ref": "blend-softlight-2000/skia",
   "kind": "target",
-  "ours_us": 31792.0,
-  "ref_us": 30740.0,
-  "ratio": 0.9669099144438853,
-  "runs": 1
+  "ours_us": 11020.0,
+  "ref_us": 23841.0,
+  "ratio": 2.1634301270417424,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "blend-softlight-2000/pdfc-raster",
   "ref": "blend-softlight-2000/tiny-skia",
   "kind": "context",
-  "ours_us": 31792.0,
-  "ref_us": 41469.0,
-  "ratio": 1.3043847508807247,
-  "runs": 1
+  "ours_us": 11030.0,
+  "ref_us": 31794.0,
+  "ratio": 2.8825022665457842,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "blend-luminosity-2000/pdfc-raster",
   "ref": "blend-luminosity-2000/skia",
   "kind": "target",
-  "ours_us": 31450.0,
-  "ref_us": 34212.0,
-  "ratio": 1.0878219395866455,
-  "runs": 1
+  "ours_us": 10161.0,
+  "ref_us": 26382.0,
+  "ratio": 2.59639799232359,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "blend-luminosity-2000/pdfc-raster",
   "ref": "blend-luminosity-2000/tiny-skia",
   "kind": "context",
-  "ours_us": 31450.0,
-  "ref_us": 43135.0,
-  "ratio": 1.3715421303656599,
-  "runs": 1
+  "ours_us": 9966.2,
+  "ref_us": 32366.0,
+  "ratio": 3.2475768096165036,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "linear-gradient-1000/pdfc-raster",
   "ref": "linear-gradient-1000/skia",
   "kind": "target",
-  "ours_us": 3652.8,
-  "ref_us": 5647.9,
-  "ratio": 1.5461837494524746,
-  "runs": 1
+  "ours_us": 2490.6000000000004,
+  "ref_us": 4182.5,
+  "ratio": 1.6793142214727372,
+  "runs": 3
  },
  {
   "bench": "raster",
   "ours": "linear-gradient-1000/pdfc-raster",
   "ref": "linear-gradient-1000/tiny-skia",
   "kind": "context",
-  "ours_us": 3652.8,
-  "ref_us": 9696.7,
-  "ratio": 2.6545937363118703,
-  "runs": 1
+  "ours_us": 2490.6000000000004,
+  "ref_us": 7208.5,
+  "ratio": 2.894282502208303,
+  "runs": 3
  },
  {
   "bench": "reading",
   "ours": "walk/grid-900/pdfc-content",
   "ref": "walk/grid-900/pdfium",
   "kind": "target",
-  "ours_us": 268.44,
-  "ref_us": 129.2,
-  "ratio": 0.4812993592609149,
-  "runs": 1
+  "ours_us": 93.34,
+  "ref_us": 92.779,
+  "ratio": 0.9939897150203556,
+  "runs": 3
  },
  {
   "bench": "reading",
   "ours": "walk/grid-900/pdfc-content",
   "ref": "walk/grid-900/lopdf",
   "kind": "context",
-  "ours_us": 268.44,
-  "ref_us": 1054.5,
-  "ratio": 3.9282521233795262,
-  "runs": 1
+  "ours_us": 92.623,
+  "ref_us": 796.62,
+  "ratio": 8.60067153946644,
+  "runs": 3
  },
  {
   "bench": "reading",
   "ours": "render/grid-900/pdfc-render",
   "ref": "render/grid-900/pdfium",
   "kind": "target",
-  "ours_us": 809.46,
-  "ref_us": 532.68,
-  "ratio": 0.6580683418575346,
-  "runs": 1
+  "ours_us": 424.83,
+  "ref_us": 397.74,
+  "ratio": 0.9362333168561543,
+  "runs": 3
+ },
+ {
+  "bench": "reading",
+  "ours": "render/grid-900/PyMuPDF/pdfc-render",
+  "ref": "render/grid-900/PyMuPDF/PyMuPDF",
+  "kind": "context",
+  "ours_us": 431.44,
+  "ref_us": 1191.2,
+  "ratio": 2.76098646393473,
+  "runs": 3
  },
  {
   "bench": "reading",
   "ours": "render/grid-900/PDFium/pdfc-render",
   "ref": "render/grid-900/PDFium/PDFium",
   "kind": "context",
-  "ours_us": 783.92,
-  "ref_us": 773.81,
-  "ratio": 0.9871032758444739,
-  "runs": 1
+  "ours_us": 440.65,
+  "ref_us": 583.8,
+  "ratio": 1.3248610007942812,
+  "runs": 3
  },
  {
   "bench": "reading",
   "ours": "extract/45-lines/pdfc-text",
   "ref": "extract/45-lines/pdfium",
   "kind": "target",
-  "ours_us": 21.265,
-  "ref_us": 745.12,
-  "ratio": 35.03973665647778,
-  "runs": 1
+  "ours_us": 15.58,
+  "ref_us": 566.16,
+  "ratio": 36.33889602053915,
+  "runs": 3
  },
  {
   "bench": "reading",
   "ours": "extract/45-lines/pdfc-text",
   "ref": "extract/45-lines/lopdf",
   "kind": "context",
-  "ours_us": 21.265,
-  "ref_us": 32.177,
-  "ratio": 1.5131436632964965,
-  "runs": 1
+  "ours_us": 15.58,
+  "ref_us": 24.018,
+  "ratio": 1.541591784338896,
+  "runs": 3
+ },
+ {
+  "bench": "reading",
+  "ours": "extract/45-lines/PyMuPDF/pdfc-text",
+  "ref": "extract/45-lines/PyMuPDF/PyMuPDF",
+  "kind": "context",
+  "ours_us": 15.568,
+  "ref_us": 573.48,
+  "ratio": 36.83710174717369,
+  "runs": 3
  },
  {
   "bench": "reading",
   "ours": "extract/45-lines/PDFium/pdfc-text",
   "ref": "extract/45-lines/PDFium/PDFium",
   "kind": "context",
-  "ours_us": 21.014,
-  "ref_us": 752.8,
-  "ratio": 35.82373655658132,
-  "runs": 1
+  "ours_us": 15.806,
+  "ref_us": 602.86,
+  "ratio": 38.141212197899534,
+  "runs": 3
+ },
+ {
+  "bench": "reading",
+  "ours": "render/Helvetica/PyMuPDF/pdfc-render",
+  "ref": "render/Helvetica/PyMuPDF/PyMuPDF",
+  "kind": "context",
+  "ours_us": 3730.0,
+  "ref_us": 722.5,
+  "ratio": 0.19369973190348524,
+  "runs": 3
  },
  {
   "bench": "reading",
   "ours": "render/Helvetica/PDFium/pdfc-render",
   "ref": "render/Helvetica/PDFium/PDFium",
   "kind": "target",
-  "ours_us": 5462.1,
-  "ref_us": 1687.3,
-  "ratio": 0.30891049230149575,
-  "runs": 1
+  "ours_us": 3732.6000000000004,
+  "ref_us": 1258.8999999999999,
+  "ratio": 0.33727160692278835,
+  "runs": 3
+ },
+ {
+  "bench": "reading",
+  "ours": "render/Times-Roman/PyMuPDF/pdfc-render",
+  "ref": "render/Times-Roman/PyMuPDF/PyMuPDF",
+  "kind": "context",
+  "ours_us": 3979.2000000000003,
+  "ref_us": 697.24,
+  "ratio": 0.17522114997989544,
+  "runs": 3
  },
  {
   "bench": "reading",
   "ours": "render/Times-Roman/PDFium/pdfc-render",
   "ref": "render/Times-Roman/PDFium/PDFium",
   "kind": "target",
-  "ours_us": 5856.900000000001,
-  "ref_us": 1641.3999999999999,
-  "ratio": 0.28025064453891985,
-  "runs": 1
+  "ours_us": 3994.5,
+  "ref_us": 1209.1000000000001,
+  "ratio": 0.3026912004005508,
+  "runs": 3
+ },
+ {
+  "bench": "reading",
+  "ours": "render/Courier/PyMuPDF/pdfc-render",
+  "ref": "render/Courier/PyMuPDF/PyMuPDF",
+  "kind": "context",
+  "ours_us": 4077.0,
+  "ref_us": 720.19,
+  "ratio": 0.17664704439538878,
+  "runs": 3
  },
  {
   "bench": "reading",
   "ours": "render/Courier/PDFium/pdfc-render",
   "ref": "render/Courier/PDFium/PDFium",
   "kind": "target",
-  "ours_us": 5893.900000000001,
-  "ref_us": 1622.5,
-  "ratio": 0.2752846162982066,
-  "runs": 1
+  "ours_us": 4013.7,
+  "ref_us": 1231.4,
+  "ratio": 0.3067992126965145,
+  "runs": 3
+ },
+ {
+  "bench": "sanitize",
+  "ours": "sanitize-article-100k/pdfc-sanitize",
+  "ref": "sanitize-article-100k/ammonia",
+  "kind": "target",
+  "ours_us": 817.63,
+  "ref_us": 1862.7,
+  "ratio": 2.2781698323202426,
+  "runs": 3
+ },
+ {
+  "bench": "sanitize",
+  "ours": "sanitize-article-1m/pdfc-sanitize",
+  "ref": "sanitize-article-1m/ammonia",
+  "kind": "target",
+  "ours_us": 8453.699999999999,
+  "ref_us": 20641.0,
+  "ratio": 2.4416527674272808,
+  "runs": 3
+ },
+ {
+  "bench": "sanitize",
+  "ours": "sanitize-hostile-200k/pdfc-sanitize",
+  "ref": "sanitize-hostile-200k/ammonia",
+  "kind": "target",
+  "ours_us": 2440.1000000000004,
+  "ref_us": 5691.900000000001,
+  "ratio": 2.3326503012171633,
+  "runs": 3
  },
  {
   "bench": "webp",
   "ours": "webp-decode-lossy/photo/pdfc-webp",
   "ref": "webp-decode-lossy/photo/webp",
   "kind": "target",
-  "ours_us": 32628.0,
-  "ref_us": 15194.0,
-  "ratio": 0.46567365452985165,
-  "runs": 1
+  "ours_us": 9231.7,
+  "ref_us": 11840.0,
+  "ratio": 1.2825373441511314,
+  "runs": 3
  },
  {
   "bench": "webp",
   "ours": "webp-decode-lossless/photo/pdfc-webp",
   "ref": "webp-decode-lossless/photo/webp",
   "kind": "target",
-  "ours_us": 40359.0,
-  "ref_us": 48768.0,
-  "ratio": 1.2083550137515795,
-  "runs": 1
+  "ours_us": 22384.0,
+  "ref_us": 36900.0,
+  "ratio": 1.6484989278055755,
+  "runs": 3
  },
  {
   "bench": "webp",
   "ours": "webp-encode-lossless/photo/pdfc-webp",
   "ref": "webp-encode-lossless/photo/webp",
   "kind": "target",
-  "ours_us": 686750.0,
-  "ref_us": 779020.0,
-  "ratio": 1.1343574808882417,
-  "runs": 1
+  "ours_us": 563280.0,
+  "ref_us": 604620.0,
+  "ratio": 1.0733915636983382,
+  "runs": 3
  },
  {
   "bench": "webp",
   "ours": "webp-encode-lossy-q75/photo/pdfc-webp",
   "ref": "webp-encode-lossy-q75/photo/webp",
   "kind": "target",
-  "ours_us": 138440.0,
-  "ref_us": 203000.0,
-  "ratio": 1.4663392083212945,
-  "runs": 1
+  "ours_us": 69590.0,
+  "ref_us": 153550.0,
+  "ratio": 2.2064951860899553,
+  "runs": 3
  },
  {
   "bench": "webp",
   "ours": "webp-decode-lossy/screen/pdfc-webp",
   "ref": "webp-decode-lossy/screen/webp",
   "kind": "target",
-  "ours_us": 36517.0,
-  "ref_us": 24208.0,
-  "ratio": 0.6629241175342991,
-  "runs": 1
+  "ours_us": 12918.0,
+  "ref_us": 17989.0,
+  "ratio": 1.392553026784332,
+  "runs": 3
  },
  {
   "bench": "webp",
   "ours": "webp-decode-lossless/screen/pdfc-webp",
   "ref": "webp-decode-lossless/screen/webp",
   "kind": "target",
-  "ours_us": 16309.999999999998,
-  "ref_us": 10987.0,
-  "ratio": 0.6736358062538321,
-  "runs": 1
+  "ours_us": 4911.400000000001,
+  "ref_us": 8295.3,
+  "ratio": 1.6889888830068815,
+  "runs": 3
  },
  {
   "bench": "webp",
   "ours": "webp-encode-lossless/screen/pdfc-webp",
   "ref": "webp-encode-lossless/screen/webp",
   "kind": "target",
-  "ours_us": 369970.0,
-  "ref_us": 728370.0,
-  "ratio": 1.9687271940968187,
-  "runs": 1
+  "ours_us": 283650.0,
+  "ref_us": 554110.0,
+  "ratio": 1.9534990304953288,
+  "runs": 3
  },
  {
   "bench": "webp",
   "ours": "webp-encode-lossy-q75/screen/pdfc-webp",
   "ref": "webp-encode-lossy-q75/screen/webp",
   "kind": "target",
-  "ours_us": 142410.0,
-  "ref_us": 188560.0,
-  "ratio": 1.3240643213257497,
-  "runs": 1
+  "ours_us": 80011.0,
+  "ref_us": 142670.0,
+  "ratio": 1.7831298196497982,
+  "runs": 3
  },
  {
   "bench": "webp",
   "ours": "webp-anim-encode-lossless/8x512/pdfc-webp",
   "ref": "webp-anim-encode-lossless/8x512/webp",
   "kind": "target",
-  "ours_us": 382440.0,
-  "ref_us": 1024400.0,
-  "ratio": 2.6785901056374857,
-  "runs": 1
+  "ours_us": 312840.0,
+  "ref_us": 775970.0,
+  "ratio": 2.480405319012914,
+  "runs": 3
  },
  {
   "bench": "webp",
   "ours": "webp-anim-encode-lossy-q75/8x512/pdfc-webp",
   "ref": "webp-anim-encode-lossy-q75/8x512/webp",
   "kind": "target",
-  "ours_us": 151650.0,
-  "ref_us": 226690.0,
-  "ratio": 1.4948236069897791,
-  "runs": 1
+  "ours_us": 80394.0,
+  "ref_us": 168410.0,
+  "ratio": 2.094808070253999,
+  "runs": 3
  },
  {
   "bench": "webp",
   "ours": "webp-anim-stream-decode-lossless/8x512/pdfc-webp",
   "ref": "webp-anim-stream-decode-lossless/8x512/webp",
   "kind": "target",
-  "ours_us": 39040.0,
-  "ref_us": 48122.0,
-  "ratio": 1.2326331967213116,
-  "runs": 1
+  "ours_us": 24306.0,
+  "ref_us": 36235.0,
+  "ratio": 1.4907841685180614,
+  "runs": 3
  },
  {
   "bench": "webp",
   "ours": "webp-anim-stream-decode-lossless/8x512/pdfc-webp",
   "ref": "webp-anim-stream-decode-lossless/8x512/image-webp",
   "kind": "context",
-  "ours_us": 39040.0,
-  "ref_us": 42074.0,
-  "ratio": 1.0777151639344262,
-  "runs": 1
+  "ours_us": 24306.0,
+  "ref_us": 32131.999999999996,
+  "ratio": 1.3219781124002303,
+  "runs": 3
  },
  {
   "bench": "webp",
   "ours": "webp-anim-stream-decode-lossy/8x512/pdfc-webp",
   "ref": "webp-anim-stream-decode-lossy/8x512/webp",
   "kind": "target",
-  "ours_us": 31563.0,
-  "ref_us": 20668.0,
-  "ratio": 0.6548173494281279,
-  "runs": 1
+  "ours_us": 14383.0,
+  "ref_us": 15818.0,
+  "ratio": 1.0997705624695822,
+  "runs": 3
  },
  {
   "bench": "webp",
   "ours": "webp-anim-stream-decode-lossy/8x512/pdfc-webp",
   "ref": "webp-anim-stream-decode-lossy/8x512/image-webp",
   "kind": "context",
-  "ours_us": 31563.0,
-  "ref_us": 35867.0,
-  "ratio": 1.1363621962424357,
-  "runs": 1
+  "ours_us": 14276.0,
+  "ref_us": 26657.0,
+  "ratio": 1.8672597366209023,
+  "runs": 3
+ },
+ {
+  "bench": "zip",
+  "ours": "zip-write-level6/pdfc-zip",
+  "ref": "zip-write-level6/zip",
+  "kind": "target",
+  "ours_us": 76334.0,
+  "ref_us": 137870.0,
+  "ratio": 1.8061414310792046,
+  "runs": 3
+ },
+ {
+  "bench": "zip",
+  "ours": "zip-read-all/pdfc-zip",
+  "ref": "zip-read-all/zip",
+  "kind": "target",
+  "ours_us": 2294.4,
+  "ref_us": 4536.3,
+  "ratio": 1.97711820083682,
+  "runs": 3
  }
 ]

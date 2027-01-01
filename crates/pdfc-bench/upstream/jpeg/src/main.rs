@@ -1,4 +1,4 @@
-//! `pdfc-tjbench`: libjpeg-turbo's `tjbench` method (3.2.1, src/tjbench.c)
+//! `pdfc-tjbench`: libjpeg-turbo's `tjbench` method (3.2.2, src/tjbench.c)
 //! applied to pdfc-jpeg.
 //!
 //! Like `tjbench`, each test runs the operation back to back for `-warmup`

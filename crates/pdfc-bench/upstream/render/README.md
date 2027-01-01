@@ -1,4 +1,4 @@
-# Upstream benchmark for pdfc-render (PDFium chromium/8206)
+# Upstream benchmark for pdfc-render (PDFium chromium/8244)
 
 PDFium's own performance check is `testing/tools/safetynet_measure.py`, which
 times `pdfium_test` over PDF files from `testing/resources` (or any corpus).
@@ -7,7 +7,7 @@ Building `pdfium_test` needs PDFium's GN/Ninja build with `depot_tools`
 
 The documented fallback is a replay: run PDFium's `testing/resources` PDFs
 (PDFium source at `chromium/8206`, commit
-`9469fd74d12d2ed03cbbf600962d95cb032bf7b9`) through the pinned 8206 library's
+`9469fd74d12d2ed03cbbf600962d95cb032bf7b9`) through the pinned 8244 library's
 C API and through pdfc-render, on the files both render with matching
 pictures. `replay/` is that harness.
 
@@ -49,15 +49,12 @@ export GLIBC_TUNABLES=glibc.malloc.mmap_threshold=268435456:glibc.malloc.trim_th
   --reps 15 --max-pages 3 --fonts /usr/share/fonts/truetype/liberation
 ```
 
-## Status on the x86 run (2026-12-23)
+## Runs on x86
 
-The corpus could not be fetched: this session's network policy refuses
-`pdfium.googlesource.com` (HTTP 403 from the proxy), and no other official
-host serves `testing/resources` at that commit. The harness was built and
-checked on 60 local PDFs from qpdf 12.4.3's test suite (`--reps 5
---max-pages 2`, default allocator settings; a smoke test of the harness only, not PDFium's corpus; those files are mostly one line of text):
-31 compared, 20 at 1.5x or better, geometric mean 1.50x, skips: 15 ours
-render error, 8 pictures differ, 3 ours load, 2 PDFium load, 1 no pages.
-These numbers are not a PDFium-corpus result. To produce one, allow the host
-above (or provide the extracted `testing/resources` directory) and run the
-commands.
+**2026-12-31.** `pdfium.googlesource.com` is out of reach from that machine, so the corpus is
+`testing/resources` of the GitHub mirror `chromium/pdfium` at `a843234` (November 2025), the
+256 files of its top level. 167 compared, 63 at 1.5x or better, geometric
+mean 0.71x. Skipped: 49 ours render error, 20 PDFium can't load, 8 ours can't load, 7 no pages,
+5 pictures differ. Results are in `docs/benchmarks/UPSTREAM.md`.
+
+**2026-12-23.** No corpus; the harness was only checked on 60 local PDFs from qpdf's test suite.

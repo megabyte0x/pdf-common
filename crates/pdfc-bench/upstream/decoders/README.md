@@ -9,6 +9,7 @@ workspace's dependency graph. Build them with any target directory.
 | `ccitt-corpus` | fax 0.3.0 (+ hayro-ccitt 0.6.0) | Port of fax's own corpus benchmark (`benches/unified_corpus.rs`, branch `bench/unified-corpus`, commit `a3afbbc`) to the released API |
 | `jpx-streams` | hayro-jpeg2000 0.6.0 | hayro's own JPX benchmark rule (`benches/src/jpx_decode_bench.rs` at `3edadef`) on hayro-jpeg2000's conformance streams |
 | `jbig2-streams` | hayro-jbig2 0.5.0 | Substitute for hayro-jbig2's removed benchmark: the test streams shipped with 0.5.0, one decode per file |
+| `viewer-streams` | hayro-jpeg2000 0.6.0, OpenJPEG 2.5.4, hayro-jbig2 0.5.0, jbig2dec 0.20 | `decode_image`, the lenient decoders that pdfc-view draws with, on the same streams |
 | `difffuzz` | the crates themselves at `6e70725` | Differential fuzzer, current crates against main before PRs #31 to #33 |
 
 ## Inputs
@@ -43,6 +44,10 @@ cd crates/pdfc-bench/upstream/decoders
 
 # JBIG2: every test stream that converts to one embedded page.
 (cd jbig2-streams && cargo run --release -- /tmp/up-hayro/hayro/hayro-jbig2/tests/streams 10)
+
+# The lenient decoders. OpenJPEG and jbig2dec come from REFS_DIR (default /opt/refs).
+(cd viewer-streams && cargo run --release -- jpx /tmp/up-hayro/hayro/hayro-jpeg2000/tests/streams 10)
+(cd viewer-streams && cargo run --release -- jbig2 /tmp/up-hayro/hayro/hayro-jbig2/tests/streams 10)
 
 # Differential fuzzing (debug assertions and overflow checks on).
 (cd difffuzz && ./make-base.sh && cargo run --release -- ccitt 300000 11 /tmp/up-fax/fax/test-files)

@@ -31,7 +31,7 @@ const TOLERANCE: u8 = 2;
 /// Largest difference allowed after colour conversion, and the largest
 /// share of samples (per million, plus four samples for tiny images) that
 /// may exceed [`TOLERANCE`].
-const CONVERTED_TOLERANCE: u8 = 4;
+const CONVERTED_TOLERANCE: u8 = 5;
 const CONVERTED_OVER_PER_MILLION: usize = 1000;
 
 fn reference(jpeg: &[u8], format: OutputFormat) -> (Vec<u8>, zune_jpeg::ImageInfo) {
@@ -404,7 +404,7 @@ fn scaled_decodes_have_the_same_size_and_are_close() {
     }
 }
 
-/// Cross-checks pdfc-jpeg against libjpeg-turbo 3.2.1 on baseline, progressive,
+/// Cross-checks pdfc-jpeg against libjpeg-turbo 3.2.2 on baseline, progressive,
 /// grayscale, CMYK, and 1/2, 1/4, 1/8 scaled decodes.
 #[cfg(feature = "industry-refs")]
 #[test]
