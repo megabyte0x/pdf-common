@@ -288,7 +288,7 @@
           <span class="does">${esc(c.job)}<small>${esc(n)}</small></span>
           <span class="vs">against ${esc(c.replaces)}</span>
           <svg viewBox="0 0 ${W} 22" preserveAspectRatio="xMinYMid meet" aria-hidden="true"><path d="M0 11H${W}" stroke="var(--rule)"/><path d="M${X(1).toFixed(1)} 0V22" stroke="var(--ink)"/>${dots}</svg>
-          <span class="med${med < 1 ? " fail" : ""}">${x2(med)}</span>
+          <span class="med${med < 1 ? " fail" : ""}">${med >= 100 ? "100\u00d7+" : x2(med)}</span>
         </button>`;
       }).join(""))
       .join("");
