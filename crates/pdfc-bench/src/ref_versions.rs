@@ -167,12 +167,16 @@ fn lcms2_version() -> String {
 /// Prints a one-line summary of all linked C/C++ reference library versions
 /// (at most once per process) and panics with a clear message if any differs
 /// from `docs/benchmarks/REFERENCES.md`.
+///
+/// With `PDFC_BENCH_REFS=installed` in the environment a difference is printed
+/// and not refused, for machines whose package manager has other releases.
 pub fn check_and_print() {
     static PRINTED: Once = Once::new();
     let versions = Versions::query();
     let bad = versions.mismatches();
+    let accept_installed = std::env::var_os("PDFC_BENCH_REFS").is_some_and(|v| v == "installed");
     assert!(
-        bad.is_empty(),
+        bad.is_empty() || accept_installed,
         "C/C++ reference library version mismatch against docs/benchmarks/REFERENCES.md:\n  {}\n\
          Hint: set PKG_CONFIG_PATH=\"$(brew --prefix zlib)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig\" \
          and OPENSSL_DIR=\"$(brew --prefix openssl@3)\" before building.",
@@ -180,6 +184,12 @@ pub fn check_and_print() {
     );
     PRINTED.call_once(|| {
         println!("{}", versions.summary());
+        if !bad.is_empty() {
+            println!(
+                "ref libs that differ from REFERENCES.md: {}",
+                bad.join("; ")
+            );
+        }
     });
 }
 

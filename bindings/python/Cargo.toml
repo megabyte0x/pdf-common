@@ -9,7 +9,7 @@ name = "pdfc-py"
 description = "Python bindings for the pdfc crates"
 # The same as `version` under [workspace.package] in the root Cargo.toml;
 # scripts/check-python-package.py compares them.
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
