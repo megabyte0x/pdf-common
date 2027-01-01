@@ -1,0 +1,10 @@
+# What the tests need besides the wheel: pytest, and other PDF, image and
+# Office software that makes the inputs and looks at the outputs.
+pytest>=8,<10
+pypdfium2>=5,<6
+pikepdf>=9,<11
+pillow>=11,<14
+fpdf2>=2.8,<3
+python-docx>=1.1,<2
+openpyxl>=3.1,<4
+python-pptx>=1,<2

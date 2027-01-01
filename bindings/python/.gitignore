@@ -1,0 +1,7 @@
+/target
+*.so
+*.pyd
+/dist
+.venv/
+.pytest_cache/
+.mypy_cache/
