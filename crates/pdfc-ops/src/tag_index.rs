@@ -15,7 +15,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId};
+use pdfc_core::{Dictionary, Document, IdMap, IdSet, Object, ObjectId};
 
 use crate::merge::MergeError;
 use crate::nametree::{read_name_tree, read_number_tree};
@@ -36,9 +36,9 @@ pub(crate) struct TagIndex<'a> {
     nodes: Vec<Node>,
     /// Index of the first element after everything inside this one.
     ends: Vec<usize>,
-    index_of: HashMap<ObjectId, usize>,
+    index_of: IdMap<usize>,
     /// Content on each page: the index of its element and its place there.
-    content: HashMap<ObjectId, Vec<(usize, usize)>>,
+    content: IdMap<Vec<(usize, usize)>>,
     /// Elements without content, by the parent and the place of the kid
     /// that they stay with.
     blanks: HashMap<(usize, usize), Vec<usize>>,
@@ -46,7 +46,7 @@ pub(crate) struct TagIndex<'a> {
     outline: Outline,
     destinations: Vec<Destination<'a>>,
     /// Indices into `destinations` by the page they lead to.
-    destinations_on: HashMap<ObjectId, Vec<usize>>,
+    destinations_on: IdMap<Vec<usize>>,
 }
 
 /// One named destination.
@@ -63,9 +63,9 @@ struct Outline {
     root: Option<ObjectId>,
     /// Bookmarks, parents before kids and siblings in order.
     items: Vec<OutlineItem>,
-    index_of: HashMap<ObjectId, usize>,
+    index_of: IdMap<usize>,
     /// Bookmarks by the page or element they lead to.
-    leading_to: HashMap<ObjectId, Vec<usize>>,
+    leading_to: IdMap<Vec<usize>>,
 }
 
 #[derive(Debug)]
@@ -80,7 +80,7 @@ struct OutlineItem {
 pub(crate) struct TagSelection<'a> {
     pub(crate) structure: SourceStructure<'a>,
     /// Replacements for elements and bookmarks whose links changed.
-    pub(crate) overrides: HashMap<ObjectId, Object<'a>>,
+    pub(crate) overrides: IdMap<Object<'a>>,
     /// Destinations for the catalog's `/Dests`.
     pub(crate) catalog_destinations: Vec<(Vec<u8>, Object<'a>)>,
     /// Bookmarks that are copied.
@@ -100,7 +100,7 @@ impl<'a> TagIndex<'a> {
     /// bookmarks exceed the limits in [`crate::structure`].
     pub(crate) fn new(document: &Document<'a>) -> Result<Self, MergeError> {
         let (root, tree) = tree_root(document)?;
-        let mut content: HashMap<ObjectId, Vec<(usize, usize)>> = HashMap::new();
+        let mut content: IdMap<Vec<(usize, usize)>> = IdMap::default();
         let mut with_content: Vec<usize> = Vec::new();
         let (nodes, index_of) = walk_elements(document, tree, true, |element, position, page| {
             if with_content.last() != Some(&element) {
@@ -133,7 +133,7 @@ impl<'a> TagIndex<'a> {
             .iter()
             .map(|destination| destination_target(document, &destination.value))
             .collect();
-        let mut destinations_on: HashMap<ObjectId, Vec<usize>> = HashMap::new();
+        let mut destinations_on: IdMap<Vec<usize>> = IdMap::default();
         for (position, target) in targets.iter().enumerate() {
             if let &Some(page) = target {
                 destinations_on.entry(page).or_default().push(position);
@@ -217,15 +217,11 @@ impl<'a> TagIndex<'a> {
     }
 
     /// The tags for `pages`, which holds each page once.
-    pub(crate) fn select(
-        &self,
-        document: &Document<'a>,
-        pages: &HashSet<ObjectId>,
-    ) -> TagSelection<'a> {
+    pub(crate) fn select(&self, document: &Document<'a>, pages: &IdSet) -> TagSelection<'a> {
         let (elements, kids) = self.choose(pages);
         let mut kids = &kids[..];
         let mut structure = self.base.clone();
-        let mut overrides = HashMap::new();
+        let mut overrides = IdMap::default();
         structure.kept.reserve(elements.len());
         for &index in &elements {
             let node = &self.nodes[index];
@@ -283,7 +279,7 @@ impl<'a> TagIndex<'a> {
 
     /// The elements to keep in document order, and the places of the kids
     /// that stay, each with the index of its parent, in the same order.
-    fn choose(&self, pages: &HashSet<ObjectId>) -> (Vec<usize>, Vec<(usize, usize)>) {
+    fn choose(&self, pages: &IdSet) -> (Vec<usize>, Vec<(usize, usize)>) {
         let mut kids: Vec<(usize, usize)> = Vec::new();
         let mut elements: Vec<usize> = Vec::new();
         let mut seen: HashSet<usize> = HashSet::new();
@@ -376,7 +372,7 @@ fn prune<'a>(
     dict: &Dictionary<'a>,
     parent: ObjectId,
     places: &[(usize, usize)],
-    pages: &HashSet<ObjectId>,
+    pages: &IdSet,
 ) -> Option<Object<'a>> {
     let kids = kids_of(document, dict);
     let page_leaves = dict
@@ -459,10 +455,10 @@ impl Outline {
     fn select<'a>(
         &self,
         document: &Document<'a>,
-        pages: &HashSet<ObjectId>,
+        pages: &IdSet,
         elements: &[ObjectId],
         kept: &mut Vec<ObjectId>,
-        overrides: &mut HashMap<ObjectId, Object<'a>>,
+        overrides: &mut IdMap<Object<'a>>,
     ) -> SourceOutline {
         let mut selected = SourceOutline {
             root: self.root,

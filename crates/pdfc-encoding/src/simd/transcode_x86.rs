@@ -19,6 +19,8 @@ use core::arch::x86_64::{
     _mm256_shuffle_epi8, _mm256_slli_epi16, _mm256_slli_epi32, _mm256_srli_epi16,
     _mm256_srli_epi32, _mm256_storeu_si256, _mm256_testz_si256,
 };
+#[cfg(pdfc_avx512)]
+use core::arch::x86_64::{__m512i, _mm512_storeu_si512};
 use std::mem::MaybeUninit;
 
 use crate::encoding::Kind;
@@ -138,7 +140,7 @@ fn load256(bytes: &[u8; 32]) -> __m256i {
 
 /// UTF-8 output written by whole vectors into the spare capacity of a
 /// vector of bytes, keeping only the bytes that count.
-struct Out {
+pub(super) struct Out {
     bytes: Vec<u8>,
 }
 
@@ -160,6 +162,13 @@ impl Out {
             // `reserve` either succeeded or aborted.
             None => unreachable!("reserve left too little spare capacity"),
         }
+    }
+
+    /// How far into a cache line of 64 bytes the output ends.
+    #[cfg(pdfc_avx512)]
+    #[inline]
+    pub(super) fn end_in_line(&self) -> usize {
+        (self.bytes.as_ptr() as usize + self.bytes.len()) % SPARE_BYTES_MIN
     }
 
     /// Marks `len` more bytes, just stored into the spare room, as part of
@@ -198,6 +207,21 @@ impl Out {
         // SAFETY: `spare` is 64 writable bytes, and the store writes 32 with
         // no alignment requirement.
         unsafe { _mm256_storeu_si256(spare.as_mut_ptr().cast(), v) };
+        self.commit(len);
+    }
+
+    /// Appends the first `len` bytes of `v`.
+    #[cfg(pdfc_avx512)]
+    #[clippy::msrv = "1.89"]
+    #[target_feature(enable = "avx512f")]
+    #[inline]
+    #[allow(unsafe_code)]
+    pub(super) fn put512(&mut self, v: __m512i, len: usize) {
+        debug_assert!(len <= 64);
+        let spare = self.spare();
+        // SAFETY: `spare` is 64 writable bytes, all that the store writes, with
+        // no alignment requirement.
+        unsafe { _mm512_storeu_si512(spare.as_mut_ptr().cast(), v) };
         self.commit(len);
     }
 
@@ -388,7 +412,11 @@ fn utf16<const BE: bool>(src: &[u8], out: &mut Out) -> usize {
 /// surrogate of a pair that straddles the block). Returns the position
 /// after them, or `None` at once if the first unit is an unpaired
 /// surrogate; stops early before a later one.
-fn utf16_scalar<const BE: bool>(src: &[u8], start: usize, out: &mut Out) -> Option<usize> {
+pub(super) fn utf16_scalar<const BE: bool>(
+    src: &[u8],
+    start: usize,
+    out: &mut Out,
+) -> Option<usize> {
     let unit_at = |pos: usize| -> Option<u16> {
         let pair = src.get(pos..pos + 2)?;
         let bytes = [pair[0], pair[1]];
@@ -569,12 +597,21 @@ pub(crate) fn prefix(kind: Kind, src: &[u8]) -> Option<(String, usize)> {
         return None;
     }
     let mut out = Out::with_capacity(src.len() + src.len() / 2);
+    // What the wider kernel takes, if the CPU has one.
+    let done = match kind {
+        #[cfg(pdfc_avx512)]
+        Kind::Utf16Be => super::utf16_avx512::prefix::<true>(src, &mut out),
+        #[cfg(pdfc_avx512)]
+        Kind::Utf16Le => super::utf16_avx512::prefix::<false>(src, &mut out),
+        _ => 0,
+    };
+    let rest = &src[done..];
     // SAFETY: the kernels need AVX2, detected above.
     #[allow(unsafe_code)]
     let pos = unsafe {
         match kind {
-            Kind::Utf16Be => utf16::<true>(src, &mut out),
-            Kind::Utf16Le => utf16::<false>(src, &mut out),
+            Kind::Utf16Be => done + utf16::<true>(rest, &mut out),
+            Kind::Utf16Le => done + utf16::<false>(rest, &mut out),
             Kind::SingleByte(index) => single_byte(src, index, &mut out),
             _ => return None,
         }
@@ -639,6 +676,26 @@ mod tests {
         );
     }
 
+    /// The AVX2 kernel alone, which the AVX-512 one hides on a CPU with both.
+    fn check_avx2(bytes: &[u8]) {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        for (encoding, big_endian) in [(UTF_16BE, true), (UTF_16LE, false)] {
+            let mut out = super::Out::with_capacity(0);
+            // SAFETY: the kernels need AVX2, detected above.
+            #[allow(unsafe_code)]
+            let pos = unsafe {
+                if big_endian {
+                    super::utf16::<true>(bytes, &mut out)
+                } else {
+                    super::utf16::<false>(bytes, &mut out)
+                }
+            };
+            assert_eq!(out.into_string(), portable(encoding, &bytes[..pos]).0);
+        }
+    }
+
     fn xorshift(state: &mut u64) -> u64 {
         *state ^= *state << 13;
         *state ^= *state >> 7;
@@ -675,6 +732,7 @@ mod tests {
                     .flat_map(|&u| if be { u.to_be_bytes() } else { u.to_le_bytes() })
                     .collect();
                 check_decode(encoding, &bytes);
+                check_avx2(&bytes);
                 bytes.pop();
                 check_decode(encoding, &bytes);
             }

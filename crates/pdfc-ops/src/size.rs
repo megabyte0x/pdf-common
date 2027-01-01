@@ -13,10 +13,9 @@
 //! repaired cross-reference data, and files whose in-use cross-reference
 //! entries do not match the loaded objects.
 
-use std::collections::HashSet;
 use std::fmt;
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId};
+use pdfc_core::{Dictionary, Document, IdSet, IdState, Object, ObjectId};
 
 use crate::support::object_accounting_is_complete;
 
@@ -144,8 +143,8 @@ pub fn analyze_document(document: &Document<'_>) -> Result<SizeAnalysis, SizeErr
 }
 
 /// The streams named by the `/Contents` of `pages`.
-fn page_content_streams(document: &Document<'_>, pages: &[ObjectId]) -> HashSet<ObjectId> {
-    let mut page_streams = HashSet::with_capacity(pages.len());
+fn page_content_streams(document: &Document<'_>, pages: &[ObjectId]) -> IdSet {
+    let mut page_streams = IdSet::with_capacity_and_hasher(pages.len(), IdState::default());
     for page_id in pages {
         let Some(Object::Dictionary(page)) = document.objects.get(page_id) else {
             continue;
@@ -158,8 +157,8 @@ fn page_content_streams(document: &Document<'_>, pages: &[ObjectId]) -> HashSet<
 }
 
 /// The targets of every `/FontFile`, `/FontFile2` and `/FontFile3` entry.
-fn font_programs(document: &Document<'_>) -> HashSet<ObjectId> {
-    let mut fonts = HashSet::new();
+fn font_programs(document: &Document<'_>) -> IdSet {
+    let mut fonts = IdSet::default();
     for object in document.objects.values() {
         let Object::Dictionary(dictionary) = object else {
             continue;
@@ -182,7 +181,7 @@ fn name_value<'a>(dictionary: &'a Dictionary<'_>, key: &[u8]) -> Option<&'a [u8]
 
 /// Collects a direct reference or the references directly inside an array
 /// (an indirect array of contents is deliberately not followed).
-fn collect_references(object: &Object<'_>, references: &mut HashSet<ObjectId>) {
+fn collect_references(object: &Object<'_>, references: &mut IdSet) {
     match object {
         Object::Reference(reference) => {
             references.insert(*reference);

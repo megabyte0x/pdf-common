@@ -1,10 +1,10 @@
 use crate::cmap::{Codes, Map};
 use crate::cmaps::{self, CjkOrdering, UnicodeTable};
+use crate::table::{Span, Table, Texts};
 use pdfc_content::{data, invalid};
 use pdfc_core::{Dictionary, Document, Error, Object, Result, Stream};
 use pdfc_encoding::pdf::{BuiltinEncoding as Encoding, GlyphList, glyph_name_to_unicode};
 use pdfc_ops::std14::StandardFont;
-use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 struct Builtin {
@@ -33,21 +33,94 @@ fn builtin(encoding: Encoding) -> &'static [Builtin; 256] {
     })
 }
 
+/// What a one-byte font says of each code.
+struct Simple<'a> {
+    texts: Texts,
+    glyphs: [SimpleGlyph<'a>; 256],
+}
+
+#[derive(Clone, Copy, Default)]
+struct SimpleGlyph<'a> {
+    text: Span,
+    name: Option<&'a str>,
+    /// Thousandths of an em. The font's missing width stands in for none.
+    width: Option<f32>,
+}
+
 #[derive(Default)]
 pub(super) struct Face<'a> {
     builtin: Option<(&'static [f32; 256], &'static [Builtin; 256])>,
+    simple: Option<Box<Simple<'a>>>,
     unicode: Map,
     codes: Option<Codes>,
     utf16_codes: bool,
     cid_unicode: Option<&'static UnicodeTable>,
     composite: bool,
     symbolic: bool,
-    names: BTreeMap<u8, String>,
-    widths: BTreeMap<u16, f32>,
+    widths: Table<u16, f32>,
     default: f32,
     gids: Option<Vec<u8>>,
     pub file: Option<&'a Stream<'a>>,
     pub base: &'a [u8],
+}
+
+impl<'a> Simple<'a> {
+    /// `names` are the glyph names that differ from the encoding's.
+    fn new(
+        encoding: Encoding,
+        standard: Option<StandardFont>,
+        names: &[Option<&'a str>; 256],
+    ) -> Result<Self> {
+        let mut simple = Self {
+            texts: Texts::default(),
+            glyphs: [SimpleGlyph::default(); 256],
+        };
+        for b in 0..=255u8 {
+            let differs = names[usize::from(b)];
+            let add = |out: &mut String| {
+                if let Some(name) = differs {
+                    glyph_name_to_unicode(name, GlyphList::Agl, out);
+                } else if let Some(c) = encoding.to_char(b) {
+                    out.push(c);
+                }
+                true
+            };
+            let text = simple.texts.add(add).ok_or(Error::Limit("font text"))?;
+            let width = standard.map(|f| {
+                let first = simple.texts.get(text).chars().next();
+                let byte = if f.is_symbolic() {
+                    b
+                } else {
+                    first
+                        .and_then(|c| Encoding::WinAnsi.code_for_char(c))
+                        .unwrap_or(b)
+                };
+                f32::from(f.width(byte))
+            });
+            simple.glyphs[usize::from(b)] = SimpleGlyph {
+                text,
+                name: differs.or_else(|| encoding.glyph_name(b)),
+                width,
+            };
+        }
+        Ok(simple)
+    }
+
+    /// Takes the texts a `/ToUnicode` map gives for one-byte codes.
+    fn map_texts(&mut self, map: &Map) -> Result<()> {
+        for ((len, code), text) in map.mappings() {
+            if len != 1 {
+                break;
+            }
+            let add = |out: &mut String| {
+                out.push_str(text);
+                true
+            };
+            let text = self.texts.add(add).ok_or(Error::Limit("font text"))?;
+            self.glyphs[code as usize].text = text;
+        }
+        Ok(())
+    }
 }
 
 pub(super) enum SymbolText<'a> {
@@ -166,20 +239,20 @@ impl<'a> Face<'a> {
             }
         }
         if font.has(b"ToUnicode") {
-            let mut map = Map::read(font.get_deref(b"ToUnicode", doc)?.as_stream()?, budget)?;
+            let map = Map::read(font.get_deref(b"ToUnicode", doc)?.as_stream()?, budget)?;
             if face.composite {
                 face.unicode = map;
-            } else {
-                face.unicode.unicode.append(&mut map.unicode);
+            } else if let Some(simple) = &mut face.simple {
+                simple.map_texts(&map)?;
             }
         }
         Ok(face)
     }
     fn simple(
         &mut self,
-        doc: &Document<'_>,
-        font: &Dictionary<'_>,
-        enc: Option<&Object<'_>>,
+        doc: &'a Document<'a>,
+        font: &'a Dictionary<'a>,
+        enc: Option<&'a Object<'a>>,
     ) -> Result<()> {
         let standard = StandardFont::from_name(self.base);
         if standard.is_none() && !font.has(b"Widths") {
@@ -202,6 +275,8 @@ impl<'a> Face<'a> {
                 _ => Encoding::Standard,
             },
         };
+        let mut names = [None; 256];
+        let mut named = false;
         if let Some(diff) = dict.and_then(|d| d.get_deref(b"Differences", doc).ok()) {
             let items = diff.as_array()?;
             if items.len() > 512 {
@@ -217,15 +292,14 @@ impl<'a> Face<'a> {
                 if name.len() > 128 {
                     return Err(Error::Limit("glyph name"));
                 }
-                self.names.insert(
-                    u8::try_from(index).map_err(|_| invalid("difference index"))?,
-                    name.into(),
-                );
+                let code = u8::try_from(index).map_err(|_| invalid("difference index"))?;
+                names[usize::from(code)] = Some(name);
+                named = true;
                 index += 1;
             }
         }
         if let Some(face) = standard
-            && self.names.is_empty()
+            && !named
             && !font.has(b"Widths")
             && !font.has(b"ToUnicode")
         {
@@ -236,7 +310,7 @@ impl<'a> Face<'a> {
             self.symbolic = face.is_symbolic();
             return Ok(());
         }
-        self.populate(encoding, standard);
+        let mut simple = Box::new(Simple::new(encoding, standard, &names)?);
         if font.has(b"Widths") {
             let w = font.get_deref(b"Widths", doc)?;
             let first = font.get(b"FirstChar")?.as_i64()?;
@@ -245,40 +319,12 @@ impl<'a> Face<'a> {
                 return Err(invalid("simple widths"));
             }
             for (i, o) in widths.iter().enumerate() {
-                self.widths
-                    .insert(first as u16 + i as u16, doc.dereference(o).as_f64()? as f32);
+                let width = doc.dereference(o).as_f64()? as f32;
+                simple.glyphs[first as usize + i].width = Some(width);
             }
         }
+        self.simple = Some(simple);
         Ok(())
-    }
-    fn populate(&mut self, encoding: Encoding, standard: Option<StandardFont>) {
-        for b in 0..=255u8 {
-            let mut text = String::new();
-            if let Some(name) = self.names.get(&b) {
-                glyph_name_to_unicode(name, GlyphList::Agl, &mut text);
-            } else {
-                if let Some(c) = encoding.to_char(b) {
-                    text.push(c);
-                }
-                if let Some(name) = encoding.glyph_name(b) {
-                    self.names.insert(b, name.into());
-                }
-            }
-            if let Some(f) = standard {
-                let byte = if f.is_symbolic() {
-                    b
-                } else {
-                    text.chars()
-                        .next()
-                        .and_then(|c| Encoding::WinAnsi.code_for_char(c))
-                        .unwrap_or(b)
-                };
-                self.widths.insert(b.into(), f32::from(f.width(byte)));
-            }
-            if !text.is_empty() {
-                self.unicode.unicode.insert((1, b.into()), text);
-            }
-        }
     }
     fn cid_widths(
         &mut self,
@@ -296,6 +342,7 @@ impl<'a> Face<'a> {
         let mut iter = w.as_array()?.iter();
         for _ in 0..=65536 {
             let Some(first) = iter.next() else {
+                self.widths.finish();
                 return Ok(());
             };
             let first = u16::try_from(first.as_i64()?).map_err(|_| invalid("first CID"))?;
@@ -321,8 +368,8 @@ impl<'a> Face<'a> {
                 } else {
                     &next.as_array()?[i]
                 };
-                self.widths
-                    .insert(first + i as u16, doc.dereference(value).as_f64()? as f32);
+                let width = doc.dereference(value).as_f64()? as f32;
+                self.widths.push(first + i as u16, width);
             }
         }
         Err(Error::Limit("width runs"))
@@ -351,6 +398,14 @@ impl<'a> Face<'a> {
         }
         (x <= ORIGIN_EM_MAX * size).then_some(last)
     }
+    /// A width in ems, from a width in thousandths when the font has one.
+    fn em(&self, width: Option<f32>) -> Result<f32> {
+        let em = width.unwrap_or(self.default) / 1000.;
+        if !em.is_finite() {
+            return Err(invalid("glyph width"));
+        }
+        Ok(em)
+    }
     pub(super) fn symbol(&self, bytes: &[u8]) -> Result<Symbol<'_>> {
         if let Some((widths, table)) = self.builtin {
             let byte = bytes[0];
@@ -361,6 +416,18 @@ impl<'a> Face<'a> {
                 code: byte.into(),
                 text: SymbolText::Borrowed(&glyph.text),
                 width: widths[usize::from(metric)],
+                gid: None,
+                name: glyph.name,
+            });
+        }
+        if let Some(simple) = &self.simple {
+            let byte = bytes[0];
+            let glyph = &simple.glyphs[usize::from(byte)];
+            return Ok(Symbol {
+                len: 1,
+                code: byte.into(),
+                text: SymbolText::Borrowed(simple.texts.get(glyph.text)),
+                width: self.em(glyph.width)?,
                 gid: None,
                 name: glyph.name,
             });
@@ -383,8 +450,8 @@ impl<'a> Face<'a> {
         } else {
             self.composite.then_some(cid)
         };
-        let text = if let Some(s) = self.unicode.unicode.get(&key) {
-            SymbolText::Borrowed(s.as_str())
+        let text = if let Some(s) = self.unicode.text(key) {
+            SymbolText::Borrowed(s)
         } else if self.utf16_codes {
             decode_utf16_code(key)
         } else if let Some(table) = self.cid_unicode {
@@ -395,17 +462,14 @@ impl<'a> Face<'a> {
         } else {
             SymbolText::Borrowed("")
         };
-        let width = self.widths.get(&cid).copied().unwrap_or(self.default) / 1000.;
-        if !width.is_finite() {
-            return Err(invalid("glyph width"));
-        }
+        let width = self.em(self.widths.get(cid))?;
         Ok(Symbol {
             len: key.0,
             code: key.1,
             text,
             width,
             gid,
-            name: self.names.get(&(cid as u8)).map(String::as_str),
+            name: None,
         })
     }
     pub(super) fn symbol_lossy(&self, bytes: &[u8]) -> (Symbol<'_>, bool) {

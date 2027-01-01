@@ -9,24 +9,32 @@
 //! | bits   | meaning                                                         |
 //! |--------|-----------------------------------------------------------------|
 //! | 0..6   | input bits to consume: the code plus, for a length or distance, |
-//! |        | its extra bits; for a literal pair, both codes                  |
+//! |        | its extra bits; for two symbols in one entry, both codes        |
+//! | 6      | [`LITERAL_LENGTH`]: a literal and the length after it           |
 //! | 7      | [`DOUBLE_LITERAL`]: the entry holds two literals                |
-//! | 8..12  | code length alone (literal, length, distance; the first code    |
-//! |        | of a literal pair), or subtable index width                     |
+//! | 8..12  | length of the code, or of both, without extra bits; or subtable |
+//! |        | index width                                                     |
 //! | 12     | [`INVALID`]: code not assigned, or reserved symbol              |
 //! | 13     | [`END_OF_BLOCK`]                                                |
 //! | 14     | [`SUBTABLE`]: value is the subtable offset                      |
 //! | 15     | [`LITERAL`]: value is the literal byte                          |
-//! | 16..32 | value: literal (a pair: first in 16..24, second in 24..32),     |
-//! |        | length/distance base, code-length symbol, subtable offset       |
+//! | 16..32 | value: distance base, code-length symbol or subtable offset; of |
+//! |        | a literal/length entry 16..24 hold the literal or the first of  |
+//! |        | two, and 24..32 the second, or the length base less 3           |
 //!
 //! Consuming a whole length or distance (code and extra bits) is then one
 //! shift by the low byte, and the extra bits are read from the bits saved
 //! before it, off the decoder's critical path (see [`extra_bits`]).
+//!
+//! An entry holds two symbols where both codes fit in the primary index
+//! together. Most literals come in runs that end with a match, so that many
+//! symbols take half a look-up, and the decoder has to guess less often what
+//! comes next.
 
 use crate::InflateError;
 use crate::tables::{
     CODE_LENGTH_MAX, DIST_BASE, DIST_EXTRA, END_OF_BLOCK as EOB_SYMBOL, LENGTH_BASE, LENGTH_EXTRA,
+    LITLEN_SYMBOL_COUNT, MATCH_LENGTH_MIN,
 };
 
 /// Entry flag: the code is unassigned or maps to a reserved symbol.
@@ -37,9 +45,10 @@ pub(super) const END_OF_BLOCK: u32 = 1 << 13;
 pub(super) const SUBTABLE: u32 = 1 << 14;
 /// Entry flag: literal byte.
 pub(super) const LITERAL: u32 = 1 << 15;
-/// Entry flag, with [`LITERAL`]: two consecutive literal codes that fit in
-/// the primary index together, decoded with one lookup.
+/// Entry flag, with [`LITERAL`]: two literals.
 pub(super) const DOUBLE_LITERAL: u32 = 1 << 7;
+/// Entry flag, without [`LITERAL`]: a literal and then a length.
+pub(super) const LITERAL_LENGTH: u32 = 1 << 6;
 /// Mask of the consumed-bits field.
 const ENTRY_LEN_MASK: u32 = 0x3f;
 
@@ -57,7 +66,7 @@ const ALPHABET_SIZE_MAX: usize = 288;
 // The entry layout above: the consumed-bit count fits in bits 0..8, a code
 // length or subtable width in bits 8..12, and every value in bits 16..32.
 const _: () = assert!(CODE_LENGTH_MAX + 13 <= ENTRY_LEN_MASK);
-const _: () = assert!(DOUBLE_LITERAL > ENTRY_LEN_MASK && DOUBLE_LITERAL < 1 << 8);
+const _: () = assert!(LITERAL_LENGTH > ENTRY_LEN_MASK && DOUBLE_LITERAL < 1 << 8);
 const _: () = assert!(CODE_LENGTH_MAX <= 0xf);
 const _: () = assert!(INVALID | END_OF_BLOCK | SUBTABLE | LITERAL == 0xf000);
 const _: () = assert!(LITLEN_TABLE_BITS <= CODE_LENGTH_MAX);
@@ -81,13 +90,6 @@ pub(super) const fn entry_len(entry: u32) -> u32 {
     entry & ENTRY_LEN_MASK
 }
 
-/// Bits of the first code of a [`DOUBLE_LITERAL`] entry (or of any primary
-/// literal entry).
-#[inline]
-pub(super) const fn first_code_len(entry: u32) -> u32 {
-    (entry >> 8) & 0xf
-}
-
 /// Subtable index width of a [`SUBTABLE`] pointer entry.
 #[inline]
 const fn entry_sub_bits(entry: u32) -> u32 {
@@ -98,9 +100,16 @@ const fn entry_sub_bits(entry: u32) -> u32 {
 /// `saved`, the input bits as they were before the entry was consumed.
 #[inline(always)]
 pub(super) const fn extra_bits(entry: u32, saved: u64) -> usize {
-    let code_len = (entry >> 8) & 0xf;
-    let total = entry_len(entry);
-    ((saved & ((1u64 << total) - 1)) >> code_len) as usize
+    debug_assert!(entry & (INVALID | END_OF_BLOCK | SUBTABLE | LITERAL) == 0);
+    // Shifts look at the low six bits only, so neither count needs a mask.
+    let low = saved & !u64::MAX.wrapping_shl(entry);
+    low.wrapping_shr(entry >> 8) as usize
+}
+
+/// The match length of a length `entry`, with its extra bits from `saved`.
+#[inline(always)]
+pub(super) const fn match_length(entry: u32, saved: u64) -> usize {
+    (entry >> 24) as usize + MATCH_LENGTH_MIN + extra_bits(entry, saved)
 }
 
 /// Value field of an entry.
@@ -116,6 +125,8 @@ pub(super) struct DecodeTable<const N: usize> {
     primary: [u32; N],
     /// All subtables, concatenated.
     sub: Vec<u32>,
+    /// Code lengths of the literals, in a literal/length table.
+    literal_lengths: [u8; EOB_SYMBOL],
 }
 
 /// Literal/length table.
@@ -134,7 +145,20 @@ impl<const N: usize> DecodeTable<N> {
         Self {
             primary: [INVALID; N],
             sub: Vec::new(),
+            literal_lengths: [0; EOB_SYMBOL],
         }
+    }
+
+    /// Like [`Self::decode`] in a literal/length table, for one symbol: of an
+    /// entry that holds two, gives the first.
+    pub(super) fn decode_one(&self, peek: u64) -> u32 {
+        let entry = self.decode(peek);
+        if entry & (DOUBLE_LITERAL | LITERAL_LENGTH) == 0 {
+            return entry;
+        }
+        let literal = entry_value(entry) & 0xff;
+        let len = u32::from(self.literal_lengths[literal as usize]);
+        LITERAL | literal << 16 | (len * ONE_BIT)
     }
 
     /// Looks up the entry for the next input bits, following a subtable
@@ -180,97 +204,169 @@ impl<const N: usize> DecodeTable<N> {
     /// decode to [`INVALID`] entries, which the decoder reports if hit.
     pub(super) fn build(&mut self, lengths: &[u8], alphabet: Alphabet) -> Result<(), InflateError> {
         assert!(lengths.len() <= ALPHABET_SIZE_MAX);
-        let count = count_lengths(lengths, alphabet)?;
+        let (count, complete) = count_lengths(lengths, alphabet)?;
         let (sorted, total) = canonical_order(lengths, &count);
         assert!(total <= lengths.len());
-
-        let bits = Self::BITS;
-        self.primary.fill(INVALID);
+        let sorted = &sorted[..total];
         self.sub.clear();
-
-        let mut remaining = count;
-        let mut code: u32 = 0;
-        let mut len: u32 = 1;
-        let mut sub_prefix = u32::MAX;
-        let mut sub_offset = 0usize;
-        let mut sub_bits = 0u32;
-        for &symbol in &sorted[..total] {
-            let symbol_len = u32::from(lengths[usize::from(symbol)]);
-            if symbol_len > len {
-                code <<= symbol_len - len;
-                len = symbol_len;
-            }
-            let (leaf, extra) = leaf_entry(alphabet, usize::from(symbol));
-            if len <= bits {
-                let start = reverse(code, len) as usize;
-                let leaf = leaf | len << 8 | (len + extra);
-                for slot in self.primary.iter_mut().skip(start).step_by(1 << len) {
-                    *slot = leaf;
-                }
-            } else {
-                let prefix = code >> (len - bits);
-                if prefix != sub_prefix {
-                    sub_prefix = prefix;
-                    sub_bits = subtable_bits(&remaining, len, bits);
-                    sub_offset = self.sub.len();
-                    self.sub.resize(sub_offset + (1 << sub_bits), INVALID);
-                    let pointer = SUBTABLE | ((sub_offset as u32) << 16) | (sub_bits << 8) | bits;
-                    self.primary[reverse(prefix, bits) as usize] = pointer;
-                }
-                let tail_len = len - bits;
-                let tail = code & ((1 << tail_len) - 1);
-                let start = reverse(tail, tail_len) as usize;
-                let leaf = leaf | tail_len << 8 | (tail_len + extra);
-                let sub = &mut self.sub[sub_offset..sub_offset + (1 << sub_bits)];
-                for slot in sub.iter_mut().skip(start).step_by(1 << tail_len) {
-                    *slot = leaf;
-                }
-            }
-            remaining[len as usize] -= 1;
-            code += 1;
-        }
-        // Every symbol of every length was placed exactly once.
-        assert!(remaining.iter().all(|&n| n == 0));
         if alphabet == Alphabet::LitLen {
-            self.pair_literals();
+            self.literal_lengths.copy_from_slice(&lengths[..EOB_SYMBOL]);
+        }
+        if complete {
+            self.fill(sorted, &count, alphabet);
+        } else {
+            // No code, or one of one bit.
+            self.primary.fill(INVALID);
+            if let Some(&symbol) = sorted.first() {
+                let entry = alphabet.leaves()[usize::from(symbol)] + ONE_BIT;
+                for slot in self.primary.iter_mut().step_by(2) {
+                    *slot = entry;
+                }
+            }
         }
         Ok(())
     }
 
-    /// Turns each primary literal entry whose code leaves room in the index
-    /// for the whole code of a following literal into a
-    /// [`DOUBLE_LITERAL`] entry, so the decoder emits both with one lookup.
+    /// Fills the table for a complete code with the symbols in `sorted`
+    /// order, `count` of each length.
     ///
-    /// The bits after a first code of `n` bits are the index shifted right
-    /// by `n`; the entry found there is exact when its code fits in the
-    /// `BITS - n` bits that are known. Indices are visited downwards, and
-    /// `index >> n` is smaller than `index` (or equal for index 0), so the
-    /// entry looked up is always a single, not-yet-paired one.
-    fn pair_literals(&mut self) {
-        let bits = Self::BITS;
-        for index in (0..N).rev() {
-            let first = self.primary[index];
-            let first_len = entry_len(first);
-            if first & (LITERAL | DOUBLE_LITERAL) != LITERAL || first_len >= bits {
+    /// The table grows with the code length: with all codes of up to `n` bits
+    /// placed in its first `2^n` slots, a copy of them makes the table for one
+    /// more bit, in which the codes of `n + 1` bits then take their slots. So
+    /// each code is written once, and copies do the rest. Slots that no code
+    /// took yet hold what an earlier table left there, and each gets a code or
+    /// a pointer in the end, as the code is complete.
+    fn fill(&mut self, sorted: &[u16], count: &[u16; 16], alphabet: Alphabet) {
+        let leaves = alphabet.leaves();
+        // The codes, last bit first as the input has them, in `sorted` order.
+        let mut codes = [0u16; ALPHABET_SIZE_MAX];
+        // Where the codes of each length start.
+        let mut starts = [0usize; 17];
+        let mut code = 0u32;
+        for len in 1..=Self::BITS {
+            let half = 1usize << (len - 1);
+            self.primary.copy_within(..half, half);
+            let start = starts[len as usize];
+            let end = start + usize::from(count[len as usize]);
+            starts[len as usize + 1] = end;
+            for (&symbol, place) in sorted[start..end].iter().zip(&mut codes[start..end]) {
+                self.primary[code as usize] = leaves[usize::from(symbol)] + len * ONE_BIT;
+                *place = code as u16;
+                code = next_code(code, len);
+            }
+            if alphabet == Alphabet::LitLen {
+                self.fill_pairs(len, sorted, &codes, &starts);
+            }
+        }
+        self.fill_subtables(sorted, count, starts[Self::BITS as usize + 1], code, leaves);
+    }
+
+    /// Writes the entries of a literal and a literal or length after it whose
+    /// codes have `total` bits together.
+    fn fill_pairs(
+        &mut self,
+        total: u32,
+        sorted: &[u16],
+        codes: &[u16; ALPHABET_SIZE_MAX],
+        starts: &[usize; 17],
+    ) {
+        for first_len in 1..total {
+            let firsts = starts[first_len as usize]..starts[first_len as usize + 1];
+            let second_len = (total - first_len) as usize;
+            let seconds = starts[second_len]..starts[second_len + 1];
+            if firsts.is_empty() || seconds.is_empty() {
                 continue;
             }
-            let second = self.primary[index >> first_len];
-            let total_len = first_len + entry_len(second);
-            if second & (LITERAL | DOUBLE_LITERAL) != LITERAL || total_len > bits {
-                continue;
+            for (&first, &first_code) in sorted[firsts.clone()].iter().zip(&codes[firsts]) {
+                // Literals come first among the codes of a length.
+                if usize::from(first) >= EOB_SYMBOL {
+                    break;
+                }
+                let first = u32::from(first) << 16 | (total * ONE_BIT);
+                let seconds = sorted[seconds.clone()].iter().zip(&codes[seconds.clone()]);
+                for (&second, &second_code) in seconds {
+                    let second = LITLEN_SECONDS[usize::from(second)];
+                    // Nothing pairs with the end of a block.
+                    if second != 0 {
+                        let index = usize::from(first_code) | usize::from(second_code) << first_len;
+                        self.primary[index & (N - 1)] = first + second;
+                    }
+                }
             }
-            debug_assert!(entry_value(first) < 256 && entry_value(second) < 256);
-            let pair = entry_value(first) | entry_value(second) << 8;
-            self.primary[index] =
-                LITERAL | DOUBLE_LITERAL | pair << 16 | first_len << 8 | total_len;
         }
     }
+
+    /// Places the codes longer than the primary index, which begin at `next`
+    /// in `sorted` with `code`.
+    fn fill_subtables(
+        &mut self,
+        sorted: &[u16],
+        count: &[u16; 16],
+        next: usize,
+        mut code: u32,
+        leaves: &[u32; ALPHABET_SIZE_MAX],
+    ) {
+        let mut remaining = *count;
+        let mut next = next;
+        let mut prefix = u32::MAX;
+        let mut offset = 0usize;
+        let mut sub_bits = 0u32;
+        for len in Self::BITS + 1..=CODE_LENGTH_MAX {
+            let tail_len = len - Self::BITS;
+            for _ in 0..count[len as usize] {
+                if code & (N as u32 - 1) != prefix {
+                    prefix = code & (N as u32 - 1);
+                    sub_bits = subtable_bits(&remaining, len, Self::BITS);
+                    offset = self.sub.len();
+                    self.sub.resize(offset + (1 << sub_bits), INVALID);
+                    self.primary[prefix as usize] =
+                        SUBTABLE | (offset as u32) << 16 | sub_bits << 8 | Self::BITS;
+                }
+                // Leaves count their own bits only; `subtable_entry` adds the
+                // primary ones.
+                let leaf = leaves[usize::from(sorted[next])] + tail_len * ONE_BIT;
+                let start = (code >> Self::BITS) as usize;
+                for slot in self.sub[offset..]
+                    .iter_mut()
+                    .skip(start)
+                    .step_by(1 << tail_len)
+                {
+                    *slot = leaf;
+                }
+                remaining[len as usize] -= 1;
+                next += 1;
+                code = next_code(code, len);
+            }
+        }
+        debug_assert_eq!(next, sorted.len());
+        debug_assert!(offset + (1 << sub_bits) >= self.sub.len());
+    }
+}
+
+/// What one bit of a code adds to an entry: to the bits to consume and to the
+/// length of the code.
+const ONE_BIT: u32 = 0x101;
+
+/// The code after `code` among the codes of `len` bits, both with the last bit
+/// first: a count whose lowest bit is the highest. 0 after the last one. A
+/// longer code starts with the same bits, so that the first code of a greater
+/// length is the one that would come next of a smaller one.
+#[inline]
+const fn next_code(code: u32, len: u32) -> u32 {
+    debug_assert!(len >= 1 && len <= CODE_LENGTH_MAX && code >> len == 0);
+    let zeros = !code & ((1 << len) - 1);
+    if zeros == 0 {
+        return 0;
+    }
+    let highest = 1 << zeros.ilog2();
+    code & (highest - 1) | highest
 }
 
 /// Counts the codes of each length in `lengths` (index 0 is left at zero)
 /// and checks that they form a usable code: no length above the maximum,
-/// not over-subscribed, and complete unless `alphabet` allows otherwise.
-fn count_lengths(lengths: &[u8], alphabet: Alphabet) -> Result<[u16; 16], InflateError> {
+/// not over-subscribed, and complete unless `alphabet` allows otherwise. Also
+/// returns whether it is complete.
+fn count_lengths(lengths: &[u8], alphabet: Alphabet) -> Result<([u16; 16], bool), InflateError> {
     let mut count = [0u16; 16];
     for &len in lengths {
         let len = usize::from(len);
@@ -292,7 +388,7 @@ fn count_lengths(lengths: &[u8], alphabet: Alphabet) -> Result<[u16; 16], Inflat
     if left > 0 && !incomplete_allowed(&count, alphabet) {
         return Err(InflateError::InvalidHuffmanTable);
     }
-    Ok(count)
+    Ok((count, left == 0))
 }
 
 /// The used symbols of `lengths` sorted by (length, symbol), which is the
@@ -343,38 +439,192 @@ fn subtable_bits(remaining: &[u16; 16], len: u32, primary_bits: u32) -> u32 {
     sub_bits
 }
 
-/// Reverses the low `len` bits of `code` (`1 <= len <= 15`).
-#[inline]
-const fn reverse(code: u32, len: u32) -> u32 {
-    debug_assert!(len >= 1 && len <= CODE_LENGTH_MAX);
-    code.reverse_bits() >> (32 - len)
+impl Alphabet {
+    /// The entry of each symbol, without the length of its code.
+    const fn leaves(self) -> &'static [u32; ALPHABET_SIZE_MAX] {
+        static LITLEN: [u32; ALPHABET_SIZE_MAX] = leaves(Alphabet::LitLen);
+        static DIST: [u32; ALPHABET_SIZE_MAX] = leaves(Alphabet::Dist);
+        static CODELEN: [u32; ALPHABET_SIZE_MAX] = leaves(Alphabet::CodeLen);
+        match self {
+            Self::LitLen => &LITLEN,
+            Self::Dist => &DIST,
+            Self::CodeLen => &CODELEN,
+        }
+    }
 }
 
-/// Entry (without its length fields) describing `symbol` of `alphabet`,
-/// and the number of extra bits that follow the symbol's code.
-fn leaf_entry(alphabet: Alphabet, symbol: usize) -> (u32, u32) {
+const fn leaves(alphabet: Alphabet) -> [u32; ALPHABET_SIZE_MAX] {
+    let mut leaves = [INVALID; ALPHABET_SIZE_MAX];
+    let mut symbol = 0;
+    while symbol < ALPHABET_SIZE_MAX {
+        leaves[symbol] = leaf_entry(alphabet, symbol);
+        symbol += 1;
+    }
+    leaves
+}
+
+/// What a literal/length symbol that comes second in an entry adds to it, or
+/// 0 if it can't be there.
+static LITLEN_SECONDS: [u32; ALPHABET_SIZE_MAX] = {
+    let mut seconds = [0; ALPHABET_SIZE_MAX];
+    let mut symbol = 0;
+    while symbol < LITLEN_SYMBOL_COUNT {
+        if symbol < EOB_SYMBOL {
+            seconds[symbol] = LITERAL | DOUBLE_LITERAL | (symbol as u32) << 24;
+        } else if symbol > EOB_SYMBOL {
+            seconds[symbol] = leaf_entry(Alphabet::LitLen, symbol) | LITERAL_LENGTH;
+        }
+        symbol += 1;
+    }
+    seconds
+};
+
+/// Entry (without the length of the code) describing `symbol` of `alphabet`.
+/// The bits to consume hold the number of extra bits.
+const fn leaf_entry(alphabet: Alphabet, symbol: usize) -> u32 {
     match alphabet {
-        Alphabet::CodeLen => ((symbol as u32) << 16, 0),
+        Alphabet::CodeLen => (symbol as u32) << 16,
         Alphabet::LitLen => {
             if symbol < EOB_SYMBOL {
-                (LITERAL | ((symbol as u32) << 16), 0)
+                LITERAL | (symbol as u32) << 16
             } else if symbol == EOB_SYMBOL {
-                (END_OF_BLOCK, 0)
-            } else if let (Some(&base), Some(&extra)) = (
-                LENGTH_BASE.get(symbol - 257),
-                LENGTH_EXTRA.get(symbol - 257),
-            ) {
-                (u32::from(base) << 16, u32::from(extra))
+                END_OF_BLOCK
+            } else if symbol < LITLEN_SYMBOL_COUNT {
+                let base = LENGTH_BASE[symbol - EOB_SYMBOL - 1] as u32;
+                (base - MATCH_LENGTH_MIN as u32) << 24
+                    | LENGTH_EXTRA[symbol - EOB_SYMBOL - 1] as u32
             } else {
-                (INVALID, 0)
+                INVALID
             }
         }
         Alphabet::Dist => {
-            if let (Some(&base), Some(&extra)) = (DIST_BASE.get(symbol), DIST_EXTRA.get(symbol)) {
-                (u32::from(base) << 16, u32::from(extra))
+            if symbol < DIST_BASE.len() {
+                (DIST_BASE[symbol] as u32) << 16 | DIST_EXTRA[symbol] as u32
             } else {
-                (INVALID, 0)
+                INVALID
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_data::Rng;
+
+    /// Lengths of a random complete code for `count` of `size` symbols.
+    fn random_code(rng: &mut Rng, size: usize, count: usize) -> Vec<u8> {
+        let mut leaves = vec![1u8, 1];
+        while leaves.len() < count {
+            let at = rng.below(leaves.len());
+            if u32::from(leaves[at]) < CODE_LENGTH_MAX {
+                leaves[at] += 1;
+                leaves.push(leaves[at]);
+            }
+        }
+        let mut lengths = vec![0; size];
+        for len in leaves {
+            let mut symbol = rng.below(size);
+            while lengths[symbol] != 0 {
+                symbol = (symbol + 1) % size;
+            }
+            lengths[symbol] = len;
+        }
+        lengths
+    }
+
+    /// The symbol that `peek` begins with and the length of its code, found
+    /// bit by bit as RFC 1951 describes the codes.
+    fn slow_decode(lengths: &[u8], peek: u64) -> Option<(usize, u32)> {
+        let (mut code, mut first) = (0u32, 0u32);
+        for len in 1..=CODE_LENGTH_MAX {
+            code = code << 1 | (peek >> (len - 1) & 1) as u32;
+            let mut of_len = (0..lengths.len()).filter(|&s| u32::from(lengths[s]) == len);
+            let count = of_len.clone().count() as u32;
+            if code < first + count {
+                return of_len.nth((code - first) as usize).map(|s| (s, len));
+            }
+            first = (first + count) << 1;
+        }
+        None
+    }
+
+    #[test]
+    fn entries_hold_the_symbols_that_the_code_gives() {
+        let mut rng = Rng::new(0x7AB1E);
+        let mut litlen = LitLenTable::new();
+        for count in [2, 3, 20, 120, 286, 2, 288] {
+            let size = if count == 288 {
+                288
+            } else {
+                LITLEN_SYMBOL_COUNT
+            };
+            let lengths = random_code(&mut rng, size, count);
+            assert!(litlen.build(&lengths, Alphabet::LitLen).is_ok());
+            let (mut pairs, mut fused) = (0, 0);
+            for peek in 0..1u64 << CODE_LENGTH_MAX {
+                let (symbol, len) = slow_decode(&lengths, peek).unwrap_or((usize::MAX, 0));
+                let single = leaf_entry(Alphabet::LitLen, symbol) + len * ONE_BIT;
+                assert_eq!(litlen.decode_one(peek), single);
+                let entry = litlen.decode(peek);
+                let second = slow_decode(&lengths, peek >> len).filter(|&(second, more)| {
+                    symbol < EOB_SYMBOL
+                        && len + more <= LITLEN_TABLE_BITS
+                        && second != EOB_SYMBOL
+                        && second < LITLEN_SYMBOL_COUNT
+                });
+                let Some((second, more)) = second else {
+                    assert_eq!(entry, single);
+                    continue;
+                };
+                assert_eq!(entry_value(entry) & 0xff, symbol as u32);
+                assert_eq!(entry >> 8 & 0xf, len + more);
+                if second < EOB_SYMBOL {
+                    pairs += 1;
+                    assert_eq!(
+                        entry & (LITERAL | DOUBLE_LITERAL | LITERAL_LENGTH),
+                        LITERAL | DOUBLE_LITERAL
+                    );
+                    assert_eq!(entry >> 24, second as u32);
+                    assert_eq!(entry_len(entry), len + more);
+                } else {
+                    fused += 1;
+                    assert_eq!(
+                        entry & (LITERAL | DOUBLE_LITERAL | LITERAL_LENGTH),
+                        LITERAL_LENGTH
+                    );
+                    let length = leaf_entry(Alphabet::LitLen, second);
+                    assert_eq!(entry >> 24, length >> 24);
+                    assert_eq!(entry_len(entry), len + more + entry_len(length));
+                }
+            }
+            assert!(count < 20 || pairs > 0 && fused > 0);
+        }
+    }
+
+    #[test]
+    fn distance_entries_hold_the_symbols_that_the_code_gives() {
+        let mut rng = Rng::new(0xD157);
+        let mut dist = DistTable::new();
+        for count in [30, 2, 7, 18, 30] {
+            let lengths = random_code(&mut rng, 30, count);
+            assert!(dist.build(&lengths, Alphabet::Dist).is_ok());
+            for peek in 0..1u64 << CODE_LENGTH_MAX {
+                let (symbol, len) = slow_decode(&lengths, peek).unwrap_or((usize::MAX, 0));
+                let expected = leaf_entry(Alphabet::Dist, symbol) + len * ONE_BIT;
+                assert_eq!(dist.decode(peek), expected);
+            }
+        }
+        // One code of one bit, and none.
+        let mut lengths = [0; 30];
+        lengths[4] = 1;
+        assert!(dist.build(&lengths, Alphabet::Dist).is_ok());
+        let four = leaf_entry(Alphabet::Dist, 4) + ONE_BIT;
+        assert_eq!(
+            [dist.decode(0), dist.decode(1), dist.decode(6)],
+            [four, INVALID, four]
+        );
+        assert!(dist.build(&[0; 30], Alphabet::Dist).is_ok());
+        assert_eq!(dist.decode(0), INVALID);
     }
 }

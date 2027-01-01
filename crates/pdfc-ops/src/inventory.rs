@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use pdfc_core::{Document, Object, ObjectId};
+use pdfc_core::{Document, IdSet, Object, ObjectId};
 
 use crate::attach::page_annotations;
 use crate::doc::inherited;
@@ -66,7 +66,7 @@ fn resource_dicts<'s, 'a>(
     page: ObjectId,
 ) -> Vec<&'s pdfc_core::Dictionary<'a>> {
     let mut out = Vec::new();
-    let mut seen_forms: HashSet<ObjectId> = HashSet::new();
+    let mut seen_forms: IdSet = IdSet::default();
     let Some(root) = inherited(document, page, b"Resources")
         .and_then(|r| document.dereference(r).as_dict().ok())
     else {

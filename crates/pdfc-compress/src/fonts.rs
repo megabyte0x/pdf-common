@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pdfc_content::{Context, Event, Page};
+use pdfc_content::{Context, Event};
 use pdfc_core::{Dictionary, Document, Object, ObjectId, Stream};
 use pdfc_encoding::pdf::{BuiltinEncoding, GlyphList, glyph_name_to_unicode};
 use pdfc_font::{Font, GlyphId, Limits, SubsetFormat, SubsetOptions, pdf_flags};
@@ -521,12 +521,13 @@ pub(crate) fn optimise_fonts(
         };
 
         let mut skipped_reason = None;
-        for index in 0..page_ids.len() {
-            let Ok(page) = Page::new(pdf, (index + 1) as u32) else {
+        let mut reader = pdfc_text::TextReader::new(pdf);
+        for number in 1..=reader.page_count() {
+            let Ok(page) = reader.page(number) else {
                 skipped_reason = Some("unsupported page content");
                 break;
             };
-            match pdfc_text::interpret(&page, &mut collector) {
+            match reader.interpret(&page, &mut collector) {
                 Ok(()) => {}
                 Err(pdfc_core::Error::Limit("font glyph walk")) => {
                     return Err(Error::Limit("font glyph walk"));

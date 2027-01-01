@@ -5,6 +5,8 @@ mod cmaps;
 mod content;
 mod font;
 mod navigation;
+mod reader;
+mod table;
 pub use annotations::{
     ANNOTATION_STRING_BYTES_MAX, ANNOTATIONS_MAX, Annotation, AnnotationList, LinkTarget,
     QUAD_POINTS_MAX, annotations,
@@ -14,12 +16,13 @@ pub use content::{
     ExtractReport, ReadingOrder, TextContent, TextItem, TextOptions, UNMAPPED_CODES_MAX, Unmapped,
     text_content,
 };
-use font::Face;
 pub use navigation::{Destination, Outline, destination, outlines};
 use pdfc_content::{Context, Event, Page, invalid, matrix, numbers};
 use pdfc_core::{Dictionary, Document, Error, Object, Result, Stream, content::Operation};
 use pdfc_encoding::pdf::decode_text_string;
 use pdfc_raster::{Point, Transform};
+pub use reader::TextReader;
+use reader::{FONT_ENTRIES_MAX, Faces};
 
 const MAX_MARK_DEPTH: usize = 64;
 const MAX_MARK_SPANS: u32 = 250_000;
@@ -137,33 +140,38 @@ impl Position {
         self.text = Transform::translate(x, 0.).then(self.text);
     }
 }
-struct Interpreter<'a, S> {
+struct Interpreter<'a, 'f, S> {
     lines: fn(&mut S) -> Option<&mut Lines>,
     lossy: bool,
     style: Style,
     pos: Position,
-    fonts: Vec<(&'a Dictionary<'a>, Face<'a>)>,
+    faces: &'f mut Faces<'a>,
+    /// The page's fonts and their positions in `faces`.
+    fonts: Vec<(&'a Dictionary<'a>, usize)>,
     entries: u32,
     glyphs: u32,
     bytes: usize,
 }
-impl<'a, S: Sink> Interpreter<'a, S> {
+impl<'a, S: Sink> Interpreter<'a, '_, S> {
     fn select(&mut self, ctx: Context<'a>, name: &[u8], size: f32) -> Result<()> {
         let d = ctx
             .resource(b"Font", name)
             .ok_or(invalid("unresolved font"))?
             .as_dict()?;
-        let id = if let Some(i) = self.fonts.iter().position(|(key, _)| std::ptr::eq(*key, d)) {
-            i
+        let known = self.fonts.iter().find(|(key, _)| std::ptr::eq(*key, d));
+        let position = if let Some(&(_, position)) = known {
+            position
         } else {
             if self.fonts.len() >= 64 {
                 return Err(Error::Limit("fonts"));
             }
-            self.fonts
-                .push((d, Face::read(ctx.doc, d, &mut self.entries, self.lossy)?));
-            self.fonts.len() - 1
+            let position = self
+                .faces
+                .select(ctx.doc, d, &mut self.entries, self.lossy)?;
+            self.fonts.push((d, position));
+            position
         };
-        self.style.font = Some(id);
+        self.style.font = Some(position);
         self.style.size = size;
         Ok(())
     }
@@ -172,7 +180,7 @@ impl<'a, S: Sink> Interpreter<'a, S> {
         if !self.pos.active {
             return Err(invalid("text outside BT"));
         }
-        let font = &self.fonts[s.font.ok_or(invalid("no font selected"))?].1;
+        let font = self.faces.get(s.font.ok_or(invalid("no font selected"))?);
         let t = self.pos.text;
         if let Some(lines) = (self.lines)(sink) {
             lines.set_font(font.base, s.size);
@@ -449,14 +457,16 @@ impl<'a, S: Sink> Interpreter<'a, S> {
 /// # Errors
 /// Rejects invalid state, unsupported fonts and excessive work.
 pub fn interpret(page: &Page<'_>, sink: &mut impl Sink) -> Result<()> {
-    run(page, sink, |_| None)
+    run(page, &mut Faces::default(), sink, |_| None)
 }
-pub(crate) fn run<S: Sink>(
-    page: &Page<'_>,
+pub(crate) fn run<'a, S: Sink>(
+    page: &Page<'a>,
+    faces: &mut Faces<'a>,
     sink: &mut S,
     lines: fn(&mut S) -> Option<&mut Lines>,
 ) -> Result<()> {
     let lossy = (lines)(sink).is_some_and(|l| l.lossy);
+    faces.start_page();
     let mut state = Interpreter {
         lines,
         lossy,
@@ -465,8 +475,9 @@ pub(crate) fn run<S: Sink>(
             ..Style::default()
         },
         pos: Position::reset(false),
+        faces,
         fonts: Vec::with_capacity(8),
-        entries: 131_072,
+        entries: FONT_ENTRIES_MAX,
         glyphs: 250_000,
         bytes: 4 << 20,
     };
@@ -561,6 +572,13 @@ pub fn extract_text(doc: &Document<'_>, page: u32) -> Result<String> {
 /// strings, unresolved character mappings outside `/ActualText` spans, invalid
 /// content and exceeded limits.
 pub fn extract_text_with(doc: &Document<'_>, page: u32, options: ExtractOptions) -> Result<String> {
+    lines_text(&Page::new(doc, page)?, &mut Faces::default(), options)
+}
+pub(crate) fn lines_text<'a>(
+    page: &Page<'a>,
+    faces: &mut Faces<'a>,
+    options: ExtractOptions,
+) -> Result<String> {
     let mut lines = Lines {
         text: String::with_capacity(1024),
         previous: None,
@@ -576,7 +594,7 @@ pub fn extract_text_with(doc: &Document<'_>, page: u32, options: ExtractOptions)
         current_font_name: String::new(),
         item_font: None,
     };
-    run(&Page::new(doc, page)?, &mut lines, |l| Some(l))?;
+    run(page, faces, &mut lines, |l| Some(l))?;
     Ok(lines.text)
 }
 pub(crate) struct ActualSpan {

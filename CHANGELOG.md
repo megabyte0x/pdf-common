@@ -10,6 +10,7 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 - **A package for JavaScript and TypeScript**, `pdf-common` on npm once it is published: merge, split, extract, rotate, crop, scale, fill in forms, encrypt, decrypt, compress, read text, draw pages and sign, in browsers and Node.js. See [its README](npm/README.md) and [how it came about](docs/NPM.md).
 - `pdfc-wasm` has exports for all of that, in five groups behind the features `pages` (on by default), `text`, `compress`, `render` and `sign`. They say in words what went wrong. The exports it had before are unchanged.
 - `pdfc_ops::boxes::page_sizes` reads the size of every page at once.
+- `pdfc_text::TextReader` reads the text of many pages of one document. It finds the pages and reads each font once, where the functions for one page do both at every call. Results and limits are the same.
 - `pdfc-view` works in WebAssembly modules without threads and clock, where it used to panic.
 
 ### Changed
@@ -30,8 +31,12 @@ Times on an x86-64 server core; other processors gain less or nothing where a li
 - `pdfc-crypto` checks signatures 1.7 to 4.5 times as fast. ECDSA and Ed25519 gained on every processor; RSA, P-256 and Ed448 gain more with the 52-bit integer instructions of AVX-512. Opening an RSA key takes a third of the time.
 - SHA-1 uses the SHA instructions of x86-64 processors (4.6 times as fast), and SHA-3 uses AVX-512 (1.7 times).
 - `pdfc-encoding` decodes short text strings, such as titles and field names, 1.4 to 3.4 times as fast, and up to 7 times with AVX-512.
+- `pdfc-encoding` decodes UTF-16 in other scripts than Latin up to twice as fast with AVX-512.
 - Files encrypted with RC4 or AES-128 open about twice as fast when they have many short streams. New in `pdfc-crypto` for this: `rc4::rc4_each` and `md5::digest_each` work on many messages at once.
+- `pdfc-flate` unpacks streams of real PDF files 1.35 to 1.45 times as fast. One look-up now often gives a literal and the match after it, and the tables are built in a fifth of the time.
 - `pdfc-flate` compresses at the default level up to 1.4 times as fast, and looks for the end of a block more often: streams of real PDF files come out 2 to 4% smaller, and an embedded font 14%. Text that repeats little else than words can be 3% larger than before at the same level.
+- Reading the text of whole files with the new `TextReader` takes about half the time over 200 real files, and less than a third for books of many pages.
+- Merging and splitting documents with many objects is up to 10% faster: looking up object ids and writing numbers cost less.
 - `pdfc-png` compresses screenshots 1.3 times as fast with AVX2, with the same result.
 - `pdfc-render` converts whole images at once: a page with pictures in several ICC color spaces renders six times as fast. In pictures with a table profile about 3 colors in 100,000 round one level the other way.
 - `pdfc-color` converts pixels through ICC profiles with lookup tables 1.6 times as fast, and 8-bit Lab pixels too. The last rounding step now compares with the exact boundary between two sRGB levels.

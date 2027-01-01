@@ -8,6 +8,8 @@ pub(crate) const DIST_SYMBOL_COUNT: usize = 30;
 pub(crate) const CODELEN_SYMBOL_COUNT: usize = 19;
 /// The end-of-block symbol.
 pub(crate) const END_OF_BLOCK: usize = 256;
+/// Shortest match DEFLATE can express.
+pub(crate) const MATCH_LENGTH_MIN: usize = 3;
 /// Longest match DEFLATE can express.
 pub(crate) const MATCH_LENGTH_MAX: usize = 258;
 /// Largest back-reference distance DEFLATE can express.
@@ -47,6 +49,7 @@ pub(crate) const DIST_EXTRA: [u8; 30] = [
 // decoder's table entries have room for.
 const _: () = assert!(END_OF_BLOCK + 1 + LENGTH_BASE.len() == LITLEN_SYMBOL_COUNT);
 const _: () = assert!(LENGTH_EXTRA.len() == LENGTH_BASE.len());
+const _: () = assert!(LENGTH_BASE[0] as usize == MATCH_LENGTH_MIN);
 const _: () = assert!(LENGTH_BASE[LENGTH_BASE.len() - 1] as usize == MATCH_LENGTH_MAX);
 const _: () = assert!(DIST_BASE.len() == DIST_SYMBOL_COUNT);
 const _: () = assert!(DIST_EXTRA.len() == DIST_SYMBOL_COUNT);

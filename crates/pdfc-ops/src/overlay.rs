@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use pdfc_core::{Document, Object, ObjectId};
+use pdfc_core::{Document, IdMap, Object, ObjectId};
 
 use crate::doc::{own_resources, page_list};
 use crate::error::{OpsResult, invalid};
@@ -172,8 +172,8 @@ pub fn overlay_pairs(
 
 /// How many of `pages` use each indirect dictionary of resources, and of
 /// `XObjects` in them.
-fn resource_users(document: &Document<'_>, pages: &[ObjectId]) -> HashMap<ObjectId, usize> {
-    let mut users: HashMap<ObjectId, usize> = HashMap::new();
+fn resource_users(document: &Document<'_>, pages: &[ObjectId]) -> IdMap<usize> {
+    let mut users: IdMap<usize> = IdMap::default();
     for &page in pages {
         let Some(resources) = document
             .get_dictionary(page)

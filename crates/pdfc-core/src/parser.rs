@@ -554,6 +554,9 @@ impl<'a> Parser<'a> {
         if !seen_dot && let Some(value) = parse_integer(text) {
             return Ok(Object::Integer(value));
         }
+        if let Some(value) = parse_short_real(text) {
+            return Ok(Object::Real(value));
+        }
         // Integers too large for i64 degrade to reals, as the spec permits.
         let text = std::str::from_utf8(text).map_err(|_| self.error("invalid number"))?;
         let normalized = text.strip_prefix('+').unwrap_or(text);
@@ -562,6 +565,43 @@ impl<'a> Parser<'a> {
             .map(Object::Real)
             .map_err(|_| self.error("invalid number"))
     }
+}
+
+/// Reads a decimal of up to 15 digits. Both the digits as a whole number and
+/// the power of ten are exact doubles then, so that their quotient is the double
+/// nearest to the decimal, as [`str::parse`] gives it.
+fn parse_short_real(text: &[u8]) -> Option<f64> {
+    const DIGITS_MAX: usize = 15;
+    const POWERS: [f64; DIGITS_MAX + 1] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
+    let (negative, number) = match text.split_first()? {
+        (b'-', rest) => (true, rest),
+        (b'+', rest) => (false, rest),
+        _ => (false, text),
+    };
+    // A point, too.
+    if number.len() > DIGITS_MAX + 1 {
+        return None;
+    }
+    let mut digits = 0u64;
+    let mut count = 0;
+    let mut whole = None;
+    for &byte in number {
+        if byte == b'.' {
+            whole = Some(count);
+        } else {
+            debug_assert!(byte.is_ascii_digit());
+            digits = digits * 10 + u64::from(byte - b'0');
+            count += 1;
+        }
+    }
+    let places = count - whole.unwrap_or(count);
+    if count > DIGITS_MAX {
+        return None;
+    }
+    let value = digits as f64 / POWERS[places];
+    Some(if negative { -value } else { value })
 }
 
 fn parse_integer(text: &[u8]) -> Option<i64> {
@@ -592,4 +632,46 @@ fn skip_whitespace_only(data: &[u8], mut pos: usize) -> usize {
         pos += 1;
     }
     pos
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_short_real;
+
+    #[test]
+    fn short_reals_read_as_the_standard_library_reads_them() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for round in 0..200_000 {
+            let len = 1 + round % 17;
+            let mut text: String = (0..len)
+                .map(|_| char::from(b'0' + (next() % 10) as u8))
+                .collect();
+            text.insert((next() % (len + 1)) as usize, '.');
+            if next().is_multiple_of(3) {
+                text.insert(0, '-');
+            }
+            let expected = text.parse::<f64>().map(f64::to_bits);
+            let got = parse_short_real(text.as_bytes()).map(f64::to_bits);
+            assert_eq!(got.is_some(), len <= 15, "{text}");
+            assert!(got.is_none_or(|got| expected == Ok(got)), "{text}");
+        }
+        for text in [
+            "+.5",
+            "-0",
+            "-.0",
+            "7.",
+            "000000000000000",
+            "123456789012345",
+        ] {
+            let expected = text.trim_start_matches('+').parse::<f64>();
+            let got = parse_short_real(text.as_bytes());
+            assert_eq!(got.map(f64::to_bits), expected.ok().map(f64::to_bits));
+        }
+    }
 }

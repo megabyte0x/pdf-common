@@ -21,9 +21,7 @@
 //! fits a tree, or merged documents whose trees name their levels
 //! differently.
 
-use std::collections::{HashMap, HashSet};
-
-use pdfc_core::{Dictionary, Document, Object, ObjectId};
+use pdfc_core::{Dictionary, Document, IdMap, IdSet, Object, ObjectId};
 
 use crate::doc::catalog_id;
 use crate::parts::{PART_DEPTH_MAX, PARTS_MAX, child_ids};
@@ -35,9 +33,9 @@ type Leaf = (ObjectId, usize, usize);
 #[derive(Debug, Default)]
 pub(crate) struct PartNodes {
     /// Every part of the tree.
-    nodes: HashSet<ObjectId>,
+    nodes: IdSet,
     /// The part above each part; the root part has none.
-    parent: HashMap<ObjectId, ObjectId>,
+    parent: IdMap<ObjectId>,
 }
 
 /// What [`mark_pages`] found.
@@ -69,8 +67,8 @@ impl Marked {
 /// Keeps parts without copied pages out of a copy.
 #[derive(Debug)]
 pub(crate) struct PartFilter<'p> {
-    nodes: &'p HashSet<ObjectId>,
-    alive: HashSet<ObjectId>,
+    nodes: &'p IdSet,
+    alive: IdSet,
 }
 
 impl PartFilter<'_> {
@@ -84,7 +82,7 @@ impl PartNodes {
     /// The filter for a copy of `selected` pages of `document`, whose
     /// pages [`mark_pages`] has marked.
     pub(crate) fn filter(&self, document: &Document<'_>, selected: &[ObjectId]) -> PartFilter<'_> {
-        let mut alive = HashSet::new();
+        let mut alive = IdSet::default();
         for &page in selected {
             let mut next = mark_of(document, page);
             // At most `PART_DEPTH_MAX` steps: the tree was read to that depth.
@@ -140,7 +138,7 @@ fn read_tree(
         .get_optional(b"DPartRootNode")?
         .as_reference()
         .ok()?;
-    let position: HashMap<ObjectId, usize> = pages
+    let position: IdMap<usize> = pages
         .iter()
         .enumerate()
         .map(|(index, &id)| (id, index))
@@ -284,7 +282,7 @@ struct Found {
     /// Root dictionary and root part of each tree, in page order.
     roots: Vec<(ObjectId, ObjectId)>,
     /// The parts kept under each part, in page order.
-    children: HashMap<ObjectId, Vec<ObjectId>>,
+    children: IdMap<Vec<ObjectId>>,
     /// Each leaf with the pages that name it.
     leaves: Vec<Leaf>,
 }
@@ -293,8 +291,8 @@ struct Found {
 /// no longer describe trees.
 fn find_trees(document: &Document<'_>, marks: &[Option<ObjectId>]) -> Option<Found> {
     let mut found = Found::default();
-    let mut opened: HashSet<ObjectId> = HashSet::new();
-    let mut leaf_set: HashSet<ObjectId> = HashSet::new();
+    let mut opened: IdSet = IdSet::default();
+    let mut leaf_set: IdSet = IdSet::default();
     // The way to the leaf of the page before.
     let mut current: Vec<ObjectId> = Vec::new();
     let mut index = 0;

@@ -3,9 +3,11 @@
 //! wrapping, resource names and unused-object removal.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use pdfc_core::{Dictionary, Document, MAX_PAGE_TREE_DEPTH, Object, ObjectId, Stream};
+use pdfc_core::{
+    Dictionary, Document, IdMap, IdSet, IdState, MAX_PAGE_TREE_DEPTH, Object, ObjectId, Stream,
+};
 
 use crate::error::{OpsError, OpsResult, invalid};
 use crate::geom::Rect;
@@ -454,7 +456,7 @@ pub(crate) fn materialize_pages<'a>(
     stop: Option<ObjectId>,
 ) {
     type Passed<'a> = Vec<(&'static [u8], Object<'a>)>;
-    let mut by_parent: HashMap<ObjectId, Passed<'a>> = HashMap::new();
+    let mut by_parent: IdMap<Passed<'a>> = IdMap::default();
     for &page in pages {
         let Ok(dict) = document.get_dictionary(page) else {
             continue;
@@ -759,8 +761,8 @@ pub fn remove_unused_objects(document: &mut Document<'_>) -> usize {
 }
 
 /// Ids reachable from the trailer (excluding cross-reference layout keys).
-pub(crate) fn reachable_objects(document: &Document<'_>) -> HashSet<ObjectId> {
-    let mut reachable = HashSet::with_capacity(document.objects.len());
+pub(crate) fn reachable_objects(document: &Document<'_>) -> IdSet {
+    let mut reachable = IdSet::with_capacity_and_hasher(document.objects.len(), IdState::default());
     let mut pending: Vec<&Object<'_>> = Vec::new();
     for (key, value) in document.trailer.iter() {
         if !matches!(key, b"Prev" | b"XRefStm" | b"Size") {
@@ -806,7 +808,7 @@ const fn is_container(object: &Object<'_>) -> bool {
 
 /// Replaces every reference to an id in `removed` with `null`, in every
 /// object and in the trailer.
-pub(crate) fn null_references(document: &mut Document<'_>, removed: &HashSet<ObjectId>) {
+pub(crate) fn null_references(document: &mut Document<'_>, removed: &IdSet) {
     if removed.is_empty() {
         return;
     }
@@ -1091,7 +1093,7 @@ pub fn open_bounded_with<'a>(bytes: &'a [u8], options: &OpenOptions<'_>) -> OpsR
 /// Replaces references to missing xref entries with `null` and rebuilds the
 /// cross-reference table from the loaded objects.
 fn repair_accounting(pdf: &mut Document<'_>) -> OpsResult<usize> {
-    let mut missing = HashSet::new();
+    let mut missing = IdSet::default();
     for (&number, entry) in &pdf.reference_table.entries {
         let generation = match *entry {
             pdfc_core::XrefEntry::Normal { generation, .. } => generation,
@@ -1132,7 +1134,7 @@ fn repair_accounting(pdf: &mut Document<'_>) -> OpsResult<usize> {
 /// # Errors
 /// `Limit("signatures")` for more than [`SIGNATURES_MAX`].
 pub fn remove_signatures(pdf: &mut Document<'_>) -> OpsResult<usize> {
-    let mut sig_objects = HashSet::new();
+    let mut sig_objects = IdSet::default();
     let mut fields = Vec::new();
     for (&id, object) in &pdf.objects {
         let Ok(dict) = object.as_dict() else {

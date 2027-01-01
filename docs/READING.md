@@ -22,6 +22,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `extract_page` gives every letter with its place on the page. `text_content` gives pieces of text with their places, and carries on where a letter has no Unicode value.
 
+For more than a page or two, make one `TextReader` and ask it for each page. It finds the pages and reads the fonts once, and a book takes about a third of the time:
+
+```rust
+let mut reader = text::TextReader::new(&doc);
+for page in 1..=reader.page_count() {
+    println!("{}", reader.extract_text(page)?);
+}
+```
+
 ## Draw pages
 
 Two crates turn pages into images. Pick by what should happen when a file is damaged or uses something unusual.

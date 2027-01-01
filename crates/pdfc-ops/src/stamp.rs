@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId};
+use pdfc_core::{Dictionary, Document, IdMap, Object, ObjectId};
 
 use crate::boxes::target_pages;
 use crate::doc::{add_content_stream, add_resource, crop_box, rotation, wrap_contents};
@@ -342,7 +342,7 @@ pub fn stamp_text(
     let font_id = shared
         .font
         .unwrap_or_else(|| unreachable!("a font was requested"));
-    let numbers: HashMap<ObjectId, usize> = all_pages
+    let numbers: IdMap<usize> = all_pages
         .iter()
         .enumerate()
         .map(|(number, &page)| (page, number))

@@ -1,12 +1,12 @@
 //! Decoding of the three DEFLATE block types.
 
 use super::bits::{BitReader, REFILL_BITS_MIN};
-use super::output::{Output, SLACK_BYTES, copy_match};
+use super::output::{FAST_ROOM_BYTES, Output, SLACK_BYTES, copy_match_unchecked};
 use super::split::CHUNK_OUTPUT_BYTES_MAX;
 use super::table::{
     Alphabet, CODELEN_TABLE_BITS, CodeLenTable, DOUBLE_LITERAL, DistTable, END_OF_BLOCK, INVALID,
-    LITERAL, LITLEN_TABLE_BITS, LitLenTable, SUBTABLE, entry_len, entry_value, extra_bits,
-    first_code_len,
+    LITERAL, LITERAL_LENGTH, LITLEN_TABLE_BITS, LitLenTable, SUBTABLE, entry_len, entry_value,
+    extra_bits, match_length,
 };
 use crate::InflateError;
 use crate::tables::{
@@ -18,10 +18,8 @@ use crate::tables::{
 /// Bits one length or distance can take in the fast loop: a 15-bit length
 /// code with 5 extra bits and a 15-bit distance code with 13 extra bits.
 const MATCH_BITS_MAX: u32 = 15 + 5 + 15 + 13;
-// After a refill and one match, or three literals, the fast loop still has
-// enough real bits buffered to look up the next literal/length entry.
+// After a refill and one match, the fast loop still has enough real bits buffered to look up the next literal/length entry.
 const _: () = assert!(REFILL_BITS_MIN + 8 - MATCH_BITS_MAX >= LITLEN_TABLE_BITS);
-const _: () = assert!(REFILL_BITS_MIN + 8 - 3 * CODE_LENGTH_MAX >= LITLEN_TABLE_BITS);
 // The code-length code is read with primary lookups alone, so every
 // code-length code must fit in the primary table.
 const _: () = assert!(CODELEN_CODE_LENGTH_MAX <= CODELEN_TABLE_BITS);
@@ -163,21 +161,37 @@ pub(super) fn huffman(
     }
 }
 
-/// Decodes symbols while at least eight input bytes remain and the output
-/// has room for a maximal match plus slack, so no end-of-input checks are
-/// needed per symbol. The bit reader's state lives in locals for the
-/// duration.
+/// Input bytes the fast loop needs ahead of it at the start of an iteration,
+/// which refills twice: a refill moves on by seven bytes at most and reads
+/// eight.
+const FAST_INPUT_BYTES: usize = 7 + 8;
+/// Literal entries that an iteration of the fast loop takes before a match.
+const FAST_LITERAL_ENTRIES: usize = 3;
+// Each holds two literals at most, and the entry of the match one more.
+const _: () = assert!(FAST_ROOM_BYTES >= 2 * FAST_LITERAL_ENTRIES + 1 + MATCH_LENGTH_MAX);
+// Three of them leave enough bits to look up the entry that follows.
+const _: () =
+    assert!(FAST_LITERAL_ENTRIES as u32 * LITLEN_TABLE_BITS + LITLEN_TABLE_BITS <= REFILL_BITS_MIN);
+
+/// Decodes symbols while enough input remains for two refills and the output
+/// has room for some literals, a maximal match and slack, so no end-of-input
+/// checks are needed per symbol. The bit reader's state lives in locals for
+/// the duration.
 ///
-/// Each iteration starts with a refill. Its load fills all 64 bits of the
-/// buffer with real input (the count only claims whole bytes, 56..=63), so
-/// after consuming at most 48 bits (a length code, its extra bits, a
-/// distance code and its extra bits: 15 + 5 + 15 + 13), or three literal
-/// codes (45 bits), at least 16 real bits remain: enough to look up the
-/// next literal/length entry (11 bits) right away. The loop therefore
-/// carries that entry into the next iteration, and the chain of dependent
-/// work per symbol is just table lookups and shifts, with no refill and no
-/// match copy on it. A later refill only adds bits above those already
-/// buffered, so a looked-up entry stays valid across it.
+/// An iteration decodes up to seven literals and the match after them. It
+/// refills at the start, and again between the two. A refill's load fills all
+/// 64 bits of the buffer with real input (the count only claims whole bytes,
+/// 56..=63), so after consuming at most 48 bits (a length code, its extra
+/// bits, a distance code and its extra bits: 15 + 5 + 15 + 13), at least 16
+/// real bits remain: enough to look up the next literal/length entry (11
+/// bits) right away. The loop therefore carries that entry along, and the
+/// chain of dependent work per symbol is just table lookups and shifts, with
+/// no refill and no match copy on it. A later refill only adds bits above
+/// those already buffered, so a looked-up entry stays valid across it.
+///
+/// Whole entries serve as shift counts and are subtracted from the bit count:
+/// a shift looks at the low six bits, the bits to consume, and so does
+/// everything that reads the count.
 #[inline(always)]
 fn fast_loop(
     bits: &mut BitReader<'_>,
@@ -187,34 +201,60 @@ fn fast_loop(
 ) -> Result<Fast, InflateError> {
     let input = bits.input();
     let out_end = out.fast_end();
-    if !bits.can_refill_fast() || out.pos >= out_end {
-        return Ok(Fast::Slow);
-    }
-    let in_last = input.len() - 8;
     let (mut in_pos, mut bitbuf, mut bitcount) = bits.raw_state();
     let mut pos = out.pos;
+    let Some(in_last) = input.len().checked_sub(FAST_INPUT_BYTES) else {
+        return Ok(Fast::Slow);
+    };
+    if in_pos > in_last || pos >= out_end {
+        return Ok(Fast::Slow);
+    }
     let buf = &mut out.buf[..];
-    debug_assert!(out_end + MATCH_LENGTH_MAX + SLACK_BYTES <= buf.len());
+    assert!(out_end + FAST_ROOM_BYTES + SLACK_BYTES <= buf.len());
     macro_rules! refill {
         () => {
-            debug_assert!(in_pos <= in_last && bitcount < 64);
-            let mut word = [0u8; 8];
-            word.copy_from_slice(&input[in_pos..in_pos + 8]);
-            bitbuf |= u64::from_le_bytes(word) << bitcount;
-            in_pos += ((63 - bitcount) >> 3) as usize;
+            debug_assert!(in_pos + 8 <= input.len());
+            #[allow(unsafe_code)]
+            // SAFETY: an iteration starts with `in_pos <= in_last`, so that
+            // `FAST_INPUT_BYTES` are left, and refills at most twice: here at
+            // most seven bytes are gone and eight are left.
+            let word = unsafe { input.as_ptr().add(in_pos).cast::<u64>().read_unaligned() };
+            bitbuf |= u64::from_le(word).wrapping_shl(bitcount);
+            in_pos += (7 - ((bitcount >> 3) & 7)) as usize;
             bitcount |= REFILL_BITS_MIN; // the buffer now holds 56..=63 bits
         };
     }
     macro_rules! consume {
-        ($n:expr) => {
-            let n = $n;
-            debug_assert!(n <= bitcount);
-            bitbuf >>= n;
-            bitcount -= n;
+        ($entry:expr) => {
+            debug_assert!(entry_len($entry) <= bitcount & 63);
+            bitbuf = bitbuf.wrapping_shr($entry);
+            bitcount = bitcount.wrapping_sub($entry);
         };
     }
     refill!();
     let mut entry = litlen.primary(bitbuf);
+    // A primary literal entry holds one or two literals; both bytes are
+    // stored (the second lands in the slack when there is only one), and the
+    // position advances by the count.
+    macro_rules! literals {
+        () => {
+            debug_assert!(pos + 2 <= buf.len());
+            #[allow(unsafe_code)]
+            // SAFETY: an iteration starts with `pos < out_end` and writes at
+            // most `FAST_ROOM_BYTES` before its last position, and the buffer
+            // has `SLACK_BYTES` after that, as asserted above.
+            unsafe {
+                let pair = (entry_value(entry) as u16).to_le();
+                buf.as_mut_ptr()
+                    .add(pos)
+                    .cast::<u16>()
+                    .write_unaligned(pair);
+            }
+            pos += 1 + ((entry & DOUBLE_LITERAL) / DOUBLE_LITERAL) as usize;
+            consume!(entry);
+            entry = litlen.primary(bitbuf);
+        };
+    }
     // Every iteration writes at least one byte below `out_end` or leaves the
     // loop, so it runs at most `out_end - out.pos` times.
     let status = loop {
@@ -222,66 +262,77 @@ fn fast_loop(
             break Ok(Fast::Slow);
         }
         refill!();
-        // A primary literal entry holds one or two literals; both bytes are
-        // stored (the second lands in the slack when there is only one),
-        // and the position advances by the count.
-        macro_rules! literal {
-            () => {
-                let value = entry_value(entry);
-                buf[pos..pos + 2].copy_from_slice(&(value as u16).to_le_bytes());
-                pos += 1 + ((entry & DOUBLE_LITERAL) >> 7) as usize;
-                consume!(entry_len(entry));
-                entry = litlen.primary(bitbuf);
-            };
-        }
         if entry & LITERAL != 0 {
-            literal!();
+            literals!();
             if entry & LITERAL != 0 {
-                literal!();
+                literals!();
                 if entry & LITERAL != 0 {
-                    literal!();
+                    literals!();
+                    if entry & LITERAL != 0 {
+                        continue;
+                    }
                 }
             }
-            continue;
+            refill!();
         }
-        if entry & SUBTABLE != 0 {
-            entry = litlen.subtable_entry(entry, bitbuf);
-            if entry & LITERAL != 0 {
-                buf[pos] = entry_value(entry) as u8;
-                pos += 1;
-                consume!(entry_len(entry));
-                entry = litlen.primary(bitbuf);
-                continue;
+        if entry & (SUBTABLE | END_OF_BLOCK | INVALID) != 0 {
+            if entry & SUBTABLE != 0 {
+                entry = litlen.subtable_entry(entry, bitbuf);
+                if entry & LITERAL != 0 {
+                    literals!();
+                    continue;
+                }
             }
-        }
-        if entry & (END_OF_BLOCK | INVALID) != 0 {
             if entry & INVALID != 0 {
                 break Err(InflateError::InvalidSymbol);
             }
-            consume!(entry_len(entry));
-            break Ok(Fast::EndOfBlock);
+            if entry & END_OF_BLOCK != 0 {
+                consume!(entry);
+                break Ok(Fast::EndOfBlock);
+            }
         }
-        let saved = bitbuf;
-        consume!(entry_len(entry));
-        let length = entry_value(entry) as usize + extra_bits(entry, saved);
+        // The literal before the length, if there is one; the match
+        // overwrites it if not.
+        debug_assert!(pos < buf.len());
+        #[allow(unsafe_code)]
+        // SAFETY: as for `literals`.
+        unsafe {
+            buf.as_mut_ptr().add(pos).write(entry_value(entry) as u8);
+        }
+        pos += ((entry & LITERAL_LENGTH) / LITERAL_LENGTH) as usize;
+        let length = match_length(entry, bitbuf);
+        consume!(entry);
 
-        let dist_entry = dist.decode(bitbuf);
-        if dist_entry & INVALID != 0 {
-            break Err(InflateError::InvalidSymbol);
+        let mut dist_entry = dist.primary(bitbuf);
+        if dist_entry & (SUBTABLE | INVALID) != 0 {
+            if dist_entry & SUBTABLE != 0 {
+                dist_entry = dist.subtable_entry(dist_entry, bitbuf);
+            }
+            if dist_entry & INVALID != 0 {
+                break Err(InflateError::InvalidSymbol);
+            }
         }
-        let saved = bitbuf;
-        consume!(entry_len(dist_entry));
-        let distance = entry_value(dist_entry) as usize + extra_bits(dist_entry, saved);
+        let distance = entry_value(dist_entry) as usize + extra_bits(dist_entry, bitbuf);
+        consume!(dist_entry);
         debug_assert!((3..=MATCH_LENGTH_MAX).contains(&length));
         debug_assert!((1..=WINDOW_SIZE_BYTES).contains(&distance));
         if distance > pos {
             break Err(InflateError::DistanceTooFar);
         }
         entry = litlen.primary(bitbuf);
-        pos = copy_match(buf, pos, distance, length);
+        #[allow(unsafe_code)]
+        // SAFETY: the distance was just checked and is not 0, as no entry has
+        // the base 0, a length is at most `MATCH_LENGTH_MAX`, and the
+        // iteration has room for one after its literals, with `SLACK_BYTES`
+        // behind it.
+        unsafe {
+            copy_match_unchecked(buf, pos, distance, length);
+        }
+        pos += length;
     };
-    bits.set_raw_state((in_pos, bitbuf, bitcount));
-    debug_assert!(pos <= out_end + MATCH_LENGTH_MAX);
+    // Bits of whole entries are left above the count.
+    bits.set_raw_state((in_pos, bitbuf, bitcount & 63));
+    debug_assert!(pos < out_end + FAST_ROOM_BYTES);
     out.pos = pos;
     status
 }
@@ -291,8 +342,8 @@ const UNITS_STEP: usize = 64 << 10;
 /// Units moved at a time.
 const UNITS_MOVED: usize = 8;
 /// Units a step of the loop may write from its position on: two literals, or
-/// a match and what is moved beyond it.
-const UNITS_ROOM: usize = MATCH_LENGTH_MAX + 2 * UNITS_MOVED;
+/// a literal, a match and what is moved beyond it.
+const UNITS_ROOM: usize = 1 + MATCH_LENGTH_MAX + 2 * UNITS_MOVED;
 
 /// Like [`huffman`], for output whose window is not known: see
 /// [`super::split`]. Writes at `pos`, with the window before it, and returns
@@ -346,8 +397,10 @@ pub(super) fn units(
                 return (entry & INVALID == 0).then_some(pos);
             }
             let saved = bits.peek();
+            buf[pos] = entry_value(entry) as u16 & 0xff;
+            pos += ((entry & LITERAL_LENGTH) / LITERAL_LENGTH) as usize;
             bits.consume(entry_len(entry));
-            let length = entry_value(entry) as usize + extra_bits(entry, saved);
+            let length = match_length(entry, saved);
             let entry = dist.decode(bits.peek());
             if entry & INVALID != 0 {
                 return None;
@@ -392,33 +445,24 @@ fn slow_symbol(
 ) -> Result<bool, InflateError> {
     bits.refill();
     let saved = bits.peek();
-    let entry = litlen.decode(saved);
+    // One symbol at a time: near the end of the input the second of two may
+    // come from zero padding.
+    let entry = litlen.decode_one(saved);
     if entry & INVALID != 0 {
         return Err(invalid_or_eof(bits, InflateError::InvalidSymbol));
     }
+    bits.consume(entry_len(entry));
     if entry & LITERAL != 0 {
-        // Near the end of the input the second literal of a pair may come
-        // from zero padding; take it only when its bits are real.
-        let pair = entry & DOUBLE_LITERAL != 0 && !bits.exhausted_within(entry_len(entry));
-        if entry & DOUBLE_LITERAL != 0 && !pair {
-            bits.consume(first_code_len(entry));
-        } else {
-            bits.consume(entry_len(entry));
-        }
         bits.check()?;
-        out.reserve(1 + usize::from(pair))?;
+        out.reserve(1)?;
         out.push(entry_value(entry) as u8);
-        if pair {
-            out.push((entry_value(entry) >> 8) as u8);
-        }
         return Ok(false);
     }
-    bits.consume(entry_len(entry));
     if entry & END_OF_BLOCK != 0 {
         bits.check()?;
         return Ok(true);
     }
-    let length = entry_value(entry) as usize + extra_bits(entry, saved);
+    let length = match_length(entry, saved);
     debug_assert!((3..=MATCH_LENGTH_MAX).contains(&length));
     let entry = dist.decode(bits.peek());
     if entry & INVALID != 0 {

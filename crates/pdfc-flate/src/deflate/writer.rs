@@ -7,6 +7,10 @@
 //! vector is therefore kept at least eight bytes longer than the committed
 //! data (see [`BitWriter::reserve`]).
 
+/// The least room [`BitWriter::grow`] makes, so that single flushes seldom
+/// call it.
+const SCRATCH_BYTES_MIN: usize = 4096;
+
 /// Accumulates bits and writes whole bytes to an output vector.
 pub(super) struct BitWriter {
     /// Output; `out[..pos]` is committed, the rest is scratch.
@@ -95,11 +99,12 @@ impl BitWriter {
         assert!(self.pos + additional + 8 <= self.out.len());
     }
 
-    /// Extends the scratch area so at least `n` bytes follow `pos`.
+    /// Extends the scratch area so at least `n` bytes follow `pos`. Only as
+    /// far as that, because a stored block cuts it off again; the vector
+    /// itself makes room for more than it is asked for.
     #[cold]
     fn grow(&mut self, n: usize) {
-        let target = (self.pos + n).max(self.out.len() + self.out.len() / 2);
-        self.out.resize(target, 0);
+        self.out.resize(self.pos + n.max(SCRATCH_BYTES_MIN), 0);
     }
 
     /// Hands the writer's state to a [`FastBits`] with room for at least

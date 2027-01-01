@@ -312,8 +312,9 @@ fn main() {
                 fail("open", "encrypted");
             }
             let (mut out, mut bad) = (String::new(), false);
-            for page in 1..=doc.page_ids().len() as u32 {
-                match text_content(&doc, page, &TextOptions::default()) {
+            let mut reader = pdfc_text::TextReader::new(&doc);
+            for page in 1..=reader.page_count() {
+                match reader.text_content(page, &TextOptions::default()) {
                     Ok(content) => out.push_str(&content.text()),
                     Err(e) => {
                         bad = true;

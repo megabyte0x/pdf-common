@@ -7,9 +7,9 @@
 //! not overlap and follow page order. Document parts exist in PDF 2.0
 //! (and, as an extension, in PDF/VT files of version 1.6).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use pdfc_core::{Dictionary, Document, Object, ObjectId};
+use pdfc_core::{Dictionary, Document, IdMap, IdSet, Object, ObjectId};
 
 use crate::doc::catalog_id;
 use crate::error::{OpsError, OpsResult, invalid};
@@ -79,7 +79,7 @@ pub struct DocumentParts {
     pub record_level: Option<u32>,
 }
 
-fn pages_by_id(document: &Document<'_>) -> HashMap<ObjectId, usize> {
+fn pages_by_id(document: &Document<'_>) -> IdMap<usize> {
     document
         .page_ids()
         .into_iter()
@@ -139,7 +139,7 @@ pub fn read_document_parts(document: &Document<'_>) -> OpsResult<Option<Document
         return Err(invalid("the part tree has no root node"));
     };
     let pages = pages_by_id(document);
-    let mut seen = HashSet::new();
+    let mut seen = IdSet::default();
     let root_part = read_part(document, root_node, &pages, &mut seen, 1)?;
     let level_names = root
         .get(b"NodeNameList")
@@ -168,8 +168,8 @@ pub fn read_document_parts(document: &Document<'_>) -> OpsResult<Option<Document
 fn read_part(
     document: &Document<'_>,
     id: ObjectId,
-    pages: &HashMap<ObjectId, usize>,
-    seen: &mut HashSet<ObjectId>,
+    pages: &IdMap<usize>,
+    seen: &mut IdSet,
     depth: usize,
 ) -> OpsResult<DocumentPart> {
     if depth > PART_DEPTH_MAX {
