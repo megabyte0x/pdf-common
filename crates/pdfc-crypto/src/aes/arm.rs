@@ -1,6 +1,7 @@
 //! ARM AES rounds consume the key before substitution. The final XOR
 //! therefore uses a separate key, after the round without `MixColumns`.
-use super::key::ROUND_KEYS_MAX;
+use super::key::{ROUND_KEYS_MAX, expand};
+use crate::error::CryptoError;
 use crate::util::wipe;
 use core::arch::aarch64::{uint8x16_t, vaesdq_u8, vaeseq_u8, vaesimcq_u8, vaesmcq_u8, veorq_u8};
 use std::mem::MaybeUninit;
@@ -31,10 +32,31 @@ impl Backend {
             .then_some(Self(()))
     }
 
+    /// `SubWord` of the key expansion: the S-box applied to four bytes.
+    #[inline]
+    fn sub_word(self, word: u32) -> u32 {
+        // SAFETY: Only Backend::detect constructs a Backend after testing AES.
+        #[allow(unsafe_code)]
+        unsafe {
+            sub_word(word)
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn all() -> impl Iterator<Item = Self> {
         Self::detect().into_iter()
     }
+}
+
+/// A round with a key of zeros: `ShiftRows`, which changes nothing when all
+/// four columns are the same, and `SubBytes`.
+#[inline]
+#[target_feature(enable = "aes")]
+fn sub_word(word: u32) -> u32 {
+    let [a, b, c, d] = word.to_le_bytes();
+    let columns = [a, b, c, d, a, b, c, d, a, b, c, d, a, b, c, d];
+    let out = store(vaeseq_u8(load(columns), load([0; 16])));
+    u32::from_le_bytes([out[0], out[1], out[2], out[3]])
 }
 
 pub(super) struct HwKeys {
@@ -51,22 +73,26 @@ impl Drop for HwKeys {
 }
 
 impl HwKeys {
-    // Match the fallible hardware constructor used by the shared dispatcher.
-    #[allow(clippy::unnecessary_wraps)]
-    pub(super) fn new(_: Backend, keys: &[Block]) -> Option<Self> {
-        assert!(matches!(keys.len(), 11 | 13 | 15));
+    /// Expands a 16-, 24- or 32-byte key for `backend`.
+    pub(super) fn new(backend: Backend, key: &[u8]) -> Result<Self, CryptoError> {
+        let (enc, count) = expand(key, |word| backend.sub_word(word))?;
+        assert!(matches!(count, 11 | 13 | 15));
         let mut result = Self {
-            enc: [[0; 16]; ROUND_KEYS_MAX],
+            enc,
             dec: [[0; 16]; ROUND_KEYS_MAX],
-            count: keys.len(),
+            count,
         };
-        result.enc[..keys.len()].copy_from_slice(keys);
         // SAFETY: Only Backend::detect constructs a Backend after testing AES.
         #[allow(unsafe_code)]
         unsafe {
             result.prepare_decryption();
         }
-        Some(result)
+        Ok(result)
+    }
+
+    /// Number of round keys.
+    pub(super) const fn count(&self) -> usize {
+        self.count
     }
 
     #[target_feature(enable = "aes")]

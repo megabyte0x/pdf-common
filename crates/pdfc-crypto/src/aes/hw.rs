@@ -28,7 +28,8 @@
 
 use core::arch::x86_64::{
     __m128i, _mm_aesdec_si128, _mm_aesdeclast_si128, _mm_aesenc_si128, _mm_aesenclast_si128,
-    _mm_aesimc_si128, _mm_setzero_si128, _mm_xor_si128,
+    _mm_aesimc_si128, _mm_cvtsi128_si32, _mm_or_si128, _mm_set1_epi32, _mm_setzero_si128,
+    _mm_shuffle_epi32, _mm_slli_epi32, _mm_slli_si128, _mm_srli_epi32, _mm_xor_si128,
 };
 #[cfg(pdfc_avx512)]
 #[clippy::msrv = "1.89"]
@@ -44,7 +45,8 @@ use crate::x86::{load128, store128, store128_uninit};
 #[clippy::msrv = "1.89"]
 use crate::x86::{load512, store512_uninit};
 
-use super::key::{ROUND_KEYS_MAX, round_key_count_valid};
+use super::key::{KeyBytes, RCON, ROUND_KEYS_MAX, expand, round_key_count_valid};
+use crate::error::CryptoError;
 use crate::util::wipe;
 
 /// Which instruction set the keys were prepared for.
@@ -84,6 +86,19 @@ impl Backend {
         has_aes_ni().then_some(Self::AesNi)
     }
 
+    /// `SubWord` of the key expansion: the S-box applied to four bytes.
+    #[inline]
+    #[allow(clippy::unused_self)] // That there is a backend is the point.
+    fn sub_word(self, word: u32) -> u32 {
+        // A `Backend` exists only on a CPU with AES-NI.
+        assert!(has_aes_ni());
+        // SAFETY: `has_aes_ni()` returned true just above.
+        #[allow(unsafe_code)]
+        unsafe {
+            sub_word_ni(word)
+        }
+    }
+
     /// Every backend this CPU supports, for tests that compare them.
     #[cfg(test)]
     pub(super) fn all() -> Vec<Self> {
@@ -113,19 +128,23 @@ pub(super) struct HwKeys {
 }
 
 impl HwKeys {
-    /// Prepares the `Nr + 1` encryption round keys `enc` for `backend`.
-    /// Returns `None` if the CPU lacks the instructions (which cannot
-    /// happen for a backend returned by [`Backend::detect`]).
-    pub(super) fn new(backend: Backend, round_keys: &[[u8; 16]]) -> Option<Self> {
-        assert!(round_key_count_valid(round_keys.len()));
-        let rounds = round_keys.len() - 1;
-        if !has_aes_ni() {
-            return None;
-        }
-        let mut enc = [[0u8; 16]; ROUND_KEYS_MAX];
-        enc[..=rounds].copy_from_slice(round_keys);
+    /// Expands a 16-, 24- or 32-byte key for `backend`.
+    pub(super) fn new(backend: Backend, key: &[u8]) -> Result<Self, CryptoError> {
+        // A `Backend` exists only on a CPU with AES-NI.
+        assert!(has_aes_ni());
+        let (enc, count) = if let Ok(key) = key.try_into() {
+            // SAFETY: `has_aes_ni()` returned true just above.
+            #[allow(unsafe_code)]
+            unsafe {
+                expand_128(key)
+            }
+        } else {
+            expand(key, |word| backend.sub_word(word))?
+        };
+        assert!(round_key_count_valid(count));
+        let rounds = count - 1;
         let mut dec = [[0u8; 16]; ROUND_KEYS_MAX];
-        // SAFETY: `has_aes_ni()` returned true just above.
+        // SAFETY: `has_aes_ni()` returned true above.
         #[allow(unsafe_code)]
         unsafe {
             inverse_keys(&enc, rounds, &mut dec);
@@ -134,12 +153,17 @@ impl HwKeys {
         // opposite order. Checked in debug builds only: the keys are secret
         // and a release build compares no secret data.
         debug_assert!(dec[0] == enc[rounds] && dec[rounds] == enc[0]);
-        Some(Self {
+        Ok(Self {
             backend,
             rounds,
             enc,
             dec,
         })
+    }
+
+    /// Number of round keys.
+    pub(super) const fn count(&self) -> usize {
+        self.rounds + 1
     }
 
     /// Encrypts one block in place.
@@ -275,6 +299,40 @@ impl Drop for HwKeys {
         wipe(&mut self.enc);
         wipe(&mut self.dec);
     }
+}
+
+/// The last round of AES with a round key of zeros: `ShiftRows`, which
+/// changes nothing when all four columns are the same, and `SubBytes`.
+#[inline]
+#[target_feature(enable = "aes")]
+fn sub_word_ni(word: u32) -> u32 {
+    let columns = _mm_set1_epi32(word as i32);
+    let out = _mm_aesenclast_si128(columns, _mm_setzero_si128());
+    _mm_cvtsi128_si32(out) as u32
+}
+
+/// The key expansion for AES-128. Each round key depends on the one before
+/// it, so this runs on whole round keys rather than words.
+#[target_feature(enable = "aes")]
+fn expand_128(key: &[u8; 16]) -> KeyBytes {
+    let mut keys = [[0u8; 16]; ROUND_KEYS_MAX];
+    keys[0] = *key;
+    let mut previous = load128(key);
+    for (slot, rcon) in keys[1..].iter_mut().zip(RCON) {
+        // `SubWord` of the last word, with the round constant added one
+        // byte higher than it belongs, and then `RotWord`, which is a
+        // rotation by one byte toward the lower end.
+        let last = _mm_shuffle_epi32::<0xff>(previous);
+        let word = _mm_aesenclast_si128(last, _mm_set1_epi32(i32::from(rcon) << 8));
+        let word = _mm_or_si128(_mm_srli_epi32::<8>(word), _mm_slli_epi32::<24>(word));
+        // Word i of the new key is the sum of words 0..=i of the old one
+        // and that word.
+        let sums = _mm_xor_si128(previous, _mm_slli_si128::<4>(previous));
+        let sums = _mm_xor_si128(sums, _mm_slli_si128::<8>(sums));
+        previous = _mm_xor_si128(sums, word);
+        store128(slot, previous);
+    }
+    (keys, 1 + RCON.len())
 }
 
 /// Loads the round keys into registers.

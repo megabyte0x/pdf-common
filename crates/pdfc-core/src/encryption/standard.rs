@@ -103,11 +103,7 @@ fn user_key_r4(params: &StandardParams<'_>, password: &[u8]) -> Result<Option<Ve
         let mut hasher = md5::Md5::new();
         hasher.update(&PAD);
         hasher.update(params.first_id);
-        let mut value = rc4::rc4(&key, &hasher.finalize()).map_err(crypto_error)?;
-        for round in 1..=19_u8 {
-            let round_key: Vec<u8> = key.iter().map(|b| b ^ round).collect();
-            value = rc4::rc4(&round_key, &value).map_err(crypto_error)?;
-        }
+        let value = rc4_rounds(&key, &hasher.finalize())?;
         params.user.len() >= 16 && constant_time_eq(&value[..16], &params.user[..16])
     };
     Ok(matches.then_some(key))
@@ -127,12 +123,27 @@ fn owner_to_user_password_r4(params: &StandardParams<'_>, password: &[u8]) -> Re
     if params.revision == 2 {
         return rc4::rc4(key, owner).map_err(crypto_error);
     }
-    let mut value = owner.to_vec();
-    for round in (0..=19_u8).rev() {
-        let round_key: Vec<u8> = key.iter().map(|b| b ^ round).collect();
-        value = rc4::rc4(&round_key, &value).map_err(crypto_error)?;
+    rc4_rounds(key, owner)
+}
+
+/// RC4 twenty times over, with `key` and then with 1, 2, … 19 added to each
+/// of its bytes by XOR (Algorithms 3, 5 and 7).
+///
+/// RC4 only XORs a keystream into its input, so the rounds can run side by
+/// side and in any order, which makes this its own inverse.
+fn rc4_rounds(key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    let keys: Vec<Vec<u8>> = (0..20_u8)
+        .map(|round| key.iter().map(|b| b ^ round).collect())
+        .collect();
+    let zeros = vec![0; data.len()];
+    let messages: Vec<(&[u8], &[u8])> = keys.iter().map(|key| (&key[..], &zeros[..])).collect();
+    let mut out = data.to_vec();
+    for keystream in rc4::rc4_each(&messages).map_err(crypto_error)? {
+        for (byte, mask) in out.iter_mut().zip(keystream) {
+            *byte ^= mask;
+        }
     }
-    Ok(value)
+    Ok(out)
 }
 
 /// Algorithm 2.A for the user password (revisions 5 and 6).
@@ -290,11 +301,7 @@ pub(crate) fn legacy_values(request: &LegacyRequest<'_>) -> Result<LegacyValues>
         let mut hasher = md5::Md5::new();
         hasher.update(&PAD);
         hasher.update(first_id);
-        let mut value = rc4::rc4(&key, &hasher.finalize()).map_err(crypto_error)?;
-        for round in 1..=19_u8 {
-            let round_key: Vec<u8> = key.iter().map(|b| b ^ round).collect();
-            value = rc4::rc4(&round_key, &value).map_err(crypto_error)?;
-        }
+        let value = rc4_rounds(&key, &hasher.finalize())?;
         user[..16].copy_from_slice(&value);
         user[16..].copy_from_slice(&user_padding);
     }
@@ -315,13 +322,12 @@ fn owner_value_r4(
         }
     }
     let key = &digest[..key_length];
-    let mut value = rc4::rc4(key, &padded(user_password)).map_err(crypto_error)?;
-    if revision >= 3 {
-        for round in 1..=19_u8 {
-            let round_key: Vec<u8> = key.iter().map(|b| b ^ round).collect();
-            value = rc4::rc4(&round_key, &value).map_err(crypto_error)?;
-        }
-    }
+    let user_password = padded(user_password);
+    let value = if revision >= 3 {
+        rc4_rounds(key, &user_password)?
+    } else {
+        rc4::rc4(key, &user_password).map_err(crypto_error)?
+    };
     let mut owner = [0_u8; 32];
     owner.copy_from_slice(&value);
     Ok(owner)
