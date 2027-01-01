@@ -275,7 +275,7 @@ impl Lab {
         let m: [[f32; 3]; 3] = std::array::from_fn(|i| {
             std::array::from_fn(|j| (self.xyz_to_linear[i][j] * self.white[j]) as f32)
         });
-        let mut linear = [[0_u32; 4]; encode::BLOCK];
+        let mut linear = [[0.0_f32; 4]; encode::BLOCK];
         for (s, d) in src
             .chunks(3 * encode::BLOCK)
             .zip(dst.chunks_mut(3 * encode::BLOCK))
@@ -286,29 +286,29 @@ impl Lab {
                 let fz = fy + encode::fma(f32::from(b), kb, cb);
                 let (x, y, z) = (inv_f(fx), inv_f(fy), inv_f(fz));
                 *q = [
-                    encode::to_q32(encode::fma(
+                    encode::to_bins(encode::fma(
                         m[0][2],
                         z,
                         encode::fma(m[0][1], y, m[0][0] * x),
                     )),
-                    encode::to_q32(encode::fma(
+                    encode::to_bins(encode::fma(
                         m[1][2],
                         z,
                         encode::fma(m[1][1], y, m[1][0] * x),
                     )),
-                    encode::to_q32(encode::fma(
+                    encode::to_bins(encode::fma(
                         m[2][2],
                         z,
                         encode::fma(m[2][1], y, m[2][0] * x),
                     )),
-                    0,
+                    0.0,
                 ];
             }
             for (q, d) in linear.iter().zip(d.as_chunks_mut::<3>().0) {
                 *d = [
-                    encode::srgb_q32(q[0]),
-                    encode::srgb_q32(q[1]),
-                    encode::srgb_q32(q[2]),
+                    encode::srgb_bins(q[0]),
+                    encode::srgb_bins(q[1]),
+                    encode::srgb_bins(q[2]),
                 ];
             }
         }
