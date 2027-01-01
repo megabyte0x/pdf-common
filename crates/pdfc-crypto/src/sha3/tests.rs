@@ -75,3 +75,20 @@ fn shake_output_is_one_stream() {
         assert_eq!(pieces, whole, "read in steps of {step}");
     }
 }
+
+/// The AVX-512 permutation gives the portable code's result.
+#[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+#[test]
+fn avx512_matches_the_portable_code() {
+    let mut expected = [0u64; 25];
+    for round in 0..50u64 {
+        let mut actual = expected;
+        keccak::permute_portable(&mut expected);
+        if !avx512::permute(&mut actual) {
+            eprintln!("skipped: no AVX-512");
+            return;
+        }
+        assert_eq!(actual, expected, "round {round}");
+        expected[(round % 25) as usize] ^= u64::MAX >> round;
+    }
+}

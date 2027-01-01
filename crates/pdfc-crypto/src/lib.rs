@@ -83,10 +83,13 @@
 //!
 //! * AES-NI for AES, and VAES with AVX-512 for CBC and ECB decryption,
 //!   which handle 32 blocks per pass in 512-bit registers;
-//! * the SHA extensions for SHA-256;
+//! * the SHA extensions for SHA-1 and SHA-256;
 //! * AVX-512 for MD5 (three-input logic in one `VPTERNLOGD` and rotations
-//!   in one `VPROLD`) and for the SHA-512 message schedule, with BMI2
-//!   rotations for the SHA-512 rounds.
+//!   in one `VPROLD`), for SHA-3 and SHAKE (five registers hold the state),
+//!   and for the SHA-1 and SHA-512 message schedules, with BMI2 rotations
+//!   for the SHA-512 rounds;
+//! * AVX-512 IFMA (products of 52-bit integers) for checking RSA, P-256 and
+//!   Ed448 signatures.
 //!
 //! The AVX-512 and VAES paths need Rust 1.89 or later, where those
 //! intrinsics are stable; a build with an older compiler uses the AES-NI
@@ -116,6 +119,7 @@ pub mod aes;
 mod bigint;
 pub mod ec;
 pub mod eddsa;
+mod field;
 pub mod hash;
 pub mod legacy;
 pub mod md5;

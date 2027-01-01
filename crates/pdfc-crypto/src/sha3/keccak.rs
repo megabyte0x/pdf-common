@@ -2,7 +2,7 @@
 
 const ROUNDS: usize = 24;
 
-const ROUND_CONSTANTS: [u64; ROUNDS] = [
+pub(super) const ROUND_CONSTANTS: [u64; ROUNDS] = [
     0x0000_0000_0000_0001,
     0x0000_0000_0000_8082,
     0x8000_0000_0000_808a,
@@ -30,12 +30,36 @@ const ROUND_CONSTANTS: [u64; ROUNDS] = [
 ];
 
 /// Rotation of lane `x + 5y` (the rho step).
-const ROTATIONS: [u32; 25] = [
+pub(super) const ROTATIONS: [u32; 25] = [
     0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14,
 ];
 
-/// Applies the permutation to the state, lane `x + 5y` at index `x + 5y`.
+/// Applies the permutation to the state, lane `x + 5y` at index `x + 5y`,
+/// with AVX-512 when the CPU has it.
 pub(super) fn permute(state: &mut [u64; 25]) {
+    #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+    if super::avx512::permute(state) {
+        return;
+    }
+    permute_portable(state);
+}
+
+/// Adds each block to the first `RATE` bytes of the state and applies the
+/// permutation after it.
+pub(super) fn absorb_blocks<const RATE: usize>(state: &mut [u64; 25], blocks: &[[u8; RATE]]) {
+    #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+    if super::avx512::absorb_blocks(state, blocks) {
+        return;
+    }
+    for block in blocks {
+        for (lane, bytes) in state.iter_mut().zip(block.as_chunks::<8>().0) {
+            *lane ^= u64::from_le_bytes(*bytes);
+        }
+        permute_portable(state);
+    }
+}
+
+pub(super) fn permute_portable(state: &mut [u64; 25]) {
     let mut a = *state;
     for constant in ROUND_CONSTANTS {
         // Theta: each column's parity is added to its two neighbours.

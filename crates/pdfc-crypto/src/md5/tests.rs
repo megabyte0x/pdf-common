@@ -90,3 +90,19 @@ fn accelerated_matches_soft_on_random_input() {
         }
     }
 }
+
+#[test]
+fn many_short_messages_match_one_at_a_time() {
+    let mut rng = Rng(0x5eed_0002);
+    for count in (0..=33).chain([100]) {
+        for len in [0, 1, 20, 25, 54, 55] {
+            let messages: Vec<[u8; 55]> = (0..count).map(|_| rng.array()).collect();
+            let want: Vec<_> = messages.iter().map(|m| super::digest(&m[..len])).collect();
+            assert_eq!(
+                super::digest_each(&messages, len),
+                want,
+                "{count} of {len} bytes"
+            );
+        }
+    }
+}

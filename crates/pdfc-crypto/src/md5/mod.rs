@@ -8,11 +8,35 @@
 #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
 #[clippy::msrv = "1.89"]
 mod avx512;
+mod lanes;
 #[cfg(test)]
 mod tests;
 
 use crate::buffer::BlockBuffer;
 use crate::util::wipe;
+
+/// The state before the first block (RFC 1321 §3.3).
+const INITIAL: [u32; 4] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
+
+/// The digests of the first `len` bytes of many short messages, which takes
+/// a fraction of the time of one [`digest`] each. PDF encryption up to
+/// revision 4 derives a key for every object this way.
+///
+/// # Panics
+///
+/// If `len` is more than `N`. An `N` above 55 does not compile.
+///
+/// # Examples
+///
+/// ```
+/// use pdfc_crypto::md5;
+/// let digests = md5::digest_each(&[*b"abc ", *b"abd "], 3);
+/// assert_eq!(digests, [md5::digest(b"abc"), md5::digest(b"abd")]);
+/// ```
+#[must_use]
+pub fn digest_each<const N: usize>(messages: &[[u8; N]], len: usize) -> Vec<[u8; 16]> {
+    lanes::digest_each(messages, len)
+}
 
 /// The digest of `data` in one call.
 ///
@@ -56,7 +80,7 @@ impl Md5 {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            state: [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476],
+            state: INITIAL,
             buffer: BlockBuffer::new(),
             length: 0,
         }

@@ -753,17 +753,15 @@ impl<'a, 'o> Loader<'a, 'o> {
         handler: &SecurityHandler,
         state: EncryptionState<'_>,
     ) -> Result<()> {
-        for (&id, object) in &mut document.objects {
-            if Some(id) == state.object_id {
-                continue;
-            }
-            if let Object::Stream(stream) = object
-                && stream.dict.has_type(b"XRef")
-            {
-                continue;
-            }
-            handler.decrypt_object(id, object)?;
-        }
+        let is_plain = |id, object: &Object<'_>| {
+            Some(id) == state.object_id
+                || matches!(object, Object::Stream(stream) if stream.dict.has_type(b"XRef"))
+        };
+        let encrypted = document
+            .objects
+            .iter_mut()
+            .map(|(&id, object)| (id, object));
+        handler.decrypt_objects(encrypted.filter(|(id, object)| !is_plain(*id, object)))?;
         if let Some(id) = state.object_id {
             document.objects.remove(&id);
             document

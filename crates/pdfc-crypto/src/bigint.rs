@@ -54,6 +54,32 @@ pub(crate) fn bit_len(value: &[u64]) -> usize {
     })
 }
 
+/// `value >> count` for `count < 64`.
+pub(crate) fn shift_right(value: &mut [u64], count: usize) {
+    assert!(count < 64);
+    if count == 0 {
+        return;
+    }
+    let mut above = 0;
+    for limb in value.iter_mut().rev() {
+        let next = *limb << (64 - count);
+        *limb = (*limb >> count) | above;
+        above = next;
+    }
+}
+
+/// `value + 1`, which must fit.
+pub(crate) fn increment(value: &mut [u64]) {
+    for limb in value {
+        let (sum, overflow) = limb.overflowing_add(1);
+        *limb = sum;
+        if !overflow {
+            return;
+        }
+    }
+    unreachable!("no limb left for the carry");
+}
+
 /// Bit `index` of `value`, counted from the least significant.
 pub(crate) fn bit(value: &[u64], index: usize) -> bool {
     value
@@ -78,7 +104,7 @@ pub(crate) fn compare(a: &[u64], b: &[u64]) -> Ordering {
 }
 
 /// `a += b`; returns the carry out.
-fn add_assign(a: &mut [u64], b: &[u64]) -> bool {
+pub(crate) fn add_assign(a: &mut [u64], b: &[u64]) -> bool {
     assert_eq!(a.len(), b.len());
     let mut carry = false;
     for (x, &y) in a.iter_mut().zip(b) {
@@ -91,7 +117,7 @@ fn add_assign(a: &mut [u64], b: &[u64]) -> bool {
 }
 
 /// `a -= b`; returns the borrow out.
-fn sub_assign(a: &mut [u64], b: &[u64]) -> bool {
+pub(crate) fn sub_assign(a: &mut [u64], b: &[u64]) -> bool {
     assert_eq!(a.len(), b.len());
     let mut borrow = false;
     for (x, &y) in a.iter_mut().zip(b) {
@@ -181,6 +207,112 @@ fn mul_fixed<const N: usize>(a: &[u64], b: &[u64], n: &[u64], n0: u64, out: &mut
     *out = if top != 0 || !borrow { reduced } else { t };
 }
 
+/// Most limbs of a modulus for [`Modulus::invert`]: 521 bits.
+pub(crate) const INVERT_LIMBS_MAX: usize = 9;
+
+/// The 33 highest of the `bits` low bits of `value`, and its 31 lowest
+/// bits below them; all of it if `bits` is at most 64.
+fn ends(value: &[u64], bits: usize) -> u64 {
+    const LOW: u64 = (1 << 31) - 1;
+    if bits <= 64 {
+        return value[0];
+    }
+    let (limb, offset) = ((bits - 33) / 64, (bits - 33) % 64);
+    let mut high = value[limb] >> offset;
+    if offset > 31 {
+        high |= value.get(limb + 1).copied().unwrap_or(0) << (64 - offset);
+    }
+    (value[0] & LOW) | high << 31
+}
+
+/// `steps` steps of the binary algorithm of Euclid on `x` and an odd `y`:
+/// an odd x below y changes places with it, an odd x is reduced by y, and
+/// the then even x is halved.
+///
+/// Returns `[[f0, g0], [f1, g1]]` with which the numbers after the steps
+/// are `(f·x + g·y) / 2^steps`.
+#[inline]
+fn gcd_steps(mut x: u64, mut y: u64, steps: u32) -> [[i64; 2]; 2] {
+    let (mut f0, mut g0, mut f1, mut g1) = (1i64, 0i64, 0i64, 1i64);
+    for _ in 0..steps {
+        // By masks: a branch here would be guessed wrong every other time.
+        let odd = (x & 1).wrapping_neg();
+        let swap = odd & u64::from(x < y).wrapping_neg();
+        let exchange = (x ^ y) & swap;
+        (x, y) = (x ^ exchange, y ^ exchange);
+        let (odd, swap) = (odd as i64, swap as i64);
+        let exchange = (f0 ^ f1) & swap;
+        (f0, f1) = (f0 ^ exchange, f1 ^ exchange);
+        let exchange = (g0 ^ g1) & swap;
+        (g0, g1) = (g0 ^ exchange, g1 ^ exchange);
+        x = x.wrapping_sub(y & odd as u64) >> 1;
+        // Instead of halving f0 and g0, double the other two.
+        (f0, g0) = (f0 - (f1 & odd), g0 - (g1 & odd));
+        (f1, g1) = (f1 << 1, g1 << 1);
+    }
+    [[f0, g0], [f1, g1]]
+}
+
+/// `out = |f·x + g·y| / 2^steps`, and whether the sum was negative. The
+/// sum must be a multiple of `2^steps`, or with a modulus, a multiple of
+/// that is added first and the result is below it.
+#[inline]
+fn combine(
+    x: &[u64],
+    y: &[u64],
+    [f, g]: [i64; 2],
+    steps: u32,
+    modulus: Option<&Modulus>,
+    out: &mut [u64],
+) -> bool {
+    let (f, g) = (i128::from(f), i128::from(g));
+    let mask = (1u64 << steps) - 1;
+    let multiple = modulus.map_or(0, |modulus| {
+        let low = (f as u64)
+            .wrapping_mul(x[0])
+            .wrapping_add((g as u64).wrapping_mul(y[0]));
+        low.wrapping_mul(modulus.n0) & mask
+    });
+    // |f| + |g| is at most 2^31, so each sum has less than 98 bits.
+    let mut carry = 0i128;
+    let mut before = 0u64;
+    let limbs = out.len();
+    for index in 0..=limbs {
+        let sum = if index < limbs {
+            let mut sum = f * i128::from(x[index]) + g * i128::from(y[index]) + carry;
+            if let Some(modulus) = modulus {
+                sum += i128::from(multiple) * i128::from(modulus.n[index]);
+            }
+            sum
+        } else {
+            carry
+        };
+        let limb = sum as u64;
+        carry = sum >> 64;
+        if index == 0 {
+            debug_assert_eq!(limb & mask, 0);
+        } else {
+            out[index - 1] = before >> steps | limb << (64 - steps);
+        }
+        before = limb;
+    }
+    // What the top limb shifted out: the sign, or with a modulus also one
+    // bit more than the limbs hold.
+    let above = (before as i64) >> steps;
+    let negative = carry < 0;
+    if negative {
+        let mut borrow = true;
+        for limb in out.iter_mut() {
+            (*limb, borrow) = (!*limb).overflowing_add(u64::from(borrow));
+        }
+    } else if let Some(modulus) = modulus
+        && (above != 0 || compare(out, &modulus.n) != Ordering::Less)
+    {
+        sub_assign(out, &modulus.n);
+    }
+    negative
+}
+
 /// Arithmetic modulo an odd number, with products in Montgomery form.
 ///
 /// A value `x` is held as `x·R mod n` with `R = 2^(64·limbs)`, which lets a
@@ -216,28 +348,43 @@ impl Modulus {
         debug_assert_eq!(n[0].wrapping_mul(inverse), 1);
         let n0 = inverse.wrapping_neg();
 
-        // R mod n and R² mod n by doubling: 2^k mod n for k up to 128·limbs.
         let limbs = n.len();
-        let mut power = vec![0u64; limbs];
-        // Start from the largest power of two below n, so that the value
-        // stays below n throughout.
-        let start = bit_len(n) - 1;
-        power[start / 64] = 1 << (start % 64);
         let mut modulus = Self {
             n: n.to_vec(),
             n0,
             one: Vec::new(),
             r2: Vec::new(),
         };
-        for _ in start..64 * limbs {
-            modulus.double(&mut power);
-        }
-        modulus.one.clone_from(&power);
-        for _ in 0..64 * limbs {
-            modulus.double(&mut power);
+        modulus.one = modulus.power_of_two(64 * limbs);
+        // R² from 2^limbs·R with six squares: each doubles the power of two
+        // beside R.
+        let mut power = modulus.power_of_two(65 * limbs);
+        let mut square = vec![0; limbs];
+        for _ in 0..6 {
+            modulus.mul(&power, &power, &mut square);
+            std::mem::swap(&mut power, &mut square);
         }
         modulus.r2 = power;
         Some(modulus)
+    }
+
+    /// `2^exponent mod n`, one doubling for each bit that n does not have.
+    pub(crate) fn power_of_two(&self, exponent: usize) -> Vec<u64> {
+        // Start from the largest power of two below n, so that the value
+        // stays below n throughout.
+        let start = (bit_len(&self.n) - 1).min(exponent);
+        let mut power = vec![0u64; self.n.len()];
+        power[start / 64] = 1 << (start % 64);
+        for _ in start..exponent {
+            self.double(&mut power);
+        }
+        power
+    }
+
+    /// `-n⁻¹ mod 2⁶⁴`.
+    #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+    pub(crate) const fn n0(&self) -> u64 {
+        self.n0
     }
 
     pub(crate) fn limbs(&self) -> usize {
@@ -404,27 +551,76 @@ impl Modulus {
         self.pow(a, exponent, out);
     }
 
-    /// `value mod n` for a number of any length, not in Montgomery form.
-    pub(crate) fn reduce(&self, value: &[u64]) -> Vec<u64> {
-        let mut out = vec![0u64; self.n.len()];
-        // One doubling and one conditional addition per bit: slow, and
-        // only used for the few numbers that arrive longer than n.
-        for index in (0..bit_len(value)).rev() {
-            self.double(&mut out);
-            if bit(value, index) {
-                let mut carry = true;
-                for limb in &mut out {
-                    let (sum, overflow) = limb.overflowing_add(u64::from(carry));
-                    *limb = sum;
-                    carry = overflow;
-                    if !carry {
-                        break;
-                    }
-                }
-                if compare(&out, &self.n) != Ordering::Less {
-                    sub_assign(&mut out, &self.n);
+    /// The inverse of a plain number `a` modulo a **prime** `n` of at most
+    /// [`INVERT_LIMBS_MAX`] limbs, by the binary algorithm of Euclid. Zero
+    /// stays zero. Several times as fast as [`Modulus::invert_prime`].
+    ///
+    /// After Pornin, "Optimized Binary GCD for Modular Inversion" (2020):
+    /// 31 steps at a time run on the highest and lowest bits of the two
+    /// numbers alone, and what they did is then applied to all limbs.
+    pub(crate) fn invert(&self, a: &[u64]) -> [u64; INVERT_LIMBS_MAX] {
+        const STEPS: u32 = 31;
+        let n = &self.n[..];
+        let limbs = n.len();
+        assert!(a.len() == limbs && limbs <= INVERT_LIMBS_MAX);
+        assert_eq!(compare(a, n), Ordering::Less);
+        // `x = a·u` and `y = a·v` modulo n throughout, and y is odd.
+        let (mut x, mut y) = ([0; INVERT_LIMBS_MAX], [0; INVERT_LIMBS_MAX]);
+        let (mut u, mut v) = ([0; INVERT_LIMBS_MAX], [0; INVERT_LIMBS_MAX]);
+        x[..limbs].copy_from_slice(a);
+        y[..limbs].copy_from_slice(n);
+        u[0] = 1;
+        // Each step takes at least one bit off x or y together.
+        let rounds_max = (2 * 64 * limbs).div_ceil(STEPS as usize) + 1;
+        for _ in 0..rounds_max {
+            if is_zero(&x[..limbs]) {
+                break;
+            }
+            let bits = bit_len(&x[..limbs]).max(bit_len(&y[..limbs]));
+            let m = gcd_steps(ends(&x[..limbs], bits), ends(&y[..limbs], bits), STEPS);
+            let (mut next_x, mut next_y) = (x, y);
+            let x_negative = combine(&x, &y, m[0], STEPS, None, &mut next_x[..limbs]);
+            let y_negative = combine(&x, &y, m[1], STEPS, None, &mut next_y[..limbs]);
+            (x, y) = (next_x, next_y);
+            let signed = |[f, g]: [i64; 2], negative| if negative { [-f, -g] } else { [f, g] };
+            let (mut next_u, mut next_v) = (u, v);
+            for (out, factors) in [
+                (&mut next_u, signed(m[0], x_negative)),
+                (&mut next_v, signed(m[1], y_negative)),
+            ] {
+                let out = &mut out[..limbs];
+                // Between -n and 2n before this.
+                if combine(&u, &v, factors, STEPS, Some(self), out) {
+                    // `combine` gave the absolute value.
+                    let mut complement = [0; INVERT_LIMBS_MAX];
+                    complement[..limbs].copy_from_slice(n);
+                    sub_assign(&mut complement[..limbs], out);
+                    out.copy_from_slice(&complement[..limbs]);
                 }
             }
+            (u, v) = (next_u, next_v);
+        }
+        debug_assert!(is_zero(&x[..limbs]));
+        // y is the greatest common divisor: 1, or n for a = 0.
+        v
+    }
+
+    /// `value mod n` for a number of any length, not in Montgomery form.
+    pub(crate) fn reduce(&self, value: &[u64]) -> Vec<u64> {
+        let limbs = self.n.len();
+        let mut out = vec![0u64; limbs];
+        let (mut padded, mut montgomery, mut plain) = (out.clone(), out.clone(), out.clone());
+        for chunk in value.chunks(limbs).rev() {
+            // The rest so far times R ...
+            self.mul(&out, &self.r2, &mut montgomery);
+            out.copy_from_slice(&montgomery);
+            // ... plus the next limbs. A factor of a product may be any
+            // number below R, so this reduces them.
+            padded[..chunk.len()].copy_from_slice(chunk);
+            padded[chunk.len()..].fill(0);
+            self.to_montgomery(&padded, &mut montgomery);
+            self.from_montgomery(&montgomery, &mut plain);
+            self.add(&mut out, &plain);
         }
         out
     }
@@ -483,6 +679,50 @@ mod tests {
                     }
                     gap += 1;
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn both_inversions_agree() {
+        // The orders of P-256, P-384 and P-521, 2^61 - 1, 3, and the prime
+        // of P-256, whose inner limbs are zero.
+        for hex in [
+            "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf\
+             581a0db248b0a77aecec196accc52973",
+            "01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa\
+             51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409",
+            "1fffffffffffffff",
+            "0000000000000003",
+            "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+        ] {
+            let m = modulus(hex);
+            let limbs = m.limbs();
+            let mut state = 0x9e37_79b9_7f4a_7c15u64;
+            for round in 0..300 {
+                let mut a = vec![0u64; limbs];
+                match round {
+                    0..3 => a[0] = round.min(m.n[0] - 1),
+                    3..6 => {
+                        a.copy_from_slice(&m.n);
+                        a[0] -= (round - 2).min(m.n[0]);
+                    }
+                    _ => {
+                        for limb in &mut a {
+                            state ^= state << 13;
+                            state ^= state >> 7;
+                            state ^= state << 17;
+                            *limb = if state.is_multiple_of(7) { 0 } else { state };
+                        }
+                        a = m.reduce(&a);
+                    }
+                }
+                let (mut form, mut inverse) = (vec![0; limbs], vec![0; limbs]);
+                m.to_montgomery(&a, &mut form);
+                m.invert_prime(&form, &mut inverse);
+                m.from_montgomery(&inverse, &mut form);
+                assert_eq!(m.invert(&a)[..limbs], form, "1 / {a:x?} mod {hex}");
             }
         }
     }

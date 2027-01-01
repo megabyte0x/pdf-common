@@ -95,7 +95,11 @@ impl<'a> Stream<'a> {
 
     /// Replaces the raw content and updates `/Length`.
     pub fn set_content(&mut self, content: Vec<u8>) {
-        self.dict.set("Length", content.len());
+        let length = content.len();
+        match self.dict.get_mut(b"Length") {
+            Ok(value) => *value = length.into(),
+            Err(_) => self.dict.set("Length", length),
+        }
         self.content = Cow::Owned(content);
     }
 

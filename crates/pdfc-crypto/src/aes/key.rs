@@ -12,7 +12,7 @@ use crate::util::wipe;
 pub(super) const ROUND_KEYS_MAX: usize = 15;
 
 /// Round constants `x^(i-1)` in GF(2^8) for `i = 1..=10`.
-const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+pub(super) const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
 
 // FIPS 197 §5.2: the expansion of a key of `nk` words reads `RCON[i / nk - 1]`
 // for every multiple `i` of `nk` below `4 * (nk + 7)`. AES-128 (`nk = 4`)
@@ -29,71 +29,29 @@ pub(super) const fn round_key_count_valid(count: usize) -> bool {
     matches!(count, 11 | 13 | 15)
 }
 
-/// The expanded key in the single-block layout. The eight-block layout is
-/// derived on demand with [`RoundKeys::wide`], because short inputs (most
+/// The round keys as FIPS 197 byte strings, in the order of encryption,
+/// and their number.
+pub(super) type KeyBytes = ([[u8; 16]; ROUND_KEYS_MAX], usize);
+
+/// The expanded key for the bit-sliced code, in its single-block layout.
+/// The eight-block layout is derived on demand with [`RoundKeys::wide`], because short inputs (most
 /// PDF strings, each with its own key) never need it.
 pub(super) struct RoundKeys {
     /// Number of round keys in use: `Nr + 1` (11, 13 or 15).
     count: usize,
     narrow: [Narrow; ROUND_KEYS_MAX],
-    /// The same round keys as FIPS 197 byte strings, for the hardware
-    /// backends.
-    bytes: [[u8; 16]; ROUND_KEYS_MAX],
 }
 
 impl RoundKeys {
     /// Expands a 16-, 24- or 32-byte key.
     pub(super) fn new(key: &[u8]) -> Result<Self, CryptoError> {
-        // FIPS 197's `Nk`: the key length in 32-bit words.
-        let nk = match key.len() {
-            16 => 4,
-            24 => 6,
-            32 => 8,
-            _ => return Err(CryptoError::InvalidKeyLength),
-        };
-        let count = nk + 7;
-        assert!(round_key_count_valid(count));
-
-        let mut words = [[0u8; 4]; 4 * ROUND_KEYS_MAX];
-        for (word, chunk) in words.iter_mut().zip(key.as_chunks::<4>().0) {
-            word.copy_from_slice(chunk);
-        }
-        for i in nk..4 * count {
-            let mut temp = words[i - 1];
-            if i % nk == 0 {
-                temp.rotate_left(1);
-                temp = sub_word(temp);
-                temp[0] ^= RCON[i / nk - 1];
-            } else if nk > 6 && i % nk == 4 {
-                temp = sub_word(temp);
-            }
-            for (t, prev) in temp.iter_mut().zip(words[i - nk]) {
-                *t ^= prev;
-            }
-            words[i] = temp;
-        }
-
+        let (mut bytes, count) = expand(key, sub_word)?;
         let mut narrow = [Narrow::default(); ROUND_KEYS_MAX];
-        let mut bytes = [[0u8; 16]; ROUND_KEYS_MAX];
-        for ((slot, block), round) in narrow
-            .iter_mut()
-            .zip(&mut bytes)
-            .zip(words.as_chunks::<4>().0)
-            .take(count)
-        {
-            for (dst, word) in block.as_chunks_mut::<4>().0.iter_mut().zip(round) {
-                dst.copy_from_slice(word);
-            }
+        for (slot, block) in narrow.iter_mut().zip(&bytes[..count]) {
             *slot = Narrow::pack(block);
         }
-        wipe(&mut words);
-        let keys = Self {
-            count,
-            narrow,
-            bytes,
-        };
-        assert!(keys.narrow().len() == count && keys.bytes().len() == count);
-        Ok(keys)
+        wipe(&mut bytes);
+        Ok(Self { count, narrow })
     }
 
     /// Number of rounds plus one.
@@ -105,15 +63,6 @@ impl RoundKeys {
     pub(super) fn narrow(&self) -> &[Narrow] {
         debug_assert!(round_key_count_valid(self.count));
         &self.narrow[..self.count]
-    }
-
-    /// The `Nr + 1` round keys as byte strings, in encryption order.
-    #[cfg_attr(
-        not(any(target_arch = "x86_64", target_arch = "aarch64")),
-        allow(dead_code)
-    )]
-    pub(super) fn bytes(&self) -> &[[u8; 16]] {
-        &self.bytes[..self.count]
     }
 
     /// The round keys broadcast to the eight-block layout.
@@ -133,8 +82,45 @@ impl RoundKeys {
 impl Drop for RoundKeys {
     fn drop(&mut self) {
         wipe(&mut self.narrow);
-        wipe(&mut self.bytes);
     }
+}
+
+/// Expands a 16-, 24- or 32-byte key with the given `SubWord`.
+pub(super) fn expand(key: &[u8], sub_word: impl Fn(u32) -> u32) -> Result<KeyBytes, CryptoError> {
+    // FIPS 197's `Nk`: the key length in 32-bit words.
+    let nk = match key.len() {
+        16 => 4,
+        24 => 6,
+        32 => 8,
+        _ => return Err(CryptoError::InvalidKeyLength),
+    };
+    let count = nk + 7;
+    assert!(round_key_count_valid(count));
+
+    // Byte 0 of a word is its lowest, so `RotWord` turns toward the lower
+    // end and the round constant goes there.
+    let mut words = [0u32; 4 * ROUND_KEYS_MAX];
+    for (word, chunk) in words.iter_mut().zip(key.as_chunks::<4>().0) {
+        *word = u32::from_le_bytes(*chunk);
+    }
+    for i in nk..4 * count {
+        let mut temp = words[i - 1];
+        if i % nk == 0 {
+            temp = sub_word(temp.rotate_right(8)) ^ u32::from(RCON[i / nk - 1]);
+        } else if nk > 6 && i % nk == 4 {
+            temp = sub_word(temp);
+        }
+        words[i] = temp ^ words[i - nk];
+    }
+
+    let mut bytes = [[0u8; 16]; ROUND_KEYS_MAX];
+    for (block, round) in bytes.iter_mut().zip(words.as_chunks::<4>().0) {
+        for (slot, word) in block.as_chunks_mut::<4>().0.iter_mut().zip(round) {
+            *slot = word.to_le_bytes();
+        }
+    }
+    wipe(&mut words);
+    Ok((bytes, count))
 }
 
 /// Round keys in the eight-block layout, wiped on drop.
@@ -158,12 +144,10 @@ impl Drop for WideKeys {
 }
 
 /// `SubWord`: the S-box applied to four bytes, bit-sliced into `u8` lanes.
-fn sub_word(word: [u8; 4]) -> [u8; 4] {
-    let [a, b, c, d] = word;
+fn sub_word(word: u32) -> u32 {
     // Byte k of the input holds input byte k; after the transpose, byte b
     // holds bit b of the four input bytes.
-    let mut planes = transpose8(u64::from_le_bytes([a, b, c, d, 0, 0, 0, 0])).to_le_bytes();
+    let mut planes = transpose8(u64::from(word)).to_le_bytes();
     sub_bytes(&mut planes);
-    let out = transpose8(u64::from_le_bytes(planes)).to_le_bytes();
-    [out[0], out[1], out[2], out[3]]
+    transpose8(u64::from_le_bytes(planes)) as u32
 }

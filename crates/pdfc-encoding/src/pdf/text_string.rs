@@ -2,7 +2,9 @@
 //! order mark, UTF-8 with a byte order mark (PDF 2.0), otherwise
 //! `PDFDocEncoding`.
 
-use crate::pdf::BuiltinEncoding;
+use crate::pdf::{BuiltinEncoding, short};
+#[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+use crate::simd::short_avx512;
 use crate::utf8::Utf8Decoder;
 use crate::utf16::{Utf16Decoder, encode_utf16be};
 
@@ -71,11 +73,11 @@ pub fn decode_text_string(bytes: &[u8]) -> TextString {
             };
         }
     };
-    let (mut text, had_errors) = match encoding {
+    let (mut text, had_errors, has_escape) = match encoding {
         TextStringEncoding::Utf8 => decode_utf8(body),
         _ => decode_utf16(body, encoding == TextStringEncoding::Utf16Be),
     };
-    if text.contains(LANGUAGE_ESCAPE) {
+    if has_escape {
         text = remove_language_markers(&text);
     }
     TextString {
@@ -88,44 +90,43 @@ pub fn decode_text_string(bytes: &[u8]) -> TextString {
 /// UTF-8 to a string. Well-formed input, the usual case, is checked once
 /// and copied; anything else goes through the streaming decoder, which
 /// replaces each malformed sequence with U+FFFD.
-fn decode_utf8(body: &[u8]) -> (String, bool) {
+fn decode_utf8(body: &[u8]) -> (String, bool, bool) {
+    #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+    if let Some((text, has_escape)) = short_avx512::decode_utf8(body) {
+        return (text, false, has_escape);
+    }
     if let Ok(text) = std::str::from_utf8(body) {
-        return (text.to_owned(), false);
+        return (
+            text.to_owned(),
+            false,
+            body.contains(&(LANGUAGE_ESCAPE as u8)),
+        );
     }
     let mut text = String::with_capacity(body.len());
     let had_errors = Utf8Decoder::default().decode(body, &mut text, true);
-    (text, had_errors)
+    let has_escape = text.contains(LANGUAGE_ESCAPE);
+    (text, had_errors, has_escape)
 }
 
-/// UTF-16 to a string. Text strings are short (titles, labels, field
-/// names), so units in the Basic Multilingual Plane are converted in one
-/// plain pass; the first surrogate or odd byte hands the whole string to
-/// the streaming decoder, which pairs surrogates and replaces lone ones.
-fn decode_utf16(body: &[u8], big_endian: bool) -> (String, bool) {
-    let mut text = String::with_capacity(body.len() / 2 + body.len() / 8);
+/// UTF-16 to a string, whether it had errors and whether it has an escape.
+/// A surrogate or an odd byte hands the whole string to the streaming
+/// decoder, which pairs surrogates and replaces lone ones.
+fn decode_utf16(body: &[u8], big_endian: bool) -> (String, bool, bool) {
     let (pairs, odd) = body.as_chunks::<2>();
-    let mut plain = odd.is_empty();
-    if plain {
-        for &pair in pairs {
-            let unit = if big_endian {
-                u16::from_be_bytes(pair)
-            } else {
-                u16::from_le_bytes(pair)
-            };
-            // Every unit outside the surrogate range is a scalar value.
-            let Some(c) = char::from_u32(u32::from(unit)) else {
-                plain = false;
-                break;
-            };
-            text.push(c);
+    if odd.is_empty() {
+        #[cfg(all(target_arch = "x86_64", pdfc_avx512))]
+        if let Some((text, has_escape)) = short_avx512::decode_utf16(pairs, big_endian) {
+            return (text, false, has_escape);
+        }
+        let decoded = short::decode_utf16(pairs, big_endian);
+        if !decoded.irregular {
+            return (decoded.text, false, decoded.has_escape);
         }
     }
-    if plain {
-        return (text, false);
-    }
-    text.clear();
+    let mut text = String::with_capacity(body.len() / 2 + body.len() / 8);
     let had_errors = Utf16Decoder::new(big_endian).decode(body, &mut text, true);
-    (text, had_errors)
+    let has_escape = text.contains(LANGUAGE_ESCAPE);
+    (text, had_errors, has_escape)
 }
 
 /// Removes `ESC ll ESC` and `ESC llcc ESC` markers (ASCII letters); other
@@ -170,35 +171,16 @@ pub fn pdf_doc_char(byte: u8) -> Option<char> {
 /// text and whether any byte was undefined.
 #[must_use]
 pub fn decode_pdf_doc(bytes: &[u8]) -> (String, bool) {
-    // Printable ASCII and the control codes below 0x18 map to themselves,
-    // so the run of them at the start is copied as it is. Most strings are
-    // nothing else; the others pay for one scan, not two.
-    let plain = bytes
-        .iter()
-        .position(|&b| !(b < 0x18 || (0x20..0x7F).contains(&b)))
-        .unwrap_or(bytes.len());
-    // The other bytes take two or three bytes each in UTF-8.
-    let capacity = bytes.len() + (bytes.len() - plain);
-    let mut text = String::with_capacity(capacity);
-    let rest = match std::str::from_utf8(&bytes[..plain]) {
-        Ok(prefix) => {
-            text.push_str(prefix);
-            &bytes[plain..]
-        }
-        // Not reachable, since the prefix is ASCII; decoding everything
-        // the slow way is right in any case.
-        Err(_) => bytes,
-    };
-    let mut errors = false;
-    for &byte in rest {
-        if let Some(c) = pdf_doc_char(byte) {
-            text.push(c);
-        } else {
-            text.push(char::REPLACEMENT_CHARACTER);
-            errors = true;
-        }
+    // Printable ASCII and the control codes below 0x18 stand for
+    // themselves, and most strings have nothing else.
+    let plain = |&b: &u8| b < 0x18 || (0x20..0x7F).contains(&b);
+    if bytes.iter().fold(true, |all, b| all & plain(b))
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return (text.to_owned(), false);
     }
-    (text, errors)
+    let decoded = short::decode_pdf_doc(bytes);
+    (decoded.text, decoded.irregular)
 }
 
 /// The `PDFDocEncoding` byte for `c`, if Table D.2 defines one (of the
@@ -306,6 +288,91 @@ mod tests {
         assert_eq!(encode_text_string("\u{1}")[..2], [0xFE, 0xFF]);
     }
 
+    /// Every way through the code against the standard library, for lengths
+    /// on both sides of a vector and of a block, and for units that are
+    /// errors, escapes or next to a limit of the encodings.
+    #[test]
+    fn strings_of_every_length_match_the_standard_library() {
+        const UNITS: [u16; 16] = [
+            0, 0x1B, 0x41, 0x7F, 0x80, 0x3B1, 0x7FF, 0x800, 0x3042, 0xD7FF, 0xD800, 0xDBFF, 0xDC00,
+            0xE000, 0xFFFD, 0xFFFF,
+        ];
+        let mut state = 7u64;
+        let mut random = move |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 20) as usize % below
+        };
+        for len in (0..=140).chain([191, 192, 193, 300]) {
+            // The first choices have neither surrogates nor escapes.
+            for choices in [&UNITS[2..10], &UNITS[2..10], &UNITS[..10], &UNITS[..]] {
+                let units: Vec<u16> = (0..len).map(|_| choices[random(choices.len())]).collect();
+                let text: String = char::decode_utf16(units.iter().copied())
+                    .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                    .collect();
+                let unpaired = char::decode_utf16(units.iter().copied()).any(|c| c.is_err());
+                let expected = remove_language_markers(&text);
+                for (mark, bytes) in [
+                    (
+                        [0xFE, 0xFF],
+                        units.iter().flat_map(|u| u.to_be_bytes()).collect(),
+                    ),
+                    (
+                        [0xFF, 0xFE],
+                        units
+                            .iter()
+                            .flat_map(|u| u.to_le_bytes())
+                            .collect::<Vec<_>>(),
+                    ),
+                ] {
+                    let decoded = decode_text_string(&[&mark[..], &bytes].concat());
+                    assert_eq!(decoded.text, expected, "{units:x?}");
+                    assert_eq!(decoded.had_errors, unpaired, "{units:x?}");
+                    // Half a unit too much.
+                    let decoded = decode_text_string(&[&mark[..], &bytes, b"x"].concat());
+                    assert!(decoded.had_errors);
+                }
+                // The portable code, which not every CPU runs above.
+                let pairs: Vec<[u8; 2]> = units.iter().map(|u| u.to_be_bytes()).collect();
+                let portable = short::decode_utf16(&pairs, true);
+                let surrogate = units.iter().any(|u| (0xD800..0xE000).contains(u));
+                assert_eq!(portable.irregular, surrogate);
+                assert_eq!(portable.has_escape, units.contains(&0x1B));
+                assert!(surrogate || portable.text == text, "{units:x?}");
+
+                // The same text in UTF-8, as it is and with one byte changed,
+                // which most of the time is an error.
+                let mut bytes = [b"\xEF\xBB\xBF", text.as_bytes()].concat();
+                let decoded = decode_text_string(&bytes);
+                assert_eq!((&decoded.text, decoded.had_errors), (&expected, false));
+                let at = 3 + random(bytes.len() - 2);
+                if let Some(byte) = bytes.get_mut(at) {
+                    *byte ^= 1 << random(8);
+                } else {
+                    bytes.push(0xE3);
+                }
+                let lossy = String::from_utf8_lossy(&bytes[3..]);
+                let decoded = decode_text_string(&bytes);
+                assert_eq!(decoded.text, remove_language_markers(&lossy), "{bytes:x?}");
+                assert_eq!(decoded.had_errors, std::str::from_utf8(&bytes).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn pdf_doc_strings_match_their_table() {
+        let all: Vec<u8> = (0..=255).collect();
+        for start in 0..=255 {
+            for len in [0, 1, 7, 63, 64, 65, 200] {
+                let bytes = &all[start..(start + len).min(256)];
+                let chars: Vec<_> = bytes.iter().map(|&b| pdf_doc_char(b)).collect();
+                let expected: String = chars.iter().map(|c| c.unwrap_or('\u{FFFD}')).collect();
+                assert_eq!(decode_pdf_doc(bytes), (expected, chars.contains(&None)));
+            }
+        }
+    }
+
     #[test]
     fn forms_choose_the_encoding() {
         use TextStringForm::{AsciiOrUtf8, AsciiOrUtf16, PdfDocOrUtf16};
@@ -351,13 +418,19 @@ mod tests {
             }
             let mut expected = String::new();
             let errors = Utf8Decoder::default().decode(&body, &mut expected, true);
-            assert_eq!(decode_utf8(&body), (expected, errors), "utf-8 {body:?}");
+            let escape = expected.contains(LANGUAGE_ESCAPE);
+            assert_eq!(
+                decode_utf8(&body),
+                (expected, errors, escape),
+                "utf-8 {body:?}"
+            );
             for big_endian in [true, false] {
                 let mut expected = String::new();
                 let errors = Utf16Decoder::new(big_endian).decode(&body, &mut expected, true);
+                let escape = expected.contains(LANGUAGE_ESCAPE);
                 assert_eq!(
                     decode_utf16(&body, big_endian),
-                    (expected, errors),
+                    (expected, errors, escape),
                     "utf-16 {body:?}"
                 );
             }
