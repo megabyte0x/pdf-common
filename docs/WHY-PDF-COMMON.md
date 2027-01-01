@@ -40,7 +40,7 @@ That means less CPU time per job generally means less battery used. **We have no
 ## 4. Space
 
 - **No C libraries to ship.** All 32 library crates depend only on each other and the Rust standard library (checked by `scripts/check-no-external-deps.py`). An app doesn't need to bundle zlib, libjpeg-turbo, libwebp, FreeType, HarfBuzz, OpenSSL or qpdf builds for each platform.
-- **Runs in the browser.** The WebAssembly build of the PDF open/merge/rotate/analyse crates (`pdfc-wasm`, which includes `pdfc-core` and `pdfc-ops`) is about **1.26 MB**, or 380 KB compressed (`--profile wasm`). Files processed this way never leave the user's device.
+- **Runs in the browser.** The WebAssembly module for page edits, forms and passwords (`pdfc-wasm`, which includes `pdfc-core` and `pdfc-ops`) is about **1.33 MB**, or 500 KB compressed (`--profile wasm`). Files processed this way never leave the user's device.
 - **Memory.** Peak memory against the references was **not** measured in this round, so we make no claim against them. `merge_files` merges 589 files (290 MB) with a peak of 72 MB. Our own peak heap per input size is charted in [benchmarks/README.md](benchmarks/README.md#memory).
 
 ## 5. Fewer ways to get hacked

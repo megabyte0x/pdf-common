@@ -10,11 +10,11 @@ use crate::list::{
 use crate::path::{Matrix, Verb};
 use crate::quick::QuickMap;
 use crate::raster::{Piece, Raster, Row, overlap};
+use crate::sync::Instant;
 use std::collections::VecDeque;
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
 
 /// Clip and mask planes kept for the band being painted.
 const PLANES_MAX: usize = 32;

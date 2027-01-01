@@ -8,13 +8,13 @@ use crate::obj::Obj;
 use crate::paint::{Layer, Painter, SMALL_ITEMS, Small};
 use crate::path::{Back, Matrix, Path};
 use crate::stamp;
-use crate::sync::lock;
+use crate::sync::{HAS_THREADS, Instant, lock};
 use crate::tile::LOOKED_UP_MAX;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Pixels along a side of the result.
 const SIDE_MAX: u32 = 1 << 15;
@@ -69,7 +69,8 @@ const READ_STACK_BYTES: usize = 32 << 20;
 pub struct RenderOptions {
     /// Threads to use; 0 for one per processor.
     pub threads: usize,
-    /// Stop reading the page after this time and show what is there.
+    /// Stop reading the page after this time and show what is there. Without
+    /// a clock, as in a WebAssembly module, this does nothing.
     pub time_limit: Option<Duration>,
     /// Where a page is mostly edges of shapes that meet inside of pixels,
     /// look at every pixel in many places instead of taking what covers it
@@ -184,7 +185,11 @@ fn gather(from: &[u8], fine: usize, width: usize, sums: &mut [u32], threads: usi
             .chunks(part * row * fine * fine)
             .zip(sums.chunks_mut(part * row))
         {
-            s.spawn(move || work(from, sums));
+            if HAS_THREADS {
+                s.spawn(move || work(from, sums));
+            } else {
+                work(from, sums);
+            }
         }
     });
 }
@@ -555,6 +560,7 @@ impl Press<'_, '_> {
 
 fn threads_of(options: &RenderOptions) -> usize {
     match options.threads {
+        _ if !HAS_THREADS => 1,
         0 => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
         n => n,
     }
@@ -656,6 +662,9 @@ impl Document {
                 each(number, drawn.map(|_| &image));
             }
         };
+        if !HAS_THREADS {
+            return work();
+        }
         std::thread::scope(|s| {
             for _ in 0..threads.min(pages.len()) {
                 let _ = start("page")
@@ -685,7 +694,7 @@ impl Document {
             pixels: [width, height],
             fine: 1,
             shift: [0.0; 2],
-            here,
+            here: here || !HAS_THREADS,
             only: None,
         };
         let mut first = {
@@ -778,7 +787,7 @@ impl Document {
             pixels,
             fine,
             shift: [0.0; 2],
-            here: false,
+            here: !HAS_THREADS,
             only: Some(&only),
         };
         let samples = self.pass(page, size, Some(until), u64::MAX, options, Kept::default());
@@ -834,7 +843,7 @@ impl Document {
                 pixels,
                 fine,
                 shift,
-                here: false,
+                here: !HAS_THREADS,
                 only: None,
             };
             let kept = if stamps.0 == fine {
@@ -1118,7 +1127,7 @@ mod tests {
             pixels,
             fine: 1,
             shift: [0.0; 2],
-            here: false,
+            here: !HAS_THREADS,
             only: None,
         };
         // Marks are only made where meetings are counted.

@@ -1,6 +1,6 @@
 # Releasing
 
-Publishing a GitHub release publishes the crates. The workflow in `.github/workflows/publish-crates.yml` runs when a release is published, and uploads `pdfc` and every `pdfc-*` crate to crates.io, in dependency order. Once it is [set up](#the-python-package), `.github/workflows/publish-python.yml` uploads the Python package to PyPI at the same time.
+Publishing a GitHub release publishes the crates. The workflow in `.github/workflows/publish-crates.yml` runs when a release is published, and uploads `pdfc` and every `pdfc-*` crate to crates.io, in dependency order. Once it is [set up](#the-python-package), `.github/workflows/publish-python.yml` uploads the Python package to PyPI at the same time. The [npm package](#the-npm-package) has a workflow of its own too, `.github/workflows/publish-npm.yml`.
 
 Publishing is permanent. A version on crates.io can be yanked, which hides it from new projects, but never removed or uploaded again. That is why the workflow checks and builds everything before the first upload.
 
@@ -66,6 +66,52 @@ python3 scripts/publish-crates.py --dry-run   # package and build every crate
 ## Adding a crate
 
 A new crate under `crates/` is published with the next release without further setup, as long as its `Cargo.toml` has a `description`, uses the workspace `license` (or names its own), and is listed under `[workspace.dependencies]` with the workspace version. Mark a crate that must never be published with `publish = false`. CI runs `scripts/publish-crates.py --check` on every pull request, so a crate that could not be published fails there and not on release day.
+
+## The npm package
+
+`.github/workflows/publish-npm.yml` runs for the same releases. It builds `pdf-common` with the version in `Cargo.toml`, tests it and uploads it to npm. It is independent of the crates: if one of the two fails, the other still goes out.
+
+npm lets a workflow publish without a stored token (trusted publishing), but only a package that exists already. So the first version is published by hand. Until then the workflow builds and tests the package, says that npm isn't set up, uploads nothing and ends well, so that it doesn't get in the way of a release.
+
+### Publishing the first version
+
+It takes an npm account with two-factor authentication, Node.js 22.14 or later and npm 11.15 or later (`npm install -g npm@latest`).
+
+1. Publish a GitHub release as above. Its **Publish npm package** run has the finished package under **Artifacts**, as `npm-package`. Download and unpack it.
+2. Publish the file in it, and confirm with the second factor:
+
+   ```sh
+   npm login
+   npm publish ./pdf-common-0.3.0.tgz --access public   # the version of the release
+   ```
+
+3. Let the workflow publish from now on:
+
+   ```sh
+   npm trust github pdf-common --repo megabyte0x/pdf-common --file publish-npm.yml --allow-publish
+   ```
+
+   npm wants a first release to follow within two days, or the setting expires. If that is too soon, do this step right before the next release.
+4. Optional, once a release went out that way: on npmjs.com, under the package's **Settings → Publishing access**, choose to disallow tokens.
+
+A version on npm can't be uploaded twice, and after 72 hours hardly be taken back.
+
+### Later versions
+
+Nothing to do: the release publishes them. A version that is on npm already is skipped, so the run can be repeated. To rehearse, choose **Actions → Publish npm package → Run workflow**, which never uploads to npm.
+
+### Building it yourself
+
+```sh
+rustup target add wasm32-unknown-unknown
+cd npm
+npm ci
+node scripts/build.mjs --pack   # build/pdf-common-<version>.tgz
+node scripts/check-size.mjs
+node --test test/node.test.mjs test/types.test.mjs   # needs qpdf, poppler-utils and mupdf-tools
+npx playwright install chromium firefox webkit
+node --test test/browser.test.mjs
+```
 
 ## The Python package
 

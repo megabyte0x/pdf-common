@@ -1,12 +1,47 @@
 //! # pdfc-wasm
 //!
-//! A WebAssembly module exposing [`pdfc_ops`] (size analysis, merge and
-//! right-angle rotation) through a small C ABI, with no wasm-bindgen glue.
+//! PDF jobs for WebAssembly over a small C ABI, with no wasm-bindgen glue.
+//! The module imports nothing; instantiate it with an empty import object.
+//! The npm package `pdf-common` wraps it for JavaScript and TypeScript.
 //!
-//! The module imports nothing; instantiate it with an empty import object
-//! and call the exports below.
+//! ## Groups
+//! Each feature adds a group of exports, and a module holds the code of its
+//! groups only:
 //!
-//! ## Exports
+//! | Feature | Exports |
+//! | --- | --- |
+//! | `pages` (default) | `pdfc_info`, `pdfc_size`, `pdfc_merge`, `pdfc_split`, `pdfc_extract`, `pdfc_rotate`, `pdfc_crop`, `pdfc_scale`, `pdfc_form_fields`, `pdfc_form_fill`, `pdfc_encrypt`, `pdfc_decrypt`, and the first exports of this crate below |
+//! | `text` | `pdfc_text` |
+//! | `compress` | `pdfc_compress` |
+//! | `render` | `pdfc_view_open`, `pdfc_view_draw` |
+//! | `sign` | `pdfc_sign_prepare`, `pdfc_sign_finish` |
+//!
+//! ## Calling a `pdfc_*` export
+//! All have the signature `(request, request_length, result) -> status`:
+//!
+//! 1. Take a buffer for the request from `pdfc_alloc(length)` and eight
+//!    bytes for the result. A null pointer means there is no memory.
+//! 2. Write the request: the fields that the export's documentation lists,
+//!    one after the other. Numbers are little-endian, `bytes` and `text`
+//!    (UTF-8) are a `u32` length and then the bytes, and `rest` is
+//!    everything up to the end.
+//! 3. Call the export, then read the descriptor from the result: a `u32`
+//!    pointer and a `u32` length. With status 0 it is the answer, otherwise
+//!    a message in English.
+//! 4. Free all three with `pdfc_dealloc(pointer, length)`.
+//!
+//! | Status | Meaning |
+//! | --- | --- |
+//! | 0 | success |
+//! | 1 | unreadable PDF, or a request that makes no sense |
+//! | 2 | the PDF, or what is asked, is deliberately not supported |
+//! | 3 | the PDF is encrypted, or the password is wrong |
+//! | 4 | a limit against hostile files was reached |
+//!
+//! Pages are counted from 1. Where a request has `pages`, it is a range such
+//! as `1-3,5,end` (see `pdfc_ops::range`), and an empty text means all pages.
+//!
+//! ## The first exports
 //! | Symbol | Signature | Notes |
 //! | --- | --- | --- |
 //! | `size_analyzer_alloc` | `(len) -> ptr` | zeroed buffer, null on failure |
@@ -17,27 +52,54 @@
 //! | `pdf_rotate_alloc` / `pdf_rotate_dealloc` | as above (8-byte aligned) | also frees rotate output |
 //! | `pdf_rotate_run` | `(in, in_len, degrees, out) -> status` | writes `u32 ptr, u32 len` of the output |
 //!
-//! Status codes: `0` success, `1` invalid input or failure, `2` PDF variant
-//! (or angle) not supported — the caller should fall back to another engine.
-//! Output buffers belong to the caller, who frees them with the matching
-//! `*_dealloc` and the length from the descriptor.
+//! They answer with status 0, 1 or 2 and no message.
 //!
 //! ## Safety
-//! The `unsafe` code here is confined to the exported functions that turn
-//! JavaScript-provided pointers into slices and to the allocator wrappers
+//! The `unsafe` code here is confined to the exported functions, which turn
+//! JavaScript-provided pointers into slices, and to the allocator wrappers
 //! they use. Each block states the contract it relies on. Allocation
-//! failure returns a null pointer instead of aborting.
+//! failure of a request returns a null pointer instead of aborting.
 //!
 //! Bad arguments from the caller (null pointers, lengths, unreadable PDFs)
 //! return a status code: a panic would abort the whole WASM instance. The
-//! assertions below only check this module's own invariants.
+//! assertions in this crate only check its own invariants. A host should
+//! still be ready for a trap, which running out of memory or stack is, and
+//! drop the instance then.
+//!
+//! The module has no clock and no source of randomness. What needs one of
+//! them takes it from the request: the signing time, and the seed of an
+//! encryption.
 
-use std::alloc::{Layout, alloc_zeroed, dealloc};
-use std::ptr::{self, NonNull};
+#[cfg(feature = "pages")]
+mod classic;
+#[cfg(feature = "compress")]
+mod compress;
+// Each group of exports uses its own share of these two.
+#[cfg_attr(not(feature = "pages"), allow(dead_code))]
+mod failure;
+#[cfg(feature = "pages")]
+mod forms;
+mod memory;
+#[cfg(feature = "pages")]
+mod pages;
+#[cfg(feature = "render")]
+mod render;
+#[cfg(feature = "pages")]
+mod security;
+#[cfg(feature = "sign")]
+mod sign;
+#[cfg(all(test, feature = "pages"))]
+mod tests;
+#[cfg(feature = "text")]
+mod text;
+#[cfg_attr(not(all(feature = "pages", feature = "render")), allow(dead_code))]
+mod wire;
 
-use pdfc_ops::merge::{MergeError, merge_pdfs, unpack_inputs};
-use pdfc_ops::rotate::{RotateError, rotate_pdf_right_angle};
-use pdfc_ops::size::{SizeError, analyze_pdf};
+#[cfg(feature = "pages")]
+pub use classic::{
+    pdf_merge_alloc, pdf_merge_dealloc, pdf_merge_run, pdf_rotate_alloc, pdf_rotate_dealloc,
+    pdf_rotate_run, size_analyzer_alloc, size_analyzer_dealloc, size_analyzer_run,
+};
 
 /// Success.
 pub const STATUS_OK: i32 = 0;
@@ -45,279 +107,129 @@ pub const STATUS_OK: i32 = 0;
 pub const STATUS_INVALID: i32 = 1;
 /// The PDF variant or the request is deliberately unsupported.
 pub const STATUS_UNSUPPORTED: i32 = 2;
+/// The PDF is encrypted, or the password given does not open it.
+pub const STATUS_PASSWORD: i32 = 3;
+/// A limit that protects against hostile files was reached.
+pub const STATUS_LIMIT: i32 = 4;
 
-/// Size of the size-analyzer result record in bytes.
-const SIZE_RESULT_LENGTH: usize = 48;
-/// Size of an output descriptor (`u32` pointer, `u32` length).
-const DESCRIPTOR_LENGTH: usize = 8;
-/// Alignment of buffers from the size and merge allocators (as `Box<[u8]>`).
-const BYTE_ALIGN: usize = 1;
-/// Alignment of buffers from the rotate allocator.
-const ROTATE_ALIGN: usize = 8;
-
-const _: () = assert!(SIZE_RESULT_LENGTH == 6 * size_of::<u64>());
-const _: () = assert!(DESCRIPTOR_LENGTH == 2 * size_of::<u32>());
-const _: () = assert!(BYTE_ALIGN.is_power_of_two() && ROTATE_ALIGN.is_power_of_two());
-// A zero-length allocation returns a dangling `u64` pointer, which must be
-// aligned for every allocator here.
-const _: () = assert!(BYTE_ALIGN <= align_of::<u64>() && ROTATE_ALIGN <= align_of::<u64>());
-
-/// Allocates `length` zeroed bytes with `align`; null on failure. A zero
-/// length yields a dangling, non-null pointer that must not be read.
-fn allocate(length: usize, align: usize) -> *mut u8 {
-    // `align` is always one of this module's constants, never caller input.
-    assert!(align == BYTE_ALIGN || align == ROTATE_ALIGN);
-    if length == 0 {
-        return NonNull::<u64>::dangling().as_ptr().cast();
-    }
-    let Ok(layout) = Layout::from_size_align(length, align) else {
-        return ptr::null_mut();
-    };
-    #[allow(unsafe_code)]
-    // SAFETY: `layout` has a non-zero size, as `alloc_zeroed` requires.
-    unsafe {
-        alloc_zeroed(layout)
-    }
-}
-
-/// Frees a buffer obtained from [`allocate`] with the same `length` and `align`.
-///
-/// # Safety
-/// `pointer` must come from `allocate(length, align)` (or be null) and must
-/// not be used afterwards.
-#[allow(unsafe_code)]
-unsafe fn release(pointer: *mut u8, length: usize, align: usize) {
-    assert!(align == BYTE_ALIGN || align == ROTATE_ALIGN);
-    if pointer.is_null() || length == 0 {
-        return;
-    }
-    if let Ok(layout) = Layout::from_size_align(length, align) {
-        // SAFETY: per this function's contract the block was allocated by the
-        // global allocator with exactly this layout.
-        unsafe { dealloc(pointer, layout) };
-    }
-}
-
-/// Copies `output` into a fresh buffer from `allocate(.., align)` and writes
-/// its descriptor to `result`. Returns the status code.
-///
-/// # Safety
-/// `result` must be valid for writing [`DESCRIPTOR_LENGTH`] bytes.
-#[allow(unsafe_code)]
-unsafe fn publish(output: &[u8], align: usize, result: *mut u8) -> i32 {
-    // Every caller rejects a null `result` with a status code first.
-    assert!(!result.is_null());
-    let buffer = allocate(output.len(), align);
-    if buffer.is_null() {
-        return STATUS_INVALID;
-    }
-    let mut descriptor = [0_u8; DESCRIPTOR_LENGTH];
-    descriptor[..4].copy_from_slice(&(buffer as usize as u32).to_le_bytes());
-    descriptor[4..].copy_from_slice(&(output.len() as u32).to_le_bytes());
-    // SAFETY: `buffer` was just allocated with room for `output.len()` bytes
-    // and cannot overlap `output`; `result` is writable for the descriptor
-    // per this function's contract and is a separate allocation.
-    unsafe {
-        ptr::copy_nonoverlapping(output.as_ptr(), buffer, output.len());
-        ptr::copy_nonoverlapping(descriptor.as_ptr(), result, DESCRIPTOR_LENGTH);
-    }
-    STATUS_OK
-}
-
-/// Hands `output` itself to the caller (no copy) and writes its descriptor.
-/// The buffer is freed later with `release(.., BYTE_ALIGN)`, which matches
-/// the layout of a `Box<[u8]>`.
-///
-/// # Safety
-/// `result` must be valid for writing [`DESCRIPTOR_LENGTH`] bytes.
-#[allow(unsafe_code)]
-unsafe fn publish_owned(output: Vec<u8>, result: *mut u8) -> i32 {
-    // Every caller rejects a null `result` with a status code first.
-    assert!(!result.is_null());
-    let boxed = output.into_boxed_slice();
-    let length = boxed.len();
-    let buffer = Box::into_raw(boxed).cast::<u8>();
-    let mut descriptor = [0_u8; DESCRIPTOR_LENGTH];
-    descriptor[..4].copy_from_slice(&(buffer as usize as u32).to_le_bytes());
-    descriptor[4..].copy_from_slice(&(length as u32).to_le_bytes());
-    // SAFETY: `result` is writable for the descriptor per this function's
-    // contract and does not overlap the local `descriptor`.
-    unsafe { ptr::copy_nonoverlapping(descriptor.as_ptr(), result, DESCRIPTOR_LENGTH) };
-    STATUS_OK
-}
-
-/// Borrows `length` bytes at `pointer` as a slice.
-///
-/// # Safety
-/// `pointer` must be non-null and valid for reads of `length` bytes for the
-/// returned lifetime, with no concurrent writes.
-#[allow(unsafe_code)]
-unsafe fn input_slice<'a>(pointer: *const u8, length: usize) -> &'a [u8] {
-    // Every caller rejects a null `pointer` with a status code first.
-    assert!(!pointer.is_null());
-    if length == 0 {
-        return &[];
-    }
-    // SAFETY: guaranteed by this function's contract.
-    unsafe { std::slice::from_raw_parts(pointer, length) }
-}
-
-/// Allocates a zeroed buffer for size-analyzer input or results.
+/// Allocates a zeroed buffer for a request or a result; null on failure.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub extern "C" fn size_analyzer_alloc(length: usize) -> *mut u8 {
-    allocate(length, BYTE_ALIGN)
+pub extern "C" fn pdfc_alloc(length: usize) -> *mut u8 {
+    memory::allocate(length, memory::BYTE_ALIGN)
 }
 
-/// Frees a buffer from [`size_analyzer_alloc`].
+/// Frees a buffer from [`pdfc_alloc`], or the answer of a `pdfc_*` export.
 ///
 /// # Safety
-/// `pointer` must come from `size_analyzer_alloc(length)` and not be used again.
+/// `pointer` must come from `pdfc_alloc(length)` or be the answer of an
+/// export with its reported length, and not be used again.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn size_analyzer_dealloc(pointer: *mut u8, length: usize) {
+pub unsafe extern "C" fn pdfc_dealloc(pointer: *mut u8, length: usize) {
     // SAFETY: forwarded caller contract.
-    unsafe { release(pointer, length, BYTE_ALIGN) };
+    unsafe { memory::release(pointer, length, memory::BYTE_ALIGN) };
 }
 
-/// Analyzes the PDF at `input_pointer` and writes six little-endian `u64`
-/// values (pages, images, fonts, page content, metadata, other streams) to
-/// `result_pointer`. Returns a status code.
-///
-/// # Safety
-/// `input_pointer` must be readable for `input_length` bytes and
-/// `result_pointer` writable for 48 bytes.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn size_analyzer_run(
-    input_pointer: *const u8,
-    input_length: usize,
-    result_pointer: *mut u8,
-) -> i32 {
-    if input_length > isize::MAX as usize || input_pointer.is_null() || result_pointer.is_null() {
-        return STATUS_INVALID;
-    }
-    // SAFETY: non-null and readable for `input_length` bytes per the contract.
-    let input = unsafe { input_slice(input_pointer, input_length) };
-    let analysis = match analyze_pdf(input) {
-        Ok(analysis) => analysis,
-        Err(SizeError::Unsupported(_)) => return STATUS_UNSUPPORTED,
-        Err(SizeError::Invalid(_)) => return STATUS_INVALID,
-    };
-    let values = [
-        analysis.pages,
-        analysis.images,
-        analysis.fonts,
-        analysis.page_content,
-        analysis.metadata,
-        analysis.other_streams,
-    ];
-    let mut record = [0_u8; SIZE_RESULT_LENGTH];
-    debug_assert_eq!(record.as_chunks_mut::<8>().0.len(), values.len());
-    for (slot, value) in record.as_chunks_mut::<8>().0.iter_mut().zip(values) {
-        slot.copy_from_slice(&value.to_le_bytes());
-    }
-    // SAFETY: `result_pointer` is non-null and writable for 48 bytes per the
-    // contract; `record` is a distinct local buffer.
-    unsafe { ptr::copy_nonoverlapping(record.as_ptr(), result_pointer, SIZE_RESULT_LENGTH) };
-    STATUS_OK
+/// Exports jobs under the common signature.
+macro_rules! exports {
+    ($($(#[$about:meta])* $name:ident = $job:path;)*) => {$(
+        $(#[$about])*
+        ///
+        /// # Safety
+        /// `request` must be readable for `length` bytes and `result`
+        /// writable for 8 bytes.
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(request: *const u8, length: usize, result: *mut u8) -> i32 {
+            // SAFETY: forwarded caller contract.
+            unsafe { memory::serve(request, length, result, $job) }
+        }
+    )*};
 }
 
-/// Allocates a zeroed buffer for merge input, descriptors or output.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub extern "C" fn pdf_merge_alloc(length: usize) -> *mut u8 {
-    allocate(length, BYTE_ALIGN)
+#[cfg(feature = "pages")]
+exports! {
+    /// Tells what a PDF is. Request: `rest` the PDF. Answer: `u8` 1 when
+    /// it is encrypted (and opens without a password), `u8` 1 when it is
+    /// signed, `u32` pages, and for each its width and height as shown
+    /// (`f64`, points) and its rotation (`u32`, degrees).
+    pdfc_info = pages::info;
+    /// Tells what takes up the space. Request: `rest` the PDF. Answer: six
+    /// `f64` byte counts, as `size_analyzer_run` orders them.
+    pdfc_size = pages::size;
+    /// Joins PDFs. Request: `u8` 1 to remove signatures, `u32` count, and
+    /// each PDF as `bytes`. Answer: the PDF.
+    pdfc_merge = pages::merge;
+    /// Cuts a PDF into several. Request: `u8` 1 to remove signatures, `u32` pages in each part, or 0 and
+    /// then a `u32` count and that many `text` ranges; `rest` the PDF.
+    /// Answer: `u32` count and each PDF as `bytes`.
+    pdfc_split = pages::split;
+    /// Takes pages out into a new PDF, in the order given. Request: `u8` 1 to
+    /// remove signatures, `text` pages, `rest` the PDF. Answer: the PDF.
+    pdfc_extract = pages::extract;
+    /// Turns pages. Request: `u8` 1 to remove signatures, `text` pages,
+    /// `u8` 0 to turn by, 1 to turn to, `i32` degrees clockwise, `rest` the
+    /// PDF. Answer: the PDF.
+    pdfc_rotate = pages::rotate;
+    /// Crops pages. Request: `u8` 1 to remove signatures, `text` pages, four
+    /// `f64` left, bottom, right and top in points, `rest` the PDF. Answer:
+    /// the PDF.
+    pdfc_crop = pages::crop;
+    /// Scales pages. Request: `u8` 1 to remove signatures, `text` pages,
+    /// `u8` 0 for factors, 1 for a size to fit, two `f64` across and up,
+    /// `rest` the PDF. Answer: the PDF.
+    pdfc_scale = pages::scale;
+    /// Lists form fields. Request: `rest` the PDF. Answer: see
+    /// `forms::fields`.
+    pdfc_form_fields = forms::fields;
+    /// Fills in a form. Request: see `forms::fill`. Answer: `u32`
+    /// characters that a field's font cannot show, `rest` the PDF.
+    pdfc_form_fill = forms::fill;
+    /// Encrypts with AES-256. Request: `u8` 1 to remove signatures,
+    /// `bytes` a seed of 32 or more random bytes, `text` user password,
+    /// `text` owner password, `u32` permissions, `rest` the PDF. Answer: the
+    /// PDF.
+    pdfc_encrypt = security::encrypt;
+    /// Removes the encryption. Request: `text` password, `rest` the PDF.
+    /// Answer: the PDF.
+    pdfc_decrypt = security::decrypt;
 }
 
-/// Frees a buffer from [`pdf_merge_alloc`] or a merge output buffer.
-///
-/// # Safety
-/// `pointer` must come from `pdf_merge_alloc(length)` or be the output of
-/// [`pdf_merge_run`] with its reported length, and not be used again.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pdf_merge_dealloc(pointer: *mut u8, length: usize) {
-    // SAFETY: forwarded caller contract.
-    unsafe { release(pointer, length, BYTE_ALIGN) };
+#[cfg(feature = "text")]
+exports! {
+    /// Reads the text. Request: `text` pages, `rest` the PDF. Answer: `u32`
+    /// count, and for each page its `u32` number, its `text`, and a `text`
+    /// that says why it could not be read, or nothing.
+    pdfc_text = text::extract;
 }
 
-/// Merges the packed PDFs at `input_pointer` and writes the output
-/// descriptor (`u32` pointer, `u32` length) to `result_pointer`.
-///
-/// # Safety
-/// `input_pointer` must be readable for `input_length` bytes and
-/// `result_pointer` writable for 8 bytes.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pdf_merge_run(
-    input_pointer: *const u8,
-    input_length: usize,
-    result_pointer: *mut u8,
-) -> i32 {
-    if input_length > isize::MAX as usize || input_pointer.is_null() || result_pointer.is_null() {
-        return STATUS_INVALID;
-    }
-    // SAFETY: non-null and readable for `input_length` bytes per the contract.
-    let packed = unsafe { input_slice(input_pointer, input_length) };
-    let Ok(inputs) = unpack_inputs(packed) else {
-        return STATUS_INVALID;
-    };
-    match merge_pdfs(&inputs) {
-        // SAFETY: `result_pointer` is writable for the descriptor per the contract.
-        Ok(output) => unsafe { publish_owned(output, result_pointer) },
-        Err(MergeError::Unsupported(_)) => STATUS_UNSUPPORTED,
-        Err(MergeError::Invalid(_)) => STATUS_INVALID,
-    }
+#[cfg(feature = "compress")]
+exports! {
+    /// Makes a PDF smaller. Request: `u8` images (0 as they are, 1 at most
+    /// this many pixels long, 2 at most this many dots per inch), `u32` that
+    /// many, `u8` JPEG quality, `u8` 1 to cut fonts down to what is used,
+    /// `rest` the PDF. Answer: the PDF.
+    pdfc_compress = compress::compress;
 }
 
-/// Allocates a zeroed, 8-byte aligned buffer for rotate input, descriptors
-/// or output.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub extern "C" fn pdf_rotate_alloc(length: usize) -> *mut u8 {
-    allocate(length, ROTATE_ALIGN)
+#[cfg(feature = "render")]
+exports! {
+    /// Opens a PDF for drawing, in place of the one before. Request: `rest`
+    /// the PDF. Answer: `u32` pages.
+    pdfc_view_open = render::open;
+    /// Draws a page of the open PDF. Request: `u32` page, `f64` pixels per
+    /// point, `u8` 1 to leave out annotations, `u8` 0 for RGBA pixels, 1 for
+    /// a PNG file. Answer: `u32` width, `u32` height, `rest` the picture.
+    pdfc_view_draw = render::draw;
 }
 
-/// Frees a buffer from [`pdf_rotate_alloc`] or a rotate output buffer.
-///
-/// # Safety
-/// `pointer` must come from `pdf_rotate_alloc(length)` or be the output of
-/// [`pdf_rotate_run`] with its reported length, and not be used again.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pdf_rotate_dealloc(pointer: *mut u8, length: usize) {
-    // SAFETY: forwarded caller contract.
-    unsafe { release(pointer, length, ROTATE_ALIGN) };
-}
-
-/// Rotates every page of the PDF at `input_pointer` by `degrees` (a
-/// multiple of 90) and writes the output descriptor to `result_pointer`.
-///
-/// # Safety
-/// `input_pointer` must be readable for `input_length` bytes and
-/// `result_pointer` writable for 8 bytes.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pdf_rotate_run(
-    input_pointer: *const u8,
-    input_length: usize,
-    degrees: i32,
-    result_pointer: *mut u8,
-) -> i32 {
-    if input_length > isize::MAX as usize
-        || input_pointer.is_null()
-        || result_pointer.is_null()
-        || input_length == 0
-    {
-        return STATUS_INVALID;
-    }
-    // SAFETY: non-null and readable for `input_length` bytes per the contract.
-    let input = unsafe { input_slice(input_pointer, input_length) };
-    match rotate_pdf_right_angle(input, degrees) {
-        // SAFETY: `result_pointer` is writable for the descriptor per the contract.
-        Ok(output) => unsafe { publish(&output, ROTATE_ALIGN, result_pointer) },
-        Err(RotateError::Unsupported(_)) => STATUS_UNSUPPORTED,
-        Err(RotateError::Invalid(_)) => STATUS_INVALID,
-    }
+#[cfg(feature = "sign")]
+exports! {
+    /// Works out what the signer's key has to sign. Request: see
+    /// `sign::Request`. Answer: the bytes to sign.
+    pdfc_sign_prepare = sign::prepare;
+    /// Puts the signature in. Request: `bytes` the signature, `bytes` what
+    /// was signed, and then the same request again. Answer: the PDF.
+    pdfc_sign_finish = sign::finish;
 }

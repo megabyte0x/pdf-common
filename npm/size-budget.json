@@ -1,0 +1,8 @@
+{
+  "pages": { "bytes": 1397000, "gzip": 525000 },
+  "text": { "bytes": 1583000, "gzip": 1195000 },
+  "compress": { "bytes": 2613000, "gzip": 1565000 },
+  "render": { "bytes": 3304000, "gzip": 1893000 },
+  "sign": { "bytes": 827000, "gzip": 310000 },
+  "scripts": { "bytes": 30000, "gzip": 10500 }
+}

@@ -7,6 +7,10 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 ### Added
 
 - **A Python package, `pdfc`.** Open, merge, split, turn, encrypt and decrypt PDFs, read text and its boxes, draw pages, OCR, compress, PDF/A, and Office files to PDF. One typed wheel for each system works on Python 3.10 and later, with no system libraries; long work runs without the GIL, and everything that can go wrong with a file is an exception. [Guide](docs/PYTHON.md).
+- **A package for JavaScript and TypeScript**, `pdf-common` on npm once it is published: merge, split, extract, rotate, crop, scale, fill in forms, encrypt, decrypt, compress, read text, draw pages and sign, in browsers and Node.js. See [its README](npm/README.md) and [how it came about](docs/NPM.md).
+- `pdfc-wasm` has exports for all of that, in five groups behind the features `pages` (on by default), `text`, `compress`, `render` and `sign`. They say in words what went wrong. The exports it had before are unchanged.
+- `pdfc_ops::boxes::page_sizes` reads the size of every page at once.
+- `pdfc-view` works in WebAssembly modules without threads and clock, where it used to panic.
 
 ### Changed
 

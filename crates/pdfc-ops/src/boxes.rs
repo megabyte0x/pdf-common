@@ -73,6 +73,40 @@ pub fn page_box(document: &Document<'_>, index: usize, which: PageBox) -> OpsRes
     })
 }
 
+/// The size of a page as displayed, and how it is turned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageSize {
+    /// Width in points, after the rotation.
+    pub width_pt: f64,
+    /// Height in points, after the rotation.
+    pub height_pt: f64,
+    /// Clockwise rotation: 0, 90, 180 or 270.
+    pub rotation_deg: u16,
+}
+
+/// The size of every page, in one walk of the page tree.
+///
+/// # Errors
+/// [`crate::OpsError::Invalid`] when the document has no pages.
+pub fn page_sizes(document: &Document<'_>) -> OpsResult<Vec<PageSize>> {
+    Ok(page_list(document)?
+        .into_iter()
+        .map(|page| {
+            let (rect, turned) = (crop_box(document, page), rotation(document, page));
+            let (width_pt, height_pt) = if turned % 180 == 0 {
+                (rect.width(), rect.height())
+            } else {
+                (rect.height(), rect.width())
+            };
+            PageSize {
+                width_pt,
+                height_pt,
+                rotation_deg: u16::try_from(turned).unwrap_or(0),
+            }
+        })
+        .collect())
+}
+
 /// The size of page `index` as displayed (after `/Rotate`), in points.
 ///
 /// # Errors
@@ -327,6 +361,15 @@ mod tests {
         remove_box(&mut document, None, PageBox::Crop).unwrap();
         assert_eq!(page_size(&document, 0).unwrap(), (612.0, 792.0));
         assert!(remove_box(&mut document, None, PageBox::Media).is_err());
+        crate::rotate_pages(&mut document, None, crate::Turn::To(270)).unwrap();
+        let (width_pt, height_pt) = page_size(&document, 0).unwrap();
+        assert_eq!((width_pt, height_pt), (792.0, 612.0));
+        let turned = PageSize {
+            width_pt,
+            height_pt,
+            rotation_deg: 270,
+        };
+        assert_eq!(page_sizes(&document).unwrap(), [turned]);
         assert!(
             set_box(
                 &mut document,

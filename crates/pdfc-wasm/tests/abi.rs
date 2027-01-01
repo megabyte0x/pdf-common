@@ -9,6 +9,7 @@
 //! the descriptor's low 32 bits, read, and freed through the matching
 //! `*_dealloc` (whose layout is then checked).
 
+#![cfg(feature = "pages")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

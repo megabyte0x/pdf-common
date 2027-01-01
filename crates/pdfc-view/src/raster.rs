@@ -6,7 +6,7 @@
 //! covers. Rows with hundreds of vertices are cut evenly instead, and rows
 //! with thousands of edges are counted on a fine grid.
 use crate::edges::{Edge, Speck};
-use std::time::Instant;
+use crate::sync::Instant;
 
 /// With more edges than this the clock is looked at in every row.
 const EDGES_TIMED_MIN: usize = 1 << 16;

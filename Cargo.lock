@@ -2028,8 +2028,15 @@ dependencies = [
 name = "pdfc-wasm"
 version = "0.2.0"
 dependencies = [
+ "pdfc-build",
+ "pdfc-compress",
  "pdfc-core",
+ "pdfc-crypto",
  "pdfc-ops",
+ "pdfc-png",
+ "pdfc-sign",
+ "pdfc-text",
+ "pdfc-view",
 ]
 
 [[package]]

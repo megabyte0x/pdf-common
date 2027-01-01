@@ -20,6 +20,7 @@ use crate::raster::overlap;
 use crate::render::Press;
 use crate::shade::Shading;
 use crate::stamp;
+use crate::sync::{HAS_THREADS, Instant};
 use crate::tape::{End, Op, Part, Tape, Tracer};
 use crate::tile::{self, Tile};
 use std::borrow::Cow;
@@ -28,10 +29,11 @@ use std::collections::hash_map::Entry;
 use std::ops::Range;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
 
-/// Forms, patterns, glyph procedures and masks inside one another.
-const NESTING_DEPTH_MAX: u32 = 1000;
+/// Forms, patterns, glyph procedures and masks inside one another. Without
+/// threads, the stack is the one that the host gives, which is a megabyte or
+/// less in some browsers.
+const NESTING_DEPTH_MAX: u32 = if HAS_THREADS { 1000 } else { 200 };
 /// Places looked at for the end of an inline image with fax data.
 const FAX_TRIES_MAX: u32 = 64;
 /// Saved graphics states.
