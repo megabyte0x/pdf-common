@@ -1,5 +1,5 @@
 //! Splitting and page extraction: new documents made of some pages of a
-//! source, each with only the objects those pages reach.
+//! source, each with only the objects those pages use.
 //!
 //! The source is parsed once ([`PageSubsetter`]); every output gets a fresh
 //! catalog and a flat page tree, objects renumbered from 1, inherited page
@@ -12,6 +12,11 @@
 //! split as if it had no tags. Unlike
 //! [`crate::split`], which mirrors a stricter copier and refuses such
 //! documents, this accepts any readable, unencrypted PDF.
+//!
+//! Pages often share one list of pictures, fonts and other resources. When
+//! pages are left out, an output keeps those that its own content names,
+//! and leaves the others out. Content that cannot be read keeps them all,
+//! and so does an output with every page.
 //!
 //! Developer extensions, requirements, document parts, and what the source
 //! says about itself (information, metadata, viewer preferences) are kept
@@ -33,6 +38,7 @@ use crate::range::{MAX_SELECTED_PAGES, parse_page_range};
 use crate::requirements::{add_requirement, read_requirements};
 use crate::structure::{SourceEdits, StructureOutput, is_tagged};
 use crate::tag_index::{TagIndex, TagSelection};
+use crate::usage::{NameCache, UsedResources};
 
 const CATALOG_ID: ObjectId = (1, 0);
 const PAGES_ID: ObjectId = (2, 0);
@@ -61,6 +67,8 @@ pub struct PageSubsetter<'a> {
     parts: Option<PartNodes>,
     /// What the document says about itself as a whole.
     about: About<'a>,
+    /// The resources that its content names.
+    names: NameCache,
 }
 
 impl<'a> PageSubsetter<'a> {
@@ -122,6 +130,7 @@ impl<'a> PageSubsetter<'a> {
             excluded,
             tags,
             parts,
+            names: NameCache::default(),
         }
     }
 
@@ -158,13 +167,13 @@ impl<'a> PageSubsetter<'a> {
             )));
         }
         let Some(tags) = &self.tags else {
-            let plan = self.plan(indices, None);
-            return Ok(self.build(plan, None, indices));
+            let (plan, used) = self.plan(indices, None);
+            return Ok(self.build(plan, used.as_ref(), None, indices));
         };
         let chosen: IdSet = indices.iter().map(|&index| self.pages[index]).collect();
         let selection = tags.select(&self.document, &chosen);
-        let plan = self.plan(indices, Some((tags, &selection)));
-        Ok(self.build(plan, Some(selection), indices))
+        let (plan, used) = self.plan(indices, Some((tags, &selection)));
+        Ok(self.build(plan, used.as_ref(), Some(selection), indices))
     }
 
     /// [`PageSubsetter::subset_document`], saved compactly.
@@ -180,7 +189,10 @@ impl<'a> PageSubsetter<'a> {
         &self,
         indices: &[usize],
         tags: Option<(&TagIndex<'a>, &TagSelection<'a>)>,
-    ) -> Plan<'a> {
+    ) -> (Plan<'a>, Option<UsedResources<'_, 'a>>) {
+        let chosen: IdSet = indices.iter().map(|&index| self.pages[index]).collect();
+        let mut used = (chosen.len() < self.page_set.len())
+            .then(|| UsedResources::new(&self.document, &self.names));
         let mut next = PAGES_ID.0 + 1;
         let mut plan = Plan {
             id_map: IdMap::with_capacity_and_hasher(indices.len() * 4, IdState::default()),
@@ -257,16 +269,41 @@ impl<'a> PageSubsetter<'a> {
             );
         }
         // Each id is queued once, on its first insertion into `id_map`.
-        while let Some(old) = queue.pop_front() {
-            let changed = tags.and_then(|(_, selection)| selection.overrides.get(&old));
-            let Some(object) = changed.or_else(|| self.document.objects.get(&old)) else {
-                continue;
-            };
-            if let Some(index) = index {
-                index.add_parents(&self.document, object, &mut plan.parents);
-            }
+        loop {
             references.clear();
-            collect_references(object, self.page_set.contains(&old), &mut references);
+            if let Some(old) = queue.pop_front() {
+                let changed = tags.and_then(|(_, selection)| selection.overrides.get(&old));
+                let original = self.document.objects.get(&old);
+                let Some(object) = changed.or(original) else {
+                    continue;
+                };
+                if let Some(index) = index {
+                    index.add_parents(&self.document, object, &mut plan.parents);
+                }
+                let is_page = self.page_set.contains(&old);
+                match (&mut used, original) {
+                    (Some(used), Some(object)) if changed.is_none() => {
+                        used.collect(old, object, is_page, &plan.id_map, &mut references);
+                    }
+                    (used, _) => {
+                        collect_references(object, is_page, &mut references);
+                        if let Some(used) = used {
+                            // A tag or a bookmark.
+                            used.collected(&plan.id_map, &mut references);
+                        }
+                    }
+                }
+            } else {
+                let Some(used) = &mut used else {
+                    break;
+                };
+                // What is planned so far is complete but for the resources
+                // that its content names.
+                used.release(&plan.id_map, &mut references);
+                if references.is_empty() {
+                    break;
+                }
+            }
             self.enqueue(
                 &references,
                 &follow(index),
@@ -275,7 +312,7 @@ impl<'a> PageSubsetter<'a> {
                 &mut queue,
             );
         }
-        plan
+        (plan, used)
     }
 
     /// Plans to copy the targets in `references` that aren't planned yet.
@@ -308,6 +345,7 @@ impl<'a> PageSubsetter<'a> {
     fn build(
         &self,
         mut plan: Plan<'a>,
+        used: Option<&UsedResources<'_, 'a>>,
         tags: Option<TagSelection<'a>>,
         indices: &[usize],
     ) -> Document<'a> {
@@ -323,6 +361,9 @@ impl<'a> PageSubsetter<'a> {
             else {
                 continue;
             };
+            if let Some(used) = used {
+                used.trim(old, &mut copy, &plan.id_map);
+            }
             remap_references(&mut copy, &plan.id_map);
             if let Some(tags) = &mut tags {
                 StructureOutput::edit(&mut tags.edits, old, &mut copy);

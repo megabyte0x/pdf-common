@@ -172,6 +172,12 @@ impl<'a> Dictionary<'a> {
         Some(self.entries.remove(index).1)
     }
 
+    /// Keeps the entries for which `keep` is `true`, in their order.
+    pub fn retain(&mut self, mut keep: impl FnMut(&[u8], &Object<'a>) -> bool) {
+        self.entries
+            .retain(|(key, value)| keep(key.as_slice(), value));
+    }
+
     /// Iterates over `(key, value)` pairs in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = (&[u8], &Object<'a>)> {
         self.entries.iter().map(|(k, v)| (k.as_slice(), v))
