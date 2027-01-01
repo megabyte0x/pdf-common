@@ -4,3 +4,4 @@
 node_modules/
 crates/pdfc-bench/.venv/
 __pycache__/
+/npm/build

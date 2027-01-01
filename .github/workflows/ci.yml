@@ -73,12 +73,54 @@ jobs:
           for group in pdf read create accessibility signatures compress images fonts ocr office archives web pdf,brotli; do
             cargo clippy --locked -p pdfc --features "$group"
           done
+      - name: Every group of the WebAssembly module
+        run: |
+          for group in pages text compress render sign; do
+            cargo clippy --locked -p pdfc-wasm --no-default-features --features "$group" --all-targets
+          done
+          cargo test --locked -p pdfc-wasm --features text,compress,render,sign
       - name: Docs
         run: cargo doc --locked --workspace --exclude pdfc-bench --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
       - name: WASM build
         run: cargo build --locked -p pdfc-wasm --target wasm32-unknown-unknown --profile wasm
+
+  npm:
+    name: npm package in Node.js and browsers
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: npm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Build and pack
+        run: node scripts/build.mjs --pack
+      - name: Size budget
+        run: node scripts/check-size.mjs
+      - name: Other PDF programs, to check the results with
+        run: sudo apt-get update && sudo apt-get install -y qpdf poppler-utils mupdf-tools
+      - name: Test in Node.js
+        run: node --test test/node.test.mjs test/types.test.mjs
+      - name: Test in browsers
+        run: |
+          npx playwright install --with-deps chromium firefox webkit
+          node --test test/browser.test.mjs
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.16.0
+      - name: Test in the oldest Node.js
+        run: node --test test/node.test.mjs
 
   msrv:
     name: Minimum supported Rust (1.88)
@@ -149,7 +191,7 @@ jobs:
   ci-result:
     name: CI result
     if: always()
-    needs: [changes, check, msrv, arm64, parity, bench-release]
+    needs: [changes, check, npm, msrv, arm64, parity, bench-release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

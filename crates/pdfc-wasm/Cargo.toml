@@ -1,6 +1,6 @@
 [package]
 name = "pdfc-wasm"
-description = "WASM bindings for pdfc-ops over a small C ABI, with no imports and no wasm-bindgen glue"
+description = "PDF jobs for WebAssembly over a small C ABI, with no imports and no wasm-bindgen glue: the code behind the npm package pdf-common"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,9 +8,35 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 
+# Each feature is one group of exports. The npm package in `npm/` builds one
+# module per feature, so that a page downloads only what it calls.
+[features]
+default = ["pages"]
+# Pages, forms and passwords: read sizes, merge, split, extract, rotate, crop,
+# scale, fill in forms, encrypt and decrypt.
+pages = ["dep:pdfc-core", "dep:pdfc-ops"]
+# Extract text.
+text = ["dep:pdfc-core", "dep:pdfc-ops", "dep:pdfc-text"]
+# Make files smaller.
+compress = ["dep:pdfc-compress", "dep:pdfc-core", "dep:pdfc-ops"]
+# Draw pages.
+render = ["dep:pdfc-png", "dep:pdfc-view"]
+# Sign with a key that stays with the caller.
+sign = ["dep:pdfc-core", "dep:pdfc-crypto", "dep:pdfc-sign"]
+
 [dependencies]
+pdfc-compress = { workspace = true, optional = true }
+pdfc-core = { workspace = true, optional = true }
+pdfc-crypto = { workspace = true, optional = true }
+pdfc-ops = { workspace = true, optional = true }
+pdfc-png = { workspace = true, optional = true }
+pdfc-sign = { workspace = true, optional = true }
+pdfc-text = { workspace = true, optional = true }
+pdfc-view = { workspace = true, optional = true }
+
+[dev-dependencies]
+pdfc-build.workspace = true
 pdfc-core.workspace = true
-pdfc-ops.workspace = true
 
 [lints.rust]
 # The exported C ABI takes raw pointers from JavaScript. Unsafe code is
@@ -24,6 +50,7 @@ pedantic = { level = "warn", priority = -1 }
 cast_possible_truncation = "allow"
 cast_sign_loss = "allow"
 cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
 module_name_repetitions = "allow"
 
 [lib]

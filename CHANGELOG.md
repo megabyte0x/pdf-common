@@ -4,6 +4,13 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 
 ## Unreleased
 
+### Added
+
+- **A package for JavaScript and TypeScript**, `pdf-common` on npm once it is published: merge, split, extract, rotate, crop, scale, fill in forms, encrypt, decrypt, compress, read text, draw pages and sign, in browsers and Node.js. See [its README](npm/README.md) and [how it came about](docs/NPM.md).
+- `pdfc-wasm` has exports for all of that, in five groups behind the features `pages` (on by default), `text`, `compress`, `render` and `sign`. They say in words what went wrong. The exports it had before are unchanged.
+- `pdfc_ops::boxes::page_sizes` reads the size of every page at once.
+- `pdfc-view` works in WebAssembly modules without threads and clock, where it used to panic.
+
 ### Changed
 
 - Where a file writes full names such as `quiz.1.a` on its top-level fields, a merge now renames them at the beginning, to `quiz-2.1.a` instead of `quiz.1.a-2`, so that scripts still find `quiz.1`.

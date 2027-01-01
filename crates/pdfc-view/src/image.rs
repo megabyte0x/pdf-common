@@ -6,6 +6,7 @@ use crate::filter::{self, Codec, Pipe};
 use crate::list::{Box4, Paint, Px, Shade, ShadeScratch, hollow, outward};
 use crate::obj::{Dict, Obj, Stream};
 use crate::path::Matrix;
+use crate::sync::HAS_THREADS;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
@@ -1901,6 +1902,14 @@ impl Image {
         let From::Pipe(mut pipe, data, _) = rows.from else {
             return None;
         };
+        if !HAS_THREADS {
+            let mut pull = |data: &mut Vec<u8>| {
+                let before = data.len();
+                while data.len() - before < HANDED_BYTES && pipe.pull(data) > 0 {}
+                data.len() > before
+            };
+            return Self::scaled(convert, size, data, &mut pull, bounds, x, y);
+        }
         // One thread decodes while this one scales.
         std::thread::scope(|scope| {
             let (hand, handed) = std::sync::mpsc::sync_channel::<Vec<u8>>(HANDED_AHEAD);

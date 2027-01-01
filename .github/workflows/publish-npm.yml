@@ -1,0 +1,112 @@
+name: Publish npm package
+
+# Publishes the npm package pdf-common when a GitHub release is published.
+# docs/RELEASING.md has the steps and the one-time setup. Until the package
+# exists on npm, this builds and tests it and uploads nothing.
+#
+# Safe to run again: a version that is already on npm is skipped.
+
+on:
+  release:
+    types: [published]
+  # A rehearsal: builds and tests the package, and never publishes it.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One publish at a time, and never cancel one that is uploading.
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Releases are cut from main
+        if: github.event_name == 'release'
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::This commit is not on main. Nothing was published."
+            exit 1
+          fi
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update --target wasm32-unknown-unknown
+          rustup default stable
+      - name: The tag names the version in Cargo.toml
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: python3 scripts/publish-crates.py --check --tag "$RELEASE_TAG"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build, pack and measure
+        working-directory: npm
+        run: |
+          npm ci
+          node scripts/build.mjs --pack
+          node scripts/check-size.mjs
+      - name: Test
+        working-directory: npm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qpdf poppler-utils mupdf-tools
+          node --test test/node.test.mjs test/types.test.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: npm/build/*.tgz
+          if-no-files-found: error
+
+  # Apart from the build, so that nothing the build runs can ask for the
+  # right to publish.
+  publish:
+    name: Publish to npm
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # Lets npm see that this workflow asks. There is no token.
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-package
+      - name: Publish what is missing
+        run: |
+          file=$(ls pdf-common-*.tgz)
+          version=${file#pdf-common-}
+          version=${version%.tgz}
+          status=$(curl -sS -o package.json -w '%{http_code}' https://registry.npmjs.org/pdf-common)
+          if [ "$status" = 404 ]; then
+            echo "::notice::pdf-common isn't on npm yet, so nothing was published. The first version goes up by hand: see docs/RELEASING.md."
+            exit 0
+          fi
+          if [ "$status" != 200 ]; then
+            echo "::error::npm answered $status. Nothing was published: run this again later."
+            exit 1
+          fi
+          if jq -e --arg version "$version" '.versions[$version]' package.json > /dev/null; then
+            echo "::notice::pdf-common $version is on npm already."
+            exit 0
+          fi
+          rm package.json
+          npm --version
+          npm publish "./$file" --access public

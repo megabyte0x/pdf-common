@@ -20,6 +20,7 @@ use crate::raster::overlap;
 use crate::render::Press;
 use crate::shade::Shading;
 use crate::stamp;
+use crate::sync::Instant;
 use crate::tape::{End, Op, Part, Tape, Tracer};
 use crate::tile::{self, Tile};
 use std::borrow::Cow;
@@ -28,7 +29,6 @@ use std::collections::hash_map::Entry;
 use std::ops::Range;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
 
 /// Forms, patterns, glyph procedures and masks inside one another.
 const NESTING_DEPTH_MAX: u32 = 1000;

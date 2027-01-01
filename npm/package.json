@@ -1,0 +1,94 @@
+{
+  "name": "pdf-common",
+  "version": "0.0.0",
+  "description": "PDF jobs for browsers and Node.js in WebAssembly: merge, split, rotate, crop, scale, compress, encrypt, fill forms, read text, draw pages and sign. No dependencies.",
+  "keywords": [
+    "pdf",
+    "wasm",
+    "webassembly",
+    "merge",
+    "split",
+    "compress",
+    "encrypt",
+    "form",
+    "render",
+    "sign",
+    "typescript"
+  ],
+  "homepage": "https://pdfc.megabyte.sh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/megabyte0x/pdf-common.git",
+    "directory": "npm"
+  },
+  "bugs": "https://github.com/megabyte0x/pdf-common/issues",
+  "license": "Apache-2.0 AND OFL-1.1 AND BSD-3-Clause",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "node": {
+        "require": "./dist/cjs/index.js"
+      },
+      "default": "./dist/index.js"
+    },
+    "./pages": {
+      "node": {
+        "require": "./dist/cjs/pages.js"
+      },
+      "default": "./dist/pages.js"
+    },
+    "./text": {
+      "node": {
+        "require": "./dist/cjs/text.js"
+      },
+      "default": "./dist/text.js"
+    },
+    "./compress": {
+      "node": {
+        "require": "./dist/cjs/compress.js"
+      },
+      "default": "./dist/compress.js"
+    },
+    "./render": {
+      "node": {
+        "require": "./dist/cjs/render.js"
+      },
+      "default": "./dist/render.js"
+    },
+    "./sign": {
+      "node": {
+        "require": "./dist/cjs/sign.js"
+      },
+      "default": "./dist/sign.js"
+    },
+    "./pages.wasm": "./dist/pages.wasm",
+    "./text.wasm": "./dist/text.wasm",
+    "./compress.wasm": "./dist/compress.wasm",
+    "./render.wasm": "./dist/render.wasm",
+    "./sign.wasm": "./dist/sign.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "licenses",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=20.16"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "playwright": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "webpack": "^5.114.5"
+  }
+}
