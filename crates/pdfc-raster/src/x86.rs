@@ -13,18 +13,19 @@
 //! arithmetic is needed.
 
 use core::arch::x86_64::{
-    __m128i, __m256, __m256i, _CMP_GE_OQ, _CMP_GT_OQ, _CMP_LE_OQ, _CMP_LT_OQ, _mm_loadl_epi64,
-    _mm256_add_epi8, _mm256_add_epi16, _mm256_add_epi32, _mm256_add_ps, _mm256_and_ps,
-    _mm256_and_si256, _mm256_blend_epi16, _mm256_blendv_epi8, _mm256_blendv_ps, _mm256_cmp_ps,
-    _mm256_cmpgt_epi16, _mm256_cvtepi32_ps, _mm256_cvtepu8_epi32, _mm256_cvtps_epi32,
-    _mm256_div_ps, _mm256_i32gather_epi32, _mm256_loadu_si256, _mm256_max_epu16, _mm256_max_ps,
-    _mm256_min_epu16, _mm256_min_ps, _mm256_mul_ps, _mm256_mulhi_epu16, _mm256_mullo_epi16,
-    _mm256_mullo_epi32, _mm256_or_si256, _mm256_packus_epi16, _mm256_set1_epi8, _mm256_set1_epi16,
-    _mm256_set1_epi32, _mm256_set1_ps, _mm256_setr_epi8, _mm256_setzero_ps, _mm256_setzero_si256,
-    _mm256_shuffle_epi8, _mm256_slli_epi32, _mm256_sqrt_ps, _mm256_srai_epi32, _mm256_srli_epi16,
-    _mm256_srli_epi32, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_sub_ps,
-    _mm256_testz_si256, _mm256_unpackhi_epi8, _mm256_unpackhi_epi32, _mm256_unpacklo_epi8,
-    _mm256_unpacklo_epi32, _mm256_xor_si256,
+    __m128i, __m256, __m256i, _CMP_GE_OQ, _CMP_GT_OQ, _CMP_LE_OQ, _CMP_LT_OQ, _MM_HINT_T0,
+    _mm_loadl_epi64, _mm_prefetch, _mm256_add_epi8, _mm256_add_epi16, _mm256_add_epi32,
+    _mm256_add_ps, _mm256_and_ps, _mm256_and_si256, _mm256_blend_epi16, _mm256_blendv_epi8,
+    _mm256_blendv_ps, _mm256_cmp_ps, _mm256_cmpgt_epi16, _mm256_cvtepi32_ps, _mm256_cvtepu8_epi32,
+    _mm256_cvtps_epi32, _mm256_div_ps, _mm256_i32gather_epi32, _mm256_loadu_si256,
+    _mm256_max_epu16, _mm256_max_ps, _mm256_min_epu16, _mm256_min_ps, _mm256_mul_ps,
+    _mm256_mulhi_epu16, _mm256_mullo_epi16, _mm256_mullo_epi32, _mm256_or_si256,
+    _mm256_packus_epi16, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_set1_ps,
+    _mm256_setr_epi8, _mm256_setzero_ps, _mm256_setzero_si256, _mm256_shuffle_epi8,
+    _mm256_slli_epi32, _mm256_sqrt_ps, _mm256_srai_epi32, _mm256_srli_epi16, _mm256_srli_epi32,
+    _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_sub_ps, _mm256_testz_si256,
+    _mm256_unpackhi_epi8, _mm256_unpackhi_epi32, _mm256_unpacklo_epi8, _mm256_unpacklo_epi32,
+    _mm256_xor_si256,
 };
 
 use crate::blend::{BlendMode, Cov};
@@ -153,17 +154,21 @@ pub(crate) fn over_row(dst: &mut [Px], src: &[Px], cov: Cov<'_>) -> usize {
     match cov {
         Cov::Const(255) => {
             for (d, s) in blocks.iter_mut().zip(sources) {
+                fetch_ahead(s);
                 let s = load(s);
                 // Layers are often partly empty: leave their backdrop alone.
                 if _mm256_testz_si256(s, s) == 1 {
                     continue;
                 }
+                fetch_ahead(d);
                 store(d, over(s, load(d)));
             }
         }
         Cov::Const(c) => {
             let c = _mm256_set1_epi8(c as i8);
             for (d, s) in blocks.iter_mut().zip(sources) {
+                fetch_ahead(s);
+                fetch_ahead(d);
                 store(d, over(mul_div255(load(s), c), load(d)));
             }
         }
@@ -173,6 +178,8 @@ pub(crate) fn over_row(dst: &mut [Px], src: &[Px], cov: Cov<'_>) -> usize {
                 if *c == [0; LANES] {
                     continue;
                 }
+                fetch_ahead(s);
+                fetch_ahead(d);
                 store(d, over(mul_div255(load(s), spread(c)), load(d)));
             }
         }
@@ -207,6 +214,26 @@ pub(crate) fn over_solid_row(dst: &mut [Px], src: Px, row: &[u8]) -> usize {
         store(d, over(mul_div255(s, spread(c)), load(d)));
     }
     blocks.len() * LANES
+}
+
+/// How far ahead of the block at work [`fetch_ahead`] asks for memory.
+/// Half of it and twice as much are as good or slower; the room this takes
+/// in the first cache, twice as much with two rows, is small.
+const AHEAD_BYTES: usize = 1024;
+const _: () = assert!(AHEAD_BYTES.is_multiple_of(size_of::<[Px; LANES]>()));
+
+/// Asks for the memory [`AHEAD_BYTES`] after `block`. The blend modes work
+/// so long on a block that the processor's look-ahead covers only the next
+/// few, and on pictures larger than the cache it then waits for each one.
+#[inline]
+fn fetch_ahead(block: &[Px; LANES]) {
+    let ahead = block.as_ptr().wrapping_byte_add(AHEAD_BYTES);
+    #[allow(unsafe_code)]
+    // SAFETY: a prefetch is a hint. It changes nothing a program can see
+    // and does not fault, whatever the address. SSE is part of x86-64.
+    unsafe {
+        _mm_prefetch::<_MM_HINT_T0>(ahead.cast());
+    }
 }
 
 /// Half a block widened to 16-bit lanes: `[s, αs, d, αd]`, each holding
@@ -289,6 +316,7 @@ fn blend_bytes(
     let solid = _mm256_set1_epi32(i32::from_le_bytes(solid));
     let scaled = !matches!(cov, Cov::Const(255));
     let block = |d: &mut [Px; LANES], s: __m256i, c: __m256i| {
+        fetch_ahead(d);
         store(d, blend_block(s, load(d), c, (scaled, own_alpha), &op));
     };
     // The portable code skips blocks without coverage too; blending them
@@ -297,6 +325,7 @@ fn blend_bytes(
         (Some(pixels), Cov::Const(c)) => {
             let c = _mm256_set1_epi8(c as i8);
             for (d, s) in blocks.iter_mut().zip(pixels.as_chunks::<LANES>().0) {
+                fetch_ahead(s);
                 block(d, load(s), c);
             }
         }
@@ -304,6 +333,7 @@ fn blend_bytes(
             let sources = pixels.as_chunks::<LANES>().0;
             for ((d, s), c) in blocks.iter_mut().zip(sources).zip(row.as_chunks().0) {
                 if *c != [0; LANES] {
+                    fetch_ahead(s);
                     block(d, load(s), spread(c));
                 }
             }
@@ -563,8 +593,13 @@ fn blend_floats(
         if c == [0; LANES] {
             continue;
         }
+        fetch_ahead(d);
         let s = match pixels {
-            Some(p) => load(&p.as_chunks::<LANES>().0[k]),
+            Some(p) => {
+                let s = &p.as_chunks::<LANES>().0[k];
+                fetch_ahead(s);
+                load(s)
+            }
             None => solid_v,
         };
         block(d, s, &c);

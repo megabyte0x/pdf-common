@@ -3,65 +3,22 @@
   "note": "simdutf, which is faster than encoding_rs here, is level with us: see UPSTREAM.md."
  },
  "hash-4MB/sha1/pdfc-crypto": {
-  "parked": "Added since Dec 23. OpenSSL uses the processor's SHA instructions for SHA-1; our SHA-1 is plain Rust."
+  "parked": "Both sides use the processor's SHA instructions, and what is left is the time one instruction waits for the one before it."
  },
  "hash-4MB/sha3-256/pdfc-crypto": {
-  "parked": "Added since Dec 23. Not worked on yet."
- },
- "signature-verify/rsa2048-pkcs1/pdfc-crypto": {
-  "parked": "Added since Dec 23. Not worked on yet. Checking one signature takes about 30 µs. 2× the `rsa` crate."
- },
- "signature-verify/rsa2048-pss/pdfc-crypto": {
-  "parked": "Added since Dec 23. Not worked on yet. Checking one signature takes about 30 µs."
- },
- "signature-verify/ecdsa-p256/pdfc-crypto": {
-  "parked": "Added since Dec 23. Not worked on yet. Checking one signature takes about 0.12 ms."
- },
- "signature-verify/ecdsa-p384/pdfc-crypto": {
-  "parked": "Added since Dec 23. Not worked on yet."
- },
- "signature-verify/ed25519/pdfc-crypto": {
-  "parked": "Added since Dec 23. Not worked on yet. The Rust crate ed25519-dalek is about 2.7× as fast as us."
- },
- "signature-verify/ed448/pdfc-crypto": {
-  "parked": "Added since Dec 23. Not worked on yet. Checking one signature takes about 0.37 ms."
- },
- "text-string-decode/utf16be/pdfc-encoding": {
-  "parked": "Added since Dec 23. Thousands of very short strings, and not worked on yet. 0.84-1.29x across runs."
- },
- "text-string-decode/utf8/pdfc-encoding": {
-  "parked": "Added since Dec 23. Thousands of very short strings, and not worked on yet."
+  "parked": "Just under the line. Each of the 24 rounds waits for the one before it, so more registers don't help."
  },
  "text-string-decode/pdfdoc/pdfc-encoding": {
-  "note": "encoding_rs has no PDFDocEncoding, so it decodes windows-1252 here, which is nearly the same table.",
-  "parked": "Added since Dec 23. Thousands of very short strings, and not worked on yet."
+  "note": "encoding_rs has no PDFDocEncoding, so it decodes windows-1252 here, which is nearly the same table."
  },
  "load-encrypted/aes128-text-400p/pdfc-core": {
-  "parked": "Same reason as the plain 400-page row: qpdf decrypts each object when it's first used, pdf-common decrypts everything at once."
+  "parked": "Twice as fast as in 0.2.0. qpdf decrypts each object when it's first used, pdf-common decrypts and reads everything at once."
  },
  "load-encrypted/rc4-128-text-400p/pdfc-core": {
-  "parked": "Same reason as the plain 400-page row: qpdf decrypts each object when it's first used, pdf-common decrypts everything at once."
+  "parked": "Twice as fast as in 0.2.0. qpdf decrypts each object when it's first used, pdf-common decrypts and reads everything at once. RC4 itself works one byte after the other."
  },
  "load-encrypted/aes256-text-400p/pdfc-core": {
   "note": "The gap is far bigger than for AES-128, and the cause wasn't looked into, so don't quote this ratio on its own."
- },
- "render/images-icc-transparency/pdfc-render": {
-  "parked": "Added since Dec 23. Not worked on yet: new drawing work went into pdfc-view, which isn't among these races (see UPSTREAM.md)."
- },
- "blend-overlay-2000/pdfc-raster": {
-  "parked": "2.24x on the Dec 23 machine. Our time swings between 6 and 15 ms on this one (4 ms then), and 0.1.0 does the same, so it isn't a code change. The cause wasn't found."
- },
- "blend-multiply-2000/pdfc-raster": {
-  "parked": "2.6x on the Dec 23 machine. Run on its own it takes 2.6 ms here too, but 9 ms after the races before it, and 0.1.0 does the same. The cause wasn't found."
- },
- "icc-cmyk/lut8/pdfc-color": {
-  "parked": "1.15-1.96x across three runs; 2.35x on the Dec 23 machine. On its own it takes 56 µs instead of 82, the same as 0.1.0."
- },
- "icc-lut/rgb-lut16/pdfc-color": {
-  "parked": "Right at the line: 1.46-1.92x across three runs."
- },
- "icc-lut/rgb-mab/pdfc-color": {
-  "parked": "Right at the line: 1.45-1.49x across three runs."
  },
  "shape/arabic/pdfc-shape": {
   "parked": "Each call takes well under a microsecond, so runs swing: 1.28-1.35x across three runs."
@@ -72,12 +29,6 @@
  "jpeg-encode-letter-200dpi/pdfc-jpeg/65": {},
  "jpeg-decode-baseline-420/pdfc-jpeg": {
   "note": "pdf-common decodes large images on several cores by default; libjpeg-turbo uses one. On one core it is 0.60-0.97x by libjpeg-turbo's own benchmark."
- },
- "png-encode/rgb8-screenshot/default/pdfc-png": {
-  "parked": "Close to the line: 1.34-1.46x across runs, 1.53x on Dec 23."
- },
- "ua-create/report-1p/pdfc-build": {
-  "parked": "Added since Dec 23. The 20-page and 200-page reports are 2.06x and 1.94x."
  },
  "webp-anim-stream-decode-lossless/8x512/pdfc-webp": {
   "parked": "1.48-1.51x across runs; each 512x512 frame is too small for the second thread."
@@ -94,5 +45,11 @@
  },
  "office/pptx/pdfc-office": {
   "note": "LibreOffice starts a whole office program for each file, and its layout engine does far more. Don't quote this ratio."
+ },
+ "signature-verify/ed25519/pdfc-crypto": {
+  "note": "The Rust crate ed25519-dalek is about 1.1× as fast as us."
+ },
+ "render/images-icc-transparency/pdfc-render": {
+  "note": "4 of 501,000 pixels differ by one level from 0.2.0."
  }
 }
