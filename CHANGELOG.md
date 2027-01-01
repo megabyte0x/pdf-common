@@ -25,6 +25,8 @@ Times on an x86-64 server core; other processors gain less or nothing where a li
 
 - `pdfc-crypto` checks signatures 1.7 to 4.5 times as fast. ECDSA and Ed25519 gained on every processor; RSA, P-256 and Ed448 gain more with the 52-bit integer instructions of AVX-512. Opening an RSA key takes a third of the time.
 - SHA-1 uses the SHA instructions of x86-64 processors (4.6 times as fast), and SHA-3 uses AVX-512 (1.7 times).
+- `pdfc-encoding` decodes short text strings, such as titles and field names, 1.4 to 3.4 times as fast, and up to 7 times with AVX-512.
+- Files encrypted with RC4 or AES-128 open about twice as fast when they have many short streams. New in `pdfc-crypto` for this: `rc4::rc4_each` and `md5::digest_each` work on many messages at once.
 
 ### Fixed
 

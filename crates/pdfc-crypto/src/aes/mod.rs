@@ -82,7 +82,11 @@ use wide::WIDE;
 /// # Ok::<(), pdfc_crypto::CryptoError>(())
 /// ```
 pub struct Aes {
-    keys: RoundKeys,
+    /// Number of round keys.
+    count: usize,
+    /// The key for the bit-sliced code, when the CPU has no AES
+    /// instructions.
+    soft: Option<Box<RoundKeys>>,
     /// The same key prepared for the AES instructions, when the CPU has
     /// them.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -97,33 +101,41 @@ impl Aes {
     /// [`CryptoError::InvalidKeyLength`] unless `key` is 16, 24 or 32
     /// bytes long.
     pub fn new(key: &[u8]) -> Result<Self, CryptoError> {
-        let keys = RoundKeys::new(key)?;
-        Ok(Self {
-            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-            hw: hw::Backend::detect().and_then(|backend| hw::HwKeys::new(backend, keys.bytes())),
-            keys,
-        })
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if let Some(backend) = hw::Backend::detect() {
+            return Self::new_with(key, backend);
+        }
+        Self::new_soft(key)
     }
 
-    /// The bit-sliced implementation only, for tests that compare it with
-    /// the hardware backends.
-    #[cfg(test)]
+    /// The bit-sliced implementation only.
     fn new_soft(key: &[u8]) -> Result<Self, CryptoError> {
+        let keys = Box::new(RoundKeys::new(key)?);
         Ok(Self {
-            keys: RoundKeys::new(key)?,
+            count: keys.count(),
+            soft: Some(keys),
             #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             hw: None,
         })
     }
 
-    /// A cipher that uses one particular hardware backend, for tests.
-    #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+    /// A cipher that uses one particular hardware backend.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn new_with(key: &[u8], backend: hw::Backend) -> Result<Self, CryptoError> {
-        let keys = RoundKeys::new(key)?;
+        let hw = hw::HwKeys::new(backend, key)?;
         Ok(Self {
-            hw: hw::HwKeys::new(backend, keys.bytes()),
-            keys,
+            count: hw.count(),
+            soft: None,
+            hw: Some(hw),
         })
+    }
+
+    /// The key for the bit-sliced code.
+    fn soft(&self) -> &RoundKeys {
+        match &self.soft {
+            Some(keys) => keys,
+            None => unreachable!("a hardware backend does the work"),
+        }
     }
 
     /// The hardware key schedule, if this CPU has AES instructions.
@@ -192,7 +204,7 @@ impl Aes {
             hw.encrypt_block(block);
             return;
         }
-        narrow::encrypt(Narrow::pack(block), self.keys.narrow()).unpack(block);
+        narrow::encrypt(Narrow::pack(block), self.soft().narrow()).unpack(block);
     }
 
     /// Decrypts one block in place.
@@ -202,14 +214,14 @@ impl Aes {
             hw.decrypt_block(block);
             return;
         }
-        narrow::decrypt(Narrow::pack(block), self.keys.narrow()).unpack(block);
+        narrow::decrypt(Narrow::pack(block), self.soft().narrow()).unpack(block);
     }
 
     /// The round keys in the eight-block layout used by
     /// [`Aes::decrypt_wide`]; computed on demand because short inputs
     /// never need them.
     fn wide_keys(&self) -> key::WideKeys {
-        self.keys.wide()
+        self.soft().wide()
     }
 
     /// Decrypts eight independent blocks in place in one bit-sliced pass.
@@ -222,7 +234,7 @@ impl Aes {
 
 impl fmt::Debug for Aes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let count = self.keys.count();
+        let count = self.count;
         assert!(key::round_key_count_valid(count));
         // `Nr + 1 = Nk + 7` round keys, for a key of `Nk` 32-bit words.
         let bits = (count - 7) * 32;

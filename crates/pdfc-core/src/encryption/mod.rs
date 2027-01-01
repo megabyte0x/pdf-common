@@ -11,6 +11,8 @@ pub(crate) mod recipients;
 mod standard;
 pub(crate) mod write;
 
+use std::cell::OnceCell;
+
 use pdfc_crypto::aes::GCM_NONCE_LEN;
 use pdfc_crypto::{aes, md5, rc4};
 
@@ -232,27 +234,56 @@ impl SecurityHandler {
 
     /// Per-object key (Algorithm 1) for RC4 and AESV2; the file key itself
     /// for AESV3 and AESV4.
-    fn object_key(&self, (number, generation): ObjectId, method: CryptMethod) -> Vec<u8> {
+    fn object_key(&self, id: ObjectId, method: CryptMethod) -> Vec<u8> {
         debug_assert!(matches!(self.key.len(), 5..=16 | 32));
         if matches!(method, CryptMethod::AesV3 | CryptMethod::AesV4) {
             return self.key.clone();
         }
-        let mut hasher = md5::Md5::new();
-        hasher.update(&self.key);
-        hasher.update(&number.to_le_bytes()[..3]);
-        hasher.update(&generation.to_le_bytes());
-        if method == CryptMethod::AesV2 {
-            hasher.update(b"sAlT");
-        }
-        let digest = hasher.finalize();
-        digest[..(self.key.len() + 5).min(16)].to_vec()
+        let (message, len) = self.object_key_message(id, method);
+        md5::digest(&message[..len])[..self.object_key_len()].to_vec()
     }
 
-    fn decrypt_bytes(&self, id: ObjectId, method: CryptMethod, data: &[u8]) -> Result<Vec<u8>> {
+    /// Length of an object key for RC4 and AESV2.
+    fn object_key_len(&self) -> usize {
+        (self.key.len() + 5).min(16)
+    }
+
+    /// What MD5 makes an object key from, and its length.
+    fn object_key_message(
+        &self,
+        (number, generation): ObjectId,
+        method: CryptMethod,
+    ) -> ([u8; OBJECT_KEY_MESSAGE_MAX], usize) {
+        let salt: &[u8] = if method == CryptMethod::AesV2 {
+            b"sAlT"
+        } else {
+            b""
+        };
+        let mut message = [0; OBJECT_KEY_MESSAGE_MAX];
+        let mut len = 0;
+        for part in [
+            &self.key[..],
+            &number.to_le_bytes()[..3],
+            &generation.to_le_bytes(),
+            salt,
+        ] {
+            message[len..len + part.len()].copy_from_slice(part);
+            len += part.len();
+        }
+        (message, len)
+    }
+
+    fn decrypt_bytes(
+        &self,
+        keys: &ObjectKeys,
+        method: CryptMethod,
+        data: &[u8],
+    ) -> Result<Vec<u8>> {
         match method {
             CryptMethod::Identity => Ok(data.to_vec()),
             CryptMethod::Rc4 => {
-                rc4::rc4(&self.object_key(id, method), data).map_err(|_| Error::Decryption("RC4"))
+                let key = keys.rc4.get_or_init(|| self.object_key(keys.id, method));
+                rc4::rc4(key, data).map_err(|_| Error::Decryption("RC4"))
             }
             CryptMethod::AesV4 => {
                 // An empty string may be stored as nothing at all.
@@ -276,43 +307,88 @@ impl SecurityHandler {
                     })
             }
             CryptMethod::AesV2 | CryptMethod::AesV3 => {
-                let Some((iv, body)) = data.split_first_chunk::<16>() else {
-                    // Too short to hold an IV: treat as empty.
-                    return Ok(Vec::new());
-                };
-                if body.is_empty() {
-                    return Ok(Vec::new());
-                }
-                // Bad padding or a damaged length: keep the whole blocks
-                // without removing padding rather than failing the load.
-                let whole = body.len() - body.len() % 16;
                 if let (CryptMethod::AesV3, Some(cipher)) = (method, &self.file_cipher) {
-                    if let Ok(plain) = cipher.cbc_decrypt_pkcs7(iv, body) {
-                        return Ok(plain);
-                    }
-                    if whole == 0 {
-                        return Ok(Vec::new());
-                    }
-                    let mut plain = vec![0; whole];
-                    cipher
-                        .cbc_decrypt_no_padding_into(iv, &body[..whole], &mut plain)
-                        .map_err(|_| Error::Decryption("AES"))?;
-                    return Ok(plain);
+                    return decrypt_cbc(cipher, data);
                 }
-                let key = self.object_key(id, method);
-                if let Ok(plain) = aes::cbc_decrypt_pkcs7(&key, iv, body) {
-                    return Ok(plain);
+                let cipher = keys.aes.get_or_init(|| {
+                    let key = self.object_key(keys.id, method);
+                    aes::Aes::new(&key).ok().map(Box::new)
+                });
+                match cipher {
+                    Some(cipher) => decrypt_cbc(cipher, data),
+                    // An IV or less is an empty string, whatever the key.
+                    None if data.len() <= 16 => Ok(Vec::new()),
+                    None => Err(Error::Decryption("AES")),
                 }
-                if whole == 0 {
-                    return Ok(Vec::new());
-                }
-                aes::cbc_decrypt_no_padding(&key, iv, &body[..whole])
-                    .map_err(|_| Error::Decryption("AES"))
             }
         }
     }
 
-    /// Decrypts every string and stream inside the indirect object `id`.
+    /// Decrypts every string and stream of `objects`.
+    ///
+    /// Up to revision 4 every object has a key of its own, and a page's
+    /// content is short, so deriving keys and setting ciphers up takes
+    /// longer than the decryption itself. The streams of those files
+    /// therefore wait until all are known, and go through together.
+    pub(crate) fn decrypt_objects<'o, 'a: 'o>(
+        &self,
+        objects: impl Iterator<Item = (ObjectId, &'o mut Object<'a>)>,
+    ) -> Result<()> {
+        let (mut rc4_streams, mut aes_streams) = (Vec::new(), Vec::new());
+        for (id, object) in objects {
+            let keys = ObjectKeys::new(id);
+            let Object::Stream(stream) = object else {
+                self.decrypt_object(&keys, object)?;
+                continue;
+            };
+            let Some(method) = self.decrypt_stream_dict(&keys, &mut stream.dict)? else {
+                continue;
+            };
+            match method {
+                CryptMethod::Rc4 => rc4_streams.push((id, stream)),
+                CryptMethod::AesV2 => aes_streams.push((id, stream)),
+                _ => {
+                    let plain = self.decrypt_bytes(&keys, method, &stream.content)?;
+                    stream.set_content(plain);
+                }
+            }
+        }
+        let keys = self.object_keys(&aes_streams, CryptMethod::AesV2);
+        for (key, (_, stream)) in keys.iter().zip(aes_streams) {
+            let plain = match aes::Aes::new(&key[..self.object_key_len()]) {
+                Ok(cipher) => decrypt_cbc(&cipher, &stream.content)?,
+                Err(_) if stream.content.len() <= 16 => Vec::new(),
+                Err(_) => return Err(Error::Decryption("AES")),
+            };
+            stream.set_content(plain);
+        }
+        let keys = self.object_keys(&rc4_streams, CryptMethod::Rc4);
+        let messages: Vec<(&[u8], &[u8])> = keys
+            .iter()
+            .zip(&rc4_streams)
+            .map(|(key, (_, stream))| (&key[..self.object_key_len()], &stream.content[..]))
+            .collect();
+        let plain = rc4::rc4_each(&messages).map_err(|_| Error::Decryption("RC4"))?;
+        for ((_, stream), plain) in rc4_streams.into_iter().zip(plain) {
+            stream.set_content(plain);
+        }
+        Ok(())
+    }
+
+    /// The object keys of many objects, each in the first
+    /// [`Self::object_key_len`] bytes.
+    fn object_keys<T>(&self, objects: &[(ObjectId, T)], method: CryptMethod) -> Vec<[u8; 16]> {
+        if objects.is_empty() {
+            return Vec::new();
+        }
+        let message = |id| self.object_key_message(id, method);
+        // The same length for all.
+        let (_, len) = message((0, 0));
+        let messages: Vec<_> = objects.iter().map(|&(id, _)| message(id).0).collect();
+        md5::digest_each(&messages, len)
+    }
+
+    /// Decrypts every string and stream inside an indirect object.
     ///
     /// This recurses once per nesting level. Loaded objects nest at most
     /// `LoadOptions::max_nesting` deep, as the parser enforces. It stays
@@ -320,14 +396,14 @@ impl SecurityHandler {
     /// edited before [`crate::Document::decrypt`]) must have its dictionary
     /// decrypted before its content, and that post-order step would need to
     /// hold the dictionary while its values sit on an explicit stack.
-    pub(crate) fn decrypt_object(&self, id: ObjectId, object: &mut Object<'_>) -> Result<()> {
+    fn decrypt_object(&self, keys: &ObjectKeys, object: &mut Object<'_>) -> Result<()> {
         match object {
             Object::String(bytes, _) => {
-                *bytes = self.decrypt_bytes(id, self.strings, bytes)?;
+                *bytes = self.decrypt_bytes(keys, self.strings, bytes)?;
             }
             Object::Array(items) => {
                 for item in items {
-                    self.decrypt_object(id, item)?;
+                    self.decrypt_object(keys, item)?;
                 }
             }
             Object::Dictionary(dict) => {
@@ -336,26 +412,37 @@ impl SecurityHandler {
                     if signature && key == b"Contents" {
                         continue;
                     }
-                    self.decrypt_object(id, value)?;
+                    self.decrypt_object(keys, value)?;
                 }
             }
             Object::Stream(stream) => {
-                for (_, value) in stream.dict.iter_mut() {
-                    self.decrypt_object(id, value)?;
+                if let Some(method) = self.decrypt_stream_dict(keys, &mut stream.dict)? {
+                    // `set_content` keeps `/Length` equal to the decrypted
+                    // size (AES adds an IV and padding, so the stored length
+                    // is stale).
+                    let plain = self.decrypt_bytes(keys, method, &stream.content)?;
+                    stream.set_content(plain);
                 }
-                let is_metadata = stream.dict.has_type(b"Metadata");
-                if is_metadata && !self.encrypt_metadata {
-                    return Ok(());
-                }
-                let method = self.stream_method(&stream.dict)?;
-                // `set_content` keeps `/Length` equal to the decrypted size
-                // (AES adds an IV and padding, so the stored length is stale).
-                let plain = self.decrypt_bytes(id, method, &stream.content)?;
-                stream.set_content(plain);
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// Decrypts the strings in a stream's dictionary. Returns the method of
+    /// its content, or `None` if that is not encrypted.
+    fn decrypt_stream_dict(
+        &self,
+        keys: &ObjectKeys,
+        dict: &mut Dictionary<'_>,
+    ) -> Result<Option<CryptMethod>> {
+        for (_, value) in dict.iter_mut() {
+            self.decrypt_object(keys, value)?;
+        }
+        if !self.encrypt_metadata && dict.has_type(b"Metadata") {
+            return Ok(None);
+        }
+        self.stream_method(dict).map(Some)
     }
 
     /// Encrypts `data` for object `id`; AES output starts with a fresh IV.
@@ -481,6 +568,55 @@ impl SecurityHandler {
             .unwrap_or(b"Identity");
         find_method(&self.named, name)
     }
+}
+
+/// The most bytes an object key is made from: a file key (one of 32 bytes
+/// too, which a damaged file can ask for), three of the object number, two
+/// of the generation and the salt of AESV2.
+const OBJECT_KEY_MESSAGE_MAX: usize = 32 + 3 + 2 + 4;
+
+/// What the strings and the stream of one object share, made when the first
+/// of them needs it.
+struct ObjectKeys {
+    id: ObjectId,
+    rc4: OnceCell<Vec<u8>>,
+    /// `None` for a key of a length that AES does not have.
+    aes: OnceCell<Option<Box<aes::Aes>>>,
+}
+
+impl ObjectKeys {
+    const fn new(id: ObjectId) -> Self {
+        Self {
+            id,
+            rc4: OnceCell::new(),
+            aes: OnceCell::new(),
+        }
+    }
+}
+
+/// Decrypts an AES-CBC string or stream, which starts with its IV.
+fn decrypt_cbc(cipher: &aes::Aes, data: &[u8]) -> Result<Vec<u8>> {
+    let Some((iv, body)) = data.split_first_chunk::<16>() else {
+        // Too short to hold an IV: treat as empty.
+        return Ok(Vec::new());
+    };
+    if body.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Ok(plain) = cipher.cbc_decrypt_pkcs7(iv, body) {
+        return Ok(plain);
+    }
+    // Bad padding or a damaged length: keep the whole blocks without
+    // removing padding rather than failing the load.
+    let whole = body.len() - body.len() % 16;
+    if whole == 0 {
+        return Ok(Vec::new());
+    }
+    let mut plain = vec![0; whole];
+    cipher
+        .cbc_decrypt_no_padding_into(iv, &body[..whole], &mut plain)
+        .map_err(|_| Error::Decryption("AES"))?;
+    Ok(plain)
 }
 
 /// Removes a leading `/Crypt` filter and its parameters.
