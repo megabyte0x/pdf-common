@@ -34,6 +34,7 @@ impl Backend {
 
     /// `SubWord` of the key expansion: the S-box applied to four bytes.
     #[inline]
+    #[allow(clippy::unused_self)] // That there is a backend is the point.
     fn sub_word(self, word: u32) -> u32 {
         // SAFETY: Only Backend::detect constructs a Backend after testing AES.
         #[allow(unsafe_code)]
