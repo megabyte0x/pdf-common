@@ -969,3 +969,76 @@ fn tiny_shapes_side_by_side_cover_the_paper() {
     assert!(r == 255 && g < 3 && b < 3);
     assert_eq!(at(&image, 38, 45), WHITE);
 }
+
+/// A page whose content holds the next one inside of it, `depth` times over.
+fn nested(depth: usize, entry: &str, show: &str, object: impl Fn(&str, &str) -> String) -> Vec<u8> {
+    let objects: Vec<String> = (0..depth)
+        .map(|i| {
+            let (resources, content) = if i + 1 == depth {
+                (String::new(), String::from("1 0 0 rg 0 0 100 100 re f"))
+            } else {
+                (entry.replace('#', &(i + 6).to_string()), show.to_owned())
+            };
+            object(&resources, &content)
+        })
+        .collect();
+    let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+    file(&entry.replace('#', "5"), show, &objects, true)
+}
+
+fn nested_form(extra: &str, resources: &str, content: &str) -> String {
+    format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] {extra} /Resources << {resources} >> /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    )
+}
+
+/// Contents may sit inside one another as deep as a file likes: what is too
+/// deep is left out, and the thread that reads them never runs out of stack.
+#[test]
+fn stops_at_contents_nested_too_deep() {
+    const DEEP: usize = 3000;
+    let options = RenderOptions {
+        time_limit: Some(Duration::from_secs(20)),
+        ..RenderOptions::default()
+    };
+    let form = "/XObject << /X # 0 R >>";
+    let group = "/Group << /S /Transparency /I true >>";
+    for extra in ["", group] {
+        let whole = nested(300, form, "/X Do", |r, c| nested_form(extra, r, c));
+        let bitmap = draw(whole, 20, &options);
+        assert_eq!(&bitmap.rgb[..3], &[255, 0, 0], "300 deep is still drawn");
+        draw(
+            nested(DEEP, form, "/X Do", |r, c| nested_form(extra, r, c)),
+            20,
+            &options,
+        );
+    }
+    let pattern = |r: &str, c: &str| {
+        format!(
+            "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 /YStep 100 /Resources << {r} >> /Length {} >>\nstream\n{c}\nendstream",
+            c.len()
+        )
+    };
+    draw(
+        nested(
+            DEEP,
+            "/Pattern << /X # 0 R >>",
+            "/Pattern cs /X scn 0 0 100 100 re f",
+            pattern,
+        ),
+        20,
+        &options,
+    );
+    // Soft masks whose groups have soft masks, written in place.
+    draw(
+        nested(
+            DEEP,
+            "/ExtGState << /X << /SMask << /S /Luminosity /G # 0 R >> >> >>",
+            "/X gs 1 0 0 rg 0 0 100 100 re f",
+            |r, c| nested_form(group, r, c),
+        ),
+        20,
+        &options,
+    );
+}

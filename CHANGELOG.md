@@ -4,6 +4,10 @@ All crates share one version. Until 1.0 the API can change between versions; cha
 
 ## Unreleased
 
+### Added
+
+- **A Python package, `pdfc`.** Open, merge, split, turn, encrypt and decrypt PDFs, read text and its boxes, draw pages, OCR, compress, PDF/A, and Office files to PDF. One typed wheel for each system works on Python 3.10 and later, with no system libraries; long work runs without the GIL, and everything that can go wrong with a file is an exception. [Guide](docs/PYTHON.md).
+
 ### Changed
 
 - Where a file writes full names such as `quiz.1.a` on its top-level fields, a merge now renames them at the beginning, to `quiz-2.1.a` instead of `quiz.1.a-2`, so that scripts still find `quiz.1`.
@@ -26,6 +30,7 @@ Times on an x86-64 server core; other processors gain less or nothing where a li
 
 - **Merged forms: scripts follow renamed fields.** When two files have a field `Name`, a merge renames the later one to `Name-2`. The scripts, buttons and signature locks of that file now use the new name too, also where a script puts the name together while it runs. Functions that both files define get separate names, so each file's scripts keep working on its own fields. `MergeNoteKind::ScriptsNotFollowed` counts scripts that may still use an old name.
 - A merge also sees that two fields have the same name when the files write it in different encodings.
+- `pdfc-view` no longer runs out of stack, which ended the whole program, on a page whose forms, groups or masks lie more than about 700 deep inside one another. It still leaves out what is over 1,000 deep.
 - `pdfc-view` draws these like the standard says:
   - Letters of one text object that lie on each other in different colors, or that are turned both ways, no longer show through when they are half transparent.
   - A tiling or shading pattern stays where it was set when a form uses it.

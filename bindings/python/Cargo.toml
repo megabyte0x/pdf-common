@@ -1,0 +1,81 @@
+# The Python package `pdfc`. This is a workspace of its own on purpose:
+# PyO3 is a third-party crate, which the workspace in the root doesn't
+# allow, and a panic must unwind here so that it can become a Python
+# exception, where the root's release profile aborts.
+[workspace]
+
+[package]
+name = "pdfc-py"
+description = "Python bindings for the pdfc crates"
+# The same as `version` under [workspace.package] in the root Cargo.toml;
+# scripts/check-python-package.py compares them.
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+repository = "https://github.com/megabyte0x/pdf-common"
+readme = "README.md"
+# The wheel on PyPI is the product. This crate never goes to crates.io.
+publish = false
+
+[lib]
+name = "_pdfc"
+crate-type = ["cdylib"]
+# The tests are in Python, in tests/, and run against the built wheel.
+test = false
+doctest = false
+
+[features]
+# Adds a function that panics, for the test that a panic becomes an
+# exception. Never in a wheel for users.
+panic-test = []
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+pdfc-compress = { path = "../../crates/pdfc-compress" }
+pdfc-core = { path = "../../crates/pdfc-core" }
+pdfc-encoding = { path = "../../crates/pdfc-encoding" }
+pdfc-content = { path = "../../crates/pdfc-content" }
+pdfc-flate = { path = "../../crates/pdfc-flate" }
+pdfc-ocr = { path = "../../crates/pdfc-ocr" }
+pdfc-office = { path = "../../crates/pdfc-office" }
+pdfc-ops = { path = "../../crates/pdfc-ops" }
+pdfc-png = { path = "../../crates/pdfc-png" }
+pdfc-text = { path = "../../crates/pdfc-text" }
+pdfc-raster = { path = "../../crates/pdfc-raster" }
+pdfc-view = { path = "../../crates/pdfc-view" }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# As in the root Cargo.toml.
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_lossless = "allow"
+module_name_repetitions = "allow"
+similar_names = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+dbg_macro = "deny"
+todo = "deny"
+print_stdout = "warn"
+# PyO3 hands arguments over by value, wants `self` in `__repr__`, calls the
+# module's function itself, and reads better with its lifetimes written out.
+needless_pass_by_value = "allow"
+unused_self = "allow"
+used_underscore_items = "allow"
+elidable_lifetime_names = "allow"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "unwind"
+strip = true

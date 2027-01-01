@@ -1,0 +1,51 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "pdfc"
+description = "Merge, split, encrypt, read, draw, compress and OCR PDFs, and turn Office files into PDFs. One wheel, nothing else to install."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "licenses/*"]
+keywords = ["pdf", "ocr", "merge", "text extraction", "docx to pdf"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Rust",
+    "Topic :: Office/Business",
+    "Topic :: Text Processing",
+    "Typing :: Typed",
+]
+# The version comes from Cargo.toml.
+dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://pdfc.megabyte.sh"
+Documentation = "https://github.com/megabyte0x/pdf-common/blob/main/docs/PYTHON.md"
+Source = "https://github.com/megabyte0x/pdf-common"
+Issues = "https://github.com/megabyte0x/pdf-common/issues"
+Changelog = "https://github.com/megabyte0x/pdf-common/blob/main/CHANGELOG.md"
+
+[tool.maturin]
+python-source = "python"
+module-name = "pdfc._pdfc"
+locked = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["pypdfium2.*"]
+ignore_missing_imports = true
+
+[tool.ruff]
+line-length = 100

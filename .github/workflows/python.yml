@@ -1,0 +1,221 @@
+name: Python
+
+# Builds the wheels of the Python package in bindings/python and tests each of
+# them, installed, on the system it is for. publish-python.yml calls this and
+# uploads the same wheels.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  MATURIN_VERSION: v1.17.3
+  PIP_DISABLE_PIP_VERSION_CHECK: 1
+
+jobs:
+  changes:
+    name: Choose the systems
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ github.event_name != 'pull_request' || steps.filter.outputs.rust == 'true' }}
+      # A pull request that leaves the package itself alone only has to keep
+      # it building and working, which one system shows.
+      wheels: ${{ (github.event_name != 'pull_request' || steps.filter.outputs.package == 'true') && steps.systems.outputs.all || steps.systems.outputs.one }}
+      tests: ${{ (github.event_name != 'pull_request' || steps.filter.outputs.package == 'true') && steps.systems.outputs.all_tests || steps.systems.outputs.one_test }}
+    steps:
+      - uses: dorny/paths-filter@v3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          predicate-quantifier: every
+          filters: |
+            rust:
+              - '**'
+              - '!**/*.md'
+              - '!docs/**'
+            package:
+              - '{bindings/python/**,.github/workflows/*python.yml,scripts/check-python-package.py}'
+              - '!**/*.md'
+      - name: List the systems and the Python versions
+        id: systems
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'PYTHON'
+          import json
+
+          # The wheel for each system, and the runner that builds and tests it.
+          systems = [
+              ("linux-x86_64", "ubuntu-latest", "x86_64"),
+              ("linux-aarch64", "ubuntu-24.04-arm", "aarch64"),
+              ("macos-arm64", "macos-latest", "aarch64"),
+              ("macos-x86_64", "macos-15-intel", "x86_64"),
+              ("windows-x86_64", "windows-latest", "x64"),
+          ]
+          # One wheel works from the oldest version on, so test both ends.
+          versions = ["3.10", "3.14"]
+          wheels = [dict(zip(("name", "runner", "target"), system)) for system in systems]
+          tests = [
+              {"name": name, "runner": runner, "python": version}
+              for name, runner, _ in systems
+              for version in versions
+          ]
+          for key, rows in {
+              "all": wheels,
+              "one": wheels[:1],
+              "all_tests": tests,
+              "one_test": tests[:1],
+          }.items():
+              print(f"{key}={json.dumps({'include': rows})}")
+          PYTHON
+
+  check:
+    name: Lint, types and panics
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: bindings/python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: In step with the crates
+        run: python3 ../../scripts/check-python-package.py
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --locked --features panic-test -- -D warnings
+      - name: Install the tools
+        run: python3 -m pip install -r tests/requirements.txt 'maturin==1.17.3' 'mypy>=1.18,<3' 'ruff>=0.14,<1'
+      - name: Lint the Python files
+        run: |
+          ruff format --check python tests
+          ruff check python tests
+      # Not for users: with overflow checks, and with a function that panics.
+      - name: Build a debug wheel
+        run: maturin build --locked --profile dev --features panic-test --out dist
+      - name: Install it
+        run: python3 -m pip install --no-index dist/*.whl
+      - name: The type hints say what the module has
+        run: |
+          mypy --strict python tests
+          stubtest pdfc --allowlist tests/stubtest-allowed.txt
+      - name: Test
+        run: python3 -m pytest
+
+  wheel:
+    name: Wheel for ${{ matrix.name }}
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.wheels) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          working-directory: bindings/python
+          target: ${{ matrix.target }}
+          # Linux only: builds where glibc is 2.17, so that the wheel works
+          # on every Linux distribution with that or a later one.
+          manylinux: "2_17"
+          args: --release --locked --out dist
+      - name: Keep the wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: bindings/python/dist/*.whl
+          if-no-files-found: error
+          retention-days: 14
+
+  test:
+    name: Python ${{ matrix.python }} on ${{ matrix.name }}
+    needs: [changes, wheel]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.tests) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: dist
+      # Nothing but the wheel, to see that it needs nothing else.
+      - name: Install the wheel and use it
+        run: |
+          python -m pip install --no-index dist/*.whl
+          ls -l dist
+          cd "$RUNNER_TEMP"
+          python -c 'import pdfc; print(pdfc.__version__, pdfc.__file__)'
+      - name: Install what the tests need
+        run: >-
+          python -m pip install --only-binary=:all: -r
+          bindings/python/tests/requirements.txt
+      - name: Fetch a language model for OCR
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/eng.traineddata" \
+            https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata
+          python - <<'PYTHON'
+          import hashlib, os, pathlib, sys
+
+          model = pathlib.Path(os.environ["RUNNER_TEMP"], "eng.traineddata").read_bytes()
+          if hashlib.sha256(model).hexdigest() != "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2":
+              sys.exit("This is not the model the tests were written for.")
+          PYTHON
+      # From another folder, so that `pdfc` is the installed one.
+      - name: Test
+        run: |
+          export PDFC_OCR_MODEL="$RUNNER_TEMP/eng.traineddata"
+          tests="$GITHUB_WORKSPACE/bindings/python/tests"
+          cd "$RUNNER_TEMP"
+          python -m pytest -p no:cacheprovider "$tests"
+
+  python-result:
+    name: Python result
+    if: always()
+    needs: [changes, check, wheel, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if a job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
