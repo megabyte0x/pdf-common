@@ -159,11 +159,14 @@
     const won = n((v) => v > 1);
     const crates = [...new Set(rows.map((r) => r.crate))].map((c) => [c, median(rows.filter((r) => r.crate === c).map((r) => r.ratio))]);
     const [weak, at] = crates.sort((a, b) => a[1] - b[1])[0];
+    const o = D.meta.other;
     $("#num-lead").innerHTML =
-      `pdfc was faster in ${won} of ${rows.length} races, and at least ${GOAL} times as fast in ${met} of them. ` +
-      `It was slower in ${n((v) => v < 1)}. Its weakest part is <span class="nb">${esc(weak)}</span>, at ${x2(at)} the speed of ${D.crates[weak].replaces}.`;
-    $("#platform").textContent = `Measured on an ${D.meta.short}, in December 2026.`;
+      `On ${esc(D.meta.in_words)}, pdfc was faster in ${won} of ${rows.length} races, and at least ${GOAL} times as fast in ${met} of them. ` +
+      `It was slower in ${n((v) => v < 1)}. Its weakest part is <span class="nb">${esc(weak)}</span>, at ${x2(at)} the speed of ${D.crates[weak].replaces}.` +
+      (o ? ` On ${esc(o.in_words)} it was faster in ${o.faster} of ${o.races}, and at least ${GOAL} times as fast in ${o.met}.` : "");
   }
+  // Every place that says where and when the races ran.
+  document.querySelectorAll("[data-measured]").forEach((el) => (el.textContent = `on ${D.meta.in_words}, ${D.meta.when}`));
   const legend = [["", "Faster by 1.5\u00d7 or more"], ["mid", "A little faster"], ["fail", "Slower"]]
     .map(([c, t]) => `<span><i class="swatch ${c}"></i>${t}</span>`).join("");
 
@@ -386,7 +389,7 @@
   function renderBenchmarks() {
     const vis = visibleRows();
     $("#result-count").textContent = `${vis.length} ${vis.length === 1 ? "race" : "races"}, ${vis.filter((r) => r.ratio >= GOAL).length} of them at 1.5\u00d7 or more`;
-    $("#race-legend").innerHTML = legend + `<span><i class="swatch before"></i>Before tuning</span>`;
+    $("#race-legend").innerHTML = legend + `<span><i class="swatch before"></i>${esc(D.meta.before_label)}</span>`;
     drawChart(vis);
     drawTable(vis);
   }
@@ -438,7 +441,7 @@
   function drawTable(vis) {
     if (!vis.length) return empty($("#race-table"));
     $("#race-table").innerHTML =
-      `<table><thead><tr><th>Part</th><th>Race</th><th>Against</th><th class="num">pdfc</th><th class="num">The other</th><th class="num">Before tuning</th><th class="num">Speed</th></tr></thead><tbody>` +
+      `<table><thead><tr><th>Part</th><th>Race</th><th>Against</th><th class="num">pdfc</th><th class="num">The other</th><th class="num">${esc(D.meta.before_label)}</th><th class="num">Speed</th></tr></thead><tbody>` +
       vis
         .map((r) => {
           const i = rows.indexOf(r);
@@ -472,11 +475,12 @@
     html += `<h3 id="detail-title">${esc(r.label)}</h3>`;
     html += `<div class="speed-row"><span class="speed${t === "fail" ? " fail" : ""}">${x2(r.ratio)}</span><span>the speed of ${esc(r.ref_lib)}</span></div>`;
     html += `<div class="bars">${bar(r.crate, r.ours_us, "ours")}${bar(r.ref_lib, r.ref_us, "")}</div>`;
-    if (r.before != null) html += `<p>It was ${x2(r.before)} before tuning.${r.apple != null ? ` On an Apple M2 it is ${x2(r.apple)}.` : ""}</p>`;
+    if (r.before != null) html += `<p>It was ${x2(r.before)} in ${esc(D.meta.before_label)}, on the same machine.</p>`;
+    if (r.other != null) html += `<p>On ${esc(D.meta.other.in_words)} it is ${x2(r.other)}.</p>`;
     if (r.note) html += `<div class="callout"><h4>Note</h4><p>${esc(r.note)}</p></div>`;
     if (r.parked) html += `<div class="callout"><h4>Why under 1.5\u00d7</h4><p>${esc(r.parked)}</p></div>`;
-    if (c.how) html += `<h4>What made it faster</h4><p>${esc(c.how)}</p>`;
-    if (c.upstream) html += `<h4>${esc(c.upstream_name ? `Measured with ${c.upstream_name}` : "On its own tests")}</h4><p>${esc(c.upstream)}</p>`;
+    if (c.how) html += `<h4>What made it faster${c.how_on ? ` on ${esc(c.how_on)}` : ""}</h4><p>${esc(c.how)}</p>`;
+    if (c.upstream) html += `<h4>${esc(c.upstream_name ? `Measured with ${c.upstream_name}, on ${c.upstream_on}` : "On its own tests")}</h4><p>${esc(c.upstream)}</p>`;
     if (others.length > 1) {
       html += `<h4>All ${others.length} races of ${esc(r.crate)}</h4><div class="siblings">` +
         others.map((o) => `<a href="#${encodeURIComponent(o.id)}" class="sib-link${o.id === r.id ? " active" : ""}" data-i="${rows.indexOf(o)}"><span>${esc(o.label)}</span><span>${x2(o.ratio)}</span></a>`).join("") +

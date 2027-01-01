@@ -59,6 +59,12 @@ fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
 }
 </code></pre>
 <p><code>extract_page</code> gives every letter with its place on the page. <code>text_content</code> gives pieces of text with their places, and carries on where a letter has no Unicode value.</p>
+<p>For more than a page or two, make one <code>TextReader</code> and ask it for each page. It finds the pages and reads the fonts once, and a book takes about a third of the time:</p>
+<pre><code class="language-rust">let mut reader = text::TextReader::new(&amp;doc);
+for page in 1..=reader.page_count() {
+    println!(&quot;{}&quot;, reader.extract_text(page)?);
+}
+</code></pre>
 <h2 id="draw-pages">Draw pages</h2>
 <p>Two crates turn pages into images. Pick by what should happen when a file is damaged or uses something unusual.</p>
 <div class="doc-table"><table>

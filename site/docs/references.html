@@ -52,7 +52,7 @@
 <li><strong>No archived or deprecated libraries.</strong> Replace a reference when its maintainers archive it or point users elsewhere.</li>
 <li><strong>Latest stable release, pinned exactly.</strong> Rust crates are pinned in <code>crates/pdfc-bench/Cargo.toml</code>, JavaScript packages in <code>crates/pdfc-bench/package.json</code>, Python packages in <code>crates/pdfc-bench/requirements.txt</code>. Homebrew tools and libraries are listed below with the version measured.</li>
 </ol>
-<p>Versions below were checked on 2026-12-14 against crates.io, npm, PyPI and Homebrew, with no open vulnerabilities in OSV.dev.</p>
+<p>Versions below were checked on 2026-12-31 against crates.io, npm, PyPI and the projects' release pages. The check for open vulnerabilities in OSV.dev is from 2026-12-14.</p>
 <h2 id="references-by-job">References by job</h2>
 <div class="doc-table"><table>
 <thead>
@@ -68,14 +68,14 @@
 <tr>
 <td>PDF load, merge, rotate, size analysis</td>
 <td><code>pdf</code></td>
-<td>qpdf 12.4.3 (C++ library)</td>
+<td>qpdf 12.4.4 (C++ library)</td>
 <td>lopdf 0.48.0</td>
 <td>lopdf as target</td>
 </tr>
 <tr>
 <td>PDF editing: split, extract, delete, encrypt</td>
 <td><code>editing</code></td>
-<td>qpdf 12.4.3</td>
+<td>qpdf 12.4.4</td>
 <td>lopdf 0.48.0</td>
 <td>lopdf as target</td>
 </tr>
@@ -89,15 +89,15 @@
 <tr>
 <td>Content walk and text extraction</td>
 <td><code>reading</code></td>
-<td>PDFium chromium/8206 (pdfium-binaries, via pdfium-render 0.9.7)</td>
-<td>lopdf 0.48.0; PyMuPDF 2.2, pdf.js 6.5.438</td>
+<td>PDFium chromium/8244 (pdfium-binaries, via pdfium-render 0.9.8)</td>
+<td>lopdf 0.48.0; PyMuPDF 2.3, pdf.js 6.5.438</td>
 <td>lopdf as target</td>
 </tr>
 <tr>
 <td>Page rendering</td>
 <td><code>reading</code></td>
-<td>PDFium chromium/8206 in process; for the font pages, PDFium through pypdfium2 5.15.2</td>
-<td>lopdf 0.48.0 + tiny-skia 0.12.0; PyMuPDF 2.2, pdf.js 6.5.438</td>
+<td>PDFium chromium/8244 in process; for the font pages, PDFium through pypdfium2 5.16.1</td>
+<td>lopdf 0.48.0 + tiny-skia 0.12.0; PyMuPDF 2.3, pdf.js 6.5.438</td>
 <td>lopdf + tiny-skia, and PyMuPDF, PDFium and pdf.js all as targets</td>
 </tr>
 <tr>
@@ -167,7 +167,7 @@
 <td>zlib compress and decompress</td>
 <td><code>flate</code></td>
 <td>zlib 1.4</td>
-<td>flate2 1.1.11 (miniz_oxide)</td>
+<td>flate2 1.2.0 (runs on zlib-rs here, because <code>zip</code> turns that on)</td>
 <td>flate2 as target</td>
 </tr>
 <tr>
@@ -208,8 +208,8 @@
 <tr>
 <td>JPEG decode and encode</td>
 <td><code>jpeg</code>, <code>jpeg_decode</code></td>
-<td>libjpeg-turbo 3.2.1</td>
-<td>zune-jpeg 0.5.15 (decode), jpeg-encoder 0.7.1 (encode)</td>
+<td>libjpeg-turbo 3.2.2</td>
+<td>zune-jpeg 0.5.19 (decode), jpeg-encoder 0.7.1 (encode)</td>
 <td>jpeg-decoder (maintenance mode)</td>
 </tr>
 <tr>
@@ -264,14 +264,14 @@
 <tr>
 <td>ZIP read and write</td>
 <td><code>zip</code></td>
-<td>zip 9.9.0</td>
+<td>zip 9.10.1</td>
 <td>same</td>
 <td>version refresh</td>
 </tr>
 <tr>
 <td>HTML sanitization</td>
 <td><code>sanitize</code></td>
-<td>ammonia 4.2.6</td>
+<td>ammonia 4.2.9</td>
 <td>same</td>
 <td>none</td>
 </tr>
@@ -285,7 +285,7 @@
 <tr>
 <td>OCR</td>
 <td><code>ocr</code></td>
-<td>Tesseract 5.5.5</td>
+<td>Tesseract 5.5.6</td>
 <td>none</td>
 <td>version refresh</td>
 </tr>
@@ -293,7 +293,7 @@
 </table></div>
 <h2 id="known-limits">Known limits</h2>
 <ul>
-<li><strong>Font-page rendering:</strong> the in-process PDFium bench covers the grid page and text extraction. The Helvetica, Times-Roman and Courier pages are rendered by the Python and JavaScript helpers, so PDFium through pypdfium2 (its bundled build, 8149) is the target there.</li>
+<li><strong>Font-page rendering:</strong> the in-process PDFium bench covers the grid page and text extraction. The Helvetica, Times-Roman and Courier pages are rendered by the Python and JavaScript helpers, so PDFium through pypdfium2 (its bundled build, 8216) is the target there.</li>
 <li><strong>JPEG 2000:</strong> the industry library is OpenJPEG, but 2.5.4, the latest release, has an unfixed encoder bug (CVE-2026-107080, medium; fix in <a href="https://github.com/uclouvain/openjpeg/pull/1674">PR #1674</a>). OpenJPEG becomes the target, with hayro-jpeg2000 as Rust context, once a release or a patched Homebrew build includes the fix.
 OpenJPEG 2.5.4 is still installed as a Homebrew dependency of Ghostscript and Tesseract. Those benches only decode our own fixtures with it, which never reaches the affected encoder code.</li>
 <li><strong>JBIG2:</strong> the industry decoder is jbig2dec (C, used by MuPDF and Ghostscript), but its Rust bindings were last released in 2020. hayro-jbig2 is the most-adopted maintained option.</li>
@@ -302,10 +302,54 @@ OpenJPEG 2.5.4 is still installed as a Homebrew dependency of Ghostscript and Te
 <li><strong>Accessibility:</strong> the Java and Python references time themselves inside a warm process, so their start-up isn't counted. iText is AGPL-3.0 and also lays the text out, so it is shown for comparison only. The versions were checked on 2026-12-29 and are pinned in <code>crates/pdfc-bench/helpers/accessibility/pom.xml</code> and <code>crates/pdfc-bench/requirements.txt</code>.</li>
 <li><strong>External processes:</strong> Ghostscript, LibreOffice, Tesseract, pdf-lib and pptxgenjs run as separate processes. Their timings include process startup unless the harness times inside the process; each bench file says which.</li>
 </ul>
+<h2 id="faster-or-whole-program-rivals">Faster or whole-program rivals</h2>
+<p>These aren't targets, because fewer programs use them, but a claim to be the fastest has to hold against them. They are raced outside <code>benches/</code>, in <code>crates/pdfc-bench/upstream/fast-rivals</code> and <code>crates/pdfc-bench/upstream/documents</code>, and the results are in <a href="upstream.html">On the references' own tests</a>.</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Job</th>
+<th>Rival</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>zlib streams, checksums</td>
+<td>libdeflate 1.27, zlib-ng 2.3.3</td>
+</tr>
+<tr>
+<td>UTF-8 and UTF-16</td>
+<td>simdutf 9.6.0</td>
+</tr>
+<tr>
+<td>Hashes, AES</td>
+<td>OpenSSL 4.1.1 (3.5 stays the target while it is the long-term release), AWS-LC through aws-lc-rs 1.20.0</td>
+</tr>
+<tr>
+<td>WebP</td>
+<td>libwebp 1.6.0 (the <code>webp</code> crate bundles 1.3.1)</td>
+</tr>
+<tr>
+<td>JPEG 2000, JBIG2</td>
+<td>OpenJPEG 2.5.4, jbig2dec 0.20</td>
+</tr>
+<tr>
+<td>Drawing pages</td>
+<td>hayro 0.10.0, PDFium chromium/8244, MuPDF 1.28.7</td>
+</tr>
+<tr>
+<td>Reading text</td>
+<td>pdf_oxide 0.3.82, PDFium, MuPDF</td>
+</tr>
+<tr>
+<td>Whole files as a program</td>
+<td>darkline 1.10.2, pdfblood 0.7.1</td>
+</tr>
+</tbody>
+</table></div>
 
 <p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/REFERENCES.md">Edit this page on GitHub</a></p>
   </main>
-  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#how-references-are-chosen">How references are chosen</a></li><li><a href="#references-by-job">References by job</a></li><li><a href="#known-limits">Known limits</a></li></ul></nav>
+  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#how-references-are-chosen">How references are chosen</a></li><li><a href="#references-by-job">References by job</a></li><li><a href="#known-limits">Known limits</a></li><li><a href="#faster-or-whole-program-rivals">Faster or whole-program rivals</a></li></ul></nav>
 </div>
 <footer class="site-footer">
   <div class="wrap">

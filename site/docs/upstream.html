@@ -43,100 +43,609 @@
   <details class="doc-menu" open><summary>All guides</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="edit-and-sign.html">Edit, merge and sign</a></li><li><a href="reading.html">Read and draw pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li><li><a href="accessibility.html">Accessible PDF</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html" aria-current="page">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
   <main class="doc-body" id="doc">
 <h1 id="checked-against-the-references-own-benchmarks">Checked against the references' own benchmarks</h1>
-<p>Our benchmark rows were written by us, so they could favour our code. To check them, each crate we worked on in December 2026 was also run through <strong>the reference library's own benchmark</strong>, on the reference's own inputs, with the same timing method on both sides. Where the reference ships no benchmark, the closest thing it does ship was used, and that is said below.</p>
-<p>All numbers here come from the Intel Xeon machine described in <a href="results-intel.html">Intel results</a>, measured on 2026-12-23. Speedup is the reference's time divided by ours, so above 1× means pdf-common is faster. The harnesses and exact commands are in <code>crates/pdfc-bench/upstream/&lt;group&gt;/README.md</code>.</p>
-<p><strong>The short version:</strong> on the references' own inputs, most crates are still faster, but often by less than on our own rows, and a few are slower. Those are listed plainly so that published claims stay honest.</p>
+<p>Our benchmark rows were written by us, so they could favour our code. To check them, pdf-common is also run through <strong>the reference libraries' own benchmarks</strong>, on their own inputs, with the same timing method on both sides. Where a reference ships no benchmark, the closest thing it does ship was used, and that is said below. Two more checks were added in this round: the same jobs against <strong>the fastest library we know of</strong>, and <strong>whole jobs on real PDFs</strong> against programs that do the same.</p>
+<p>All numbers come from a Linux cloud machine (Intel Xeon at 2.30 GHz, described in <a href="results-intel.html">Intel results</a>), measured on 2026-12-31 and 2027-01-01 at <code>main</code> <code>d0b475f</code>, which is 0.2.0 plus three merged changes. Speedup is the other side's time divided by ours, so above 1× means pdf-common is faster. The Dec 23 column is the earlier run on a different Xeon, so small differences between the columns mean nothing. Harnesses and exact commands are in <code>crates/pdfc-bench/upstream/&lt;group&gt;/README.md</code>.</p>
+<p><strong>The short version:</strong></p>
+<ul>
+<li>On the references' own inputs, most crates are still faster, but by less than on our own rows, and a few are slower.</li>
+<li>Against the fastest library for a job (libdeflate, simdutf, OpenSSL 4.1), most of the lead goes away.</li>
+<li>On 612 real PDFs, pdf-common is faster than darkline, hayro, PDFium and MuPDF at the jobs they share, and about level with pdfblood. It gets fewer files right than darkline and pdfblood, most of all when it reads text.</li>
+</ul>
+<h2 id="after-the-speed-work-of-january-1">After the speed work of January 1</h2>
+<p>The tables below are the run at <code>d0b475f</code>. The work that followed went into the jobs where a faster library held us under 1.5×. These rows were measured again on the same machine, at <code>6110ff6</code>:</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Job</th>
+<th>Against</th>
+<th>At <code>d0b475f</code></th>
+<th>At <code>6110ff6</code> (larger and smaller: our output beside theirs)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Decompress a content stream</td>
+<td>libdeflate 1.27</td>
+<td><strong>0.70×</strong></td>
+<td><strong>0.81×</strong></td>
+</tr>
+<tr>
+<td>Decompress streams of real PDFs</td>
+<td>libdeflate 1.27</td>
+<td>0.62–0.63×</td>
+<td>0.85–0.90×</td>
+</tr>
+<tr>
+<td>Compress, level 6, content stream</td>
+<td>libdeflate 1.27</td>
+<td><strong>0.62×</strong>, 2% larger</td>
+<td><strong>0.85×</strong>, 4% larger</td>
+</tr>
+<tr>
+<td>Compress, level 6, text</td>
+<td>libdeflate 1.27</td>
+<td><strong>0.50×</strong>, 8% smaller</td>
+<td><strong>0.77×</strong>, 5% smaller</td>
+</tr>
+<tr>
+<td>Compress, level 6, text</td>
+<td>zlib-ng 2.3.3</td>
+<td>1.83×</td>
+<td>2.77×, 4% larger</td>
+</tr>
+<tr>
+<td>UTF-16 to UTF-8, mixed text</td>
+<td>simdutf 9.6.0</td>
+<td><strong>0.56×</strong></td>
+<td>1.58×</td>
+</tr>
+<tr>
+<td>UTF-16 to UTF-8, plain ASCII</td>
+<td>simdutf 9.6.0</td>
+<td>1.75×</td>
+<td>1.14–1.4×, it swings with the memory of the output</td>
+</tr>
+<tr>
+<td>AES-256-CBC decrypt, 1 MB</td>
+<td>OpenSSL 4.1.1</td>
+<td>1.33×</td>
+<td>1.26–1.30×, near the limit of the processor's AES units</td>
+</tr>
+</tbody>
+</table></div>
+<p>Whole files against pdfblood 0.7.1, on 37 to 49 of the 200 Ubuntu files, best of 3, both on one core:</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Job</th>
+<th>At <code>4967e9d</code>: total, typical</th>
+<th>At <code>6110ff6</code>: total, typical</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Read the text</td>
+<td><strong>0.71×</strong>, <strong>0.86×</strong></td>
+<td>1.74×, 1.60×</td>
+</tr>
+<tr>
+<td>Merge two files</td>
+<td><strong>0.97×</strong>, 1.10×</td>
+<td>1.08×, 1.17×</td>
+</tr>
+<tr>
+<td>Turn the pages</td>
+<td>1.03×, 1.06×</td>
+<td>1.13×, 1.10×</td>
+</tr>
+<tr>
+<td>Split into pages</td>
+<td>1.10×, 1.30×</td>
+<td>1.24×, 1.38×</td>
+</tr>
+<tr>
+<td>Compress</td>
+<td>1.11×, 1.32×</td>
+<td>1.43×, 1.53×</td>
+</tr>
+</tbody>
+</table></div>
+<p>Reading the text uses the new <code>TextReader</code>, which reads a font once for the whole file. What comes out is the same as before, so the shares of right pages below still hold. What holds the other jobs back is compressing the rewritten objects, which is now about as fast as libdeflate, and one allocation for every name, string and list of a file.</p>
+<p>Splitting had a weak spot until the change after <code>840130d</code>: where all pages share one list of pictures, each page file got all of them. Now a page file keeps what its content names:</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Split into pages, 195 of the 200 Ubuntu files</th>
+<th style="text-align:right">At <code>840130d</code></th>
+<th style="text-align:right">After</th>
+<th style="text-align:right">pdfblood 0.7.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Size of all page files</td>
+<td style="text-align:right">3,825 MB</td>
+<td style="text-align:right">1,312 MB</td>
+<td style="text-align:right">1,308 MB</td>
+</tr>
+<tr>
+<td>A file of 14 MB with 153 pages (<code>massxpert2-doc</code>)</td>
+<td style="text-align:right">2,060 MB, 667 ms</td>
+<td style="text-align:right">24 MB, 45 ms</td>
+<td style="text-align:right">24 MB, 56 ms</td>
+</tr>
+<tr>
+<td>A file with 63 pages (<code>previsat</code>)</td>
+<td style="text-align:right">452 MB</td>
+<td style="text-align:right">9.8 MB</td>
+<td style="text-align:right">10.5 MB</td>
+</tr>
+<tr>
+<td>Time against pdfblood: total, typical</td>
+<td style="text-align:right">1.17×, 1.29×</td>
+<td style="text-align:right">1.29×, 1.23×</td>
+<td style="text-align:right"></td>
+</tr>
+</tbody>
+</table></div>
+<p>Times are of whole programs on one core, best of 3, on another day than the table above. Finding out what a page uses means unpacking its content, so an ordinary file splits more slowly than before: by 5% as a program, and by 10% (14% typically) inside one process. Pages with large drawings lose the most, such as 2 to 19 ms for 31 of them. What is left of the difference in size is mostly content that the source stores unpacked: pdfblood packs it, and we copy it as it is.</p>
+<p>The 16,818 page files of the 605 test files that split, and 23,310 more parts (three pages each, and files with unused resources added), draw the same as before the change in MuPDF and PDFium, apart from rounding in MuPDF, and have the same text.</p>
+<h2 id="the-references-own-benchmarks">The references' own benchmarks</h2>
 <div class="doc-table"><table>
 <thead>
 <tr>
 <th>Crate</th>
 <th>Reference's own benchmark</th>
-<th>What we found</th>
+<th>Dec 23</th>
+<th>Now</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>pdfc-jpeg</td>
-<td>libjpeg-turbo <code>tjbench</code> 3.2.1</td>
-<td>Large images: baseline encode 1.60–1.77×, progressive encode 2.34–2.42×, thumbnail decode 1.81×. <strong>libjpeg-turbo's own small test images (about 120×96): we are slower, 0.37–0.77× to encode and 0.70–1.05× to decode.</strong> Decoding large images on one core is 0.81–1.11×; the decode wins come from using several cores.</td>
+<td>libjpeg-turbo 3.2.2 <code>tjbench</code></td>
+<td>Large images: encode 1.60–1.77×, progressive encode 2.34–2.42×, thumbnail decode 1.81×, decode on one core 0.81–1.11×. Small test images: encode 0.37–0.77×, decode 0.70–1.05×.</td>
+<td>Large images: encode 1.52–1.62×, progressive encode 2.64–2.84×, thumbnail decode 1.79×, decode on one core 0.60–0.97×, on four cores 1.38–2.40×. <strong>Small test images (about 120×96): encode 0.45–0.75×, so we are slower;</strong> decode 0.80–1.22×.</td>
 </tr>
 <tr>
 <td>pdfc-webp</td>
-<td>libwebp 1.3.1 <code>dwebp</code>/<code>cwebp</code> timing and its 131-file test corpus</td>
-<td>All 131 corpus files decode to exactly libwebp's pixels. Corpus totals on one thread each: about level (1.02× lossy, 1.00× lossless); with our automatic second thread, 1.14× and 1.39×. <code>cwebp -q 75</code> encode: 1.83×.</td>
+<td>libwebp <code>dwebp</code>/<code>cwebp</code> timing and its 131-file test corpus (<code>webp</code> crate, libwebp 1.3.1)</td>
+<td>Corpus on one thread: 1.02× lossy, 1.00× lossless. With our second thread: 1.14× and 1.39×. <code>cwebp -q 75</code>: 1.83×.</td>
+<td>All 131 files decode to exactly libwebp's pixels. Corpus on one thread: 1.01× lossy, 1.20× lossless. With our second thread: 1.32× and 1.31×. Against the 1.6.0 programs: <code>cwebp -q 75</code> 1.57–1.91×, lossless encode 1.04–1.92×, decode 0.81–1.34×.</td>
 </tr>
 <tr>
 <td>pdfc-png</td>
 <td>png 0.18.1 <code>benches/decoder.rs</code> and its corpus</td>
-<td><strong>About level overall: 0.86–1.21× on most real files, store-only images about 0.5×.</strong> The 1.5× results come from our own synthetic rows. Part of the gap is the API: pdfc-png makes a new output buffer for every call, png decodes into the caller's.</td>
+<td>0.86–1.21× on most real files, store-only images about 0.5×.</td>
+<td><strong>About level: 0.85–1.27× on most real files</strong> (one 1.65×, one indexed file 0.71×), large store-only images 0.44–0.85×. Part of the gap is the API: pdfc-png makes a new output buffer for every call, png decodes into the caller's.</td>
 </tr>
 <tr>
 <td>pdfc-encoding</td>
-<td>encoding_rs's author's suite, <code>encoding_bench</code> (commit <code>b57962b</code>)</td>
-<td>UTF-16 decode 2.3–7.6× on every page; UTF-8 decode 1.13–2.21×; windows-1252 decode 1.44–1.67×; other single-byte decode 0.92–1.25×; encode 0.75–4.12×.</td>
+<td>encoding_rs's author's suite, <code>encoding_bench</code> (<code>b57962b</code>)</td>
+<td>UTF-16 decode 2.3–7.6×, UTF-8 decode 1.13–2.21×, windows-1252 decode 1.44–1.67×, other single-byte decode 0.92–1.25×, encode 0.75–4.12×.</td>
+<td>UTF-16 decode 2.2–6.4×, UTF-8 decode 1.10–2.22×, windows-1252 decode 1.47–3.15×, other single-byte decode 0.96–1.35×, Asian encodings 0.72–1.56× (Korean is the slow one), encode 0.80–4.42×.</td>
 </tr>
 <tr>
 <td>pdfc-font</td>
 <td>FreeType 2.15.0 <code>ftbench</code></td>
-<td>Character lookup 2.5–3.1× (DejaVu Sans) and 11–13× (Inter). Opening a font is also faster on both.</td>
+<td>Character lookup 2.5–3.1× (DejaVu Sans), 11–13× (Inter).</td>
+<td>Character lookup 3.2× and 13×; opening a font 8.8× and 7.3×.</td>
 </tr>
 <tr>
 <td>pdfc-font, pdfc-shape</td>
-<td>HarfBuzz 15.2.0 <code>perf/benchmark-shape</code> texts, replayed line by line</td>
-<td>Roboto English 0.70–0.78×, Source Serif 0.95×, Noto Sans Devanagari 1.23–1.49×, Amiri Arabic 1.21×, Inter 1.37–1.53×. Nastaliq, Gulzar and Duployan aren't supported well enough to time.</td>
+<td>HarfBuzz 15.2.0 <code>perf/benchmark-shape</code> texts, line by line</td>
+<td>Roboto English 0.70–0.78×, Source Serif 0.95×, Devanagari 1.23–1.49×, Amiri Arabic 1.21×, Inter 1.37–1.53×.</td>
+<td><strong>Roboto English 0.67–0.77×</strong>, Source Serif 0.95×, Devanagari 1.30×, Amiri Arabic 1.20×, DejaVu 1.24×, Inter 1.55×. Same glyphs on every Latin line, on 9,992 of 10,000 Hindi and 870 of 923 Persian lines.</td>
 </tr>
 <tr>
 <td>pdfc-raster</td>
-<td>Skia <code>nanobench</code> workloads, ported (Skia's own build system wasn't available)</td>
-<td>Blend rectangles and sprites 1.22–3.53×; small rectangles 1.64–2.24×; anti-aliased clips 0.31–0.76×; path fills 0.49–1.16× (unchanged in this round).</td>
+<td>Skia <code>nanobench</code> workloads, ported (Skia's own build wasn't available)</td>
+<td>Blends 1.22–3.53×, small rectangles 1.64–2.24×, anti-aliased clips 0.31–0.76×, path fills 0.49–1.16×.</td>
+<td>Blends 1.13–3.80×, small rectangles 1.49–2.12×, <strong>anti-aliased clips 0.31–0.78×, path fills 0.50–1.06×</strong> (one rectangle path 17×).</td>
 </tr>
 <tr>
 <td>pdfc-crypto</td>
-<td><code>openssl speed -evp</code></td>
-<td>AES-256-CBC decrypt 1.9–2.8× from 64 B to 4 MiB. Hashes at 8 KiB and up: MD5 1.10–1.13×, SHA-256 0.99–1.05×, SHA-512 0.76–1.11×; on 16-byte inputs 2–2.6×.</td>
-</tr>
-<tr>
-<td>pdfc-core</td>
-<td>qpdf 12.4.3 <code>performance_check</code> script, on our four load fixtures</td>
-<td>Whole-process times are dominated by start-up and swing about 2× between runs, so they aren't used as a claim. qpdf's default corpus isn't one of the repo's named fixtures and wasn't downloaded.</td>
+<td><code>openssl speed -evp</code>, OpenSSL 3.5.10</td>
+<td>AES-256-CBC decrypt 1.9–2.8×. From 8 KiB: MD5 1.10–1.13×, SHA-256 0.99–1.05×, SHA-512 0.76–1.11×. 16-byte inputs 2–2.6×.</td>
+<td>AES-256-CBC decrypt 1.26–2.05×. From 8 KiB: MD5 1.12–1.13×, SHA-256 0.99–1.01×, <strong>SHA-512 0.82–0.83×</strong>. 16-byte inputs 1.05–1.86×.</td>
 </tr>
 <tr>
 <td>pdfc-ocr</td>
-<td>Tesseract 5.5.5's documented 36-page recognition timing (<code>benchmark/lstm/README.md</code>)</td>
-<td>1.9–2.5× faster, with the same error rate on the pages that have ground truth. Depends on AVX-512 VNNI on this chip.</td>
+<td>Tesseract's documented 36-page timing (<code>benchmark/lstm/README.md</code>), 5.5.6</td>
+<td>1.9–2.5×</td>
+<td>1.62×: 8.8 s against 14.2 s, with the same or a lower error rate. Uses AVX-512 VNNI on this chip. Both read the pages as PGM; the TIFF run wasn't possible because this Tesseract was built without TIFF.</td>
 </tr>
 <tr>
 <td>pdfc-ccitt</td>
-<td>fax's corpus benchmark (its <code>bench/unified-corpus</code> branch, 42 real scans), ported to fax 0.3.0</td>
-<td>1.58× in total; 5 of the 42 scans are under 1.5×, all tiny or nearly blank pages.</td>
+<td>fax's corpus benchmark (<code>bench/unified-corpus</code>, 42 real scans), ported to fax 0.3.0</td>
+<td>1.58× in total, 5 of 42 under 1.5×</td>
+<td>1.56× in total, 6 of 42 under 1.5×, lowest 1.41×. Against hayro-ccitt 0.6.0: 1.45×.</td>
 </tr>
 <tr>
 <td>pdfc-jpx</td>
-<td>hayro's <code>jpx_decode_bench</code> rule on its 208 conformance streams</td>
-<td>We decode 23 of them (the rest use features that <code>decode</code>, the strict decoder, refuses; <code>decode_image</code>, added in 0.1.1, was not timed). On those 23: 2.21× in total, 1 stream under 1.5×.</td>
+<td>hayro's <code>jpx_decode_bench</code> rule on its 208 test streams</td>
+<td><code>decode</code>, the strict decoder: 23 streams decode, 2.21×</td>
+<td><code>decode</code>: the same 23, 1.87×. <strong><code>decode_image</code>, the lenient decoder that pdfc-view uses: all 208 decode</strong> (hayro 206, OpenJPEG 184), 1.94× hayro and 1.72× OpenJPEG 2.5.4 in total. Slower on 13 tiny or many-tiled streams, lowest 0.25×.</td>
 </tr>
 <tr>
 <td>pdfc-jbig2</td>
-<td>none: hayro removed its JBIG2 benchmark before 0.5.0</td>
-<td>On the 192 test streams that ship with hayro-jbig2, 61 decode in both decoders and <strong>we are slower on 60 of them (0.67× in total).</strong> This is the strict decoder; <code>decode_image</code>, added in 0.1.1, was not timed. No general JBIG2 speed claim should be made.</td>
+<td>none: hayro removed its JBIG2 benchmark. Its 0.5.0 test streams are used.</td>
+<td><code>decode</code>: 61 streams decode in both, 0.67×</td>
+<td><strong><code>decode</code>: 0.65×, slower on every stream.</strong> <code>decode_image</code>: 1.45× hayro in total over 172 streams, but slower on 55 of them; 2.47× jbig2dec 0.20 over 117 streams, slower on 4.</td>
 </tr>
 <tr>
 <td>pdfc-content, pdfc-render</td>
-<td>PDFium <code>safetynet</code> / <code>pdfium_test</code></td>
-<td>Not run: it needs PDFium's build tools (gn, depot_tools) and its test corpus host refused the download. The replay harness is written and waiting for the corpus.</td>
+<td>PDFium's <code>testing/resources</code>, replayed through both (PDFium's own <code>pdfium_test</code> needs its build tools)</td>
+<td>not run, no corpus</td>
+<td>Run for the first time, on the 256 files as of November 2025. <strong>pdfc-render is slower: 0.71× as a typical file</strong>, 63 of 167 compared files at 1.5× or better. It is 5–7× slower on short pages with built-in fonts, and can't draw 49 files. pdfc-view, which is meant for drawing real pages, is below.</td>
+</tr>
+<tr>
+<td>pdfc-core</td>
+<td>qpdf 12.4.4 <code>performance_check</code></td>
+<td>not used: whole-process times swing about 2× between runs</td>
+<td>not run again, for the same reason</td>
 </tr>
 </tbody>
 </table></div>
+<h2 id="against-the-fastest-library-for-the-job">Against the fastest library for the job</h2>
+<p>The targets above are the libraries most software uses. For a few jobs a faster one exists, so this compares with that one too. The harness is <code>crates/pdfc-bench/upstream/fast-rivals/</code>.</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Job</th>
+<th>Against</th>
+<th>Speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Decompress</td>
+<td>libdeflate 1.27</td>
+<td><strong>0.70×</strong> on a PDF content stream, 1.05× on text, 1.66× on random data</td>
+</tr>
+<tr>
+<td>Decompress</td>
+<td>zlib-ng 2.3.3</td>
+<td>1.39×, 1.60×, 1.76×</td>
+</tr>
+<tr>
+<td>Compress, level 6</td>
+<td>libdeflate 1.27</td>
+<td><strong>0.62×</strong> on a content stream, <strong>0.50×</strong> on text. Its output is 2% smaller on the first and 8% larger on the second.</td>
+</tr>
+<tr>
+<td>Compress, level 6</td>
+<td>zlib-ng 2.3.3</td>
+<td>0.98× on a content stream, 1.83× on text</td>
+</tr>
+<tr>
+<td>Compress, level 9</td>
+<td>libdeflate, zlib-ng</td>
+<td>1.23–1.35×, 1.68–3.02×</td>
+</tr>
+<tr>
+<td>CRC-32, Adler-32</td>
+<td>libdeflate 1.27</td>
+<td>1.09×, <strong>0.63×</strong></td>
+</tr>
+<tr>
+<td>UTF-8 check</td>
+<td>simdutf 9.6.0</td>
+<td>0.95× on plain ASCII, 1.39× on mixed text</td>
+</tr>
+<tr>
+<td>UTF-16 to UTF-8</td>
+<td>simdutf 9.6.0</td>
+<td>1.75× on plain ASCII, <strong>0.56×</strong> on mixed text</td>
+</tr>
+<tr>
+<td>AES-256-CBC decrypt</td>
+<td>OpenSSL 4.1.1</td>
+<td>1.33× for 1 MB in process. By <code>openssl speed</code>: 1.26–1.53× up to 256 bytes, <strong>0.85–1.09×</strong> from 1 KiB up. OpenSSL 4 decrypts about twice as fast as 3.5 here.</td>
+</tr>
+<tr>
+<td>MD5, SHA-256, SHA-512</td>
+<td>OpenSSL 4.1.1</td>
+<td>1.08×, 1.01×, 0.86×</td>
+</tr>
+<tr>
+<td>SHA-256, SHA-512, AES-256-CBC decrypt</td>
+<td>AWS-LC (aws-lc-rs 1.20.0)</td>
+<td>1.01×, 0.93×, 2.39×</td>
+</tr>
+<tr>
+<td>WebP decode</td>
+<td>libwebp 1.6.0</td>
+<td>1.15–1.32× lossy, 1.23–1.67× lossless</td>
+</tr>
+<tr>
+<td>WebP encode</td>
+<td>libwebp 1.6.0</td>
+<td>1.61–2.00× lossy, 1.02–2.07× lossless</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="whole-jobs-on-real-pdfs">Whole jobs on real PDFs</h2>
+<p>612 real PDFs (16,821 pages) from Ubuntu packages and the test files of eleven PDF tools. Judges are MuPDF, Poppler and qpdf, and the rule for &quot;right&quot; is in <code>crates/pdfc-bench/upstream/documents/coverage.py</code>. Our side is a small command, <code>pdfc-docs</code>, that calls pdfc-text, pdfc-view, pdfc-ops and pdfc-compress.</p>
+<h3 id="how-many-come-out-right">How many come out right</h3>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Job</th>
+<th style="text-align:right">pdf-common</th>
+<th style="text-align:right">darkline 1.10.2</th>
+<th style="text-align:right">pdfblood 0.7.1</th>
+<th style="text-align:right">hayro 0.10</th>
+<th style="text-align:right">PDFium 8244</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Pages of text (of 16,339)</td>
+<td style="text-align:right"><strong>92.0%</strong></td>
+<td style="text-align:right">98.5%</td>
+<td style="text-align:right">97.9%</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+</tr>
+<tr>
+<td>Drawn pages (of 1,756)</td>
+<td style="text-align:right">97.2%</td>
+<td style="text-align:right">98.1%</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">91.6%</td>
+<td style="text-align:right">88.3%</td>
+</tr>
+<tr>
+<td>Merged pairs (of 592)</td>
+<td style="text-align:right">569</td>
+<td style="text-align:right">556</td>
+<td style="text-align:right">583</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+</tr>
+<tr>
+<td>Turned files (of 612)</td>
+<td style="text-align:right">599</td>
+<td style="text-align:right">606</td>
+<td style="text-align:right">609</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+</tr>
+<tr>
+<td>Split files (of 612)</td>
+<td style="text-align:right">594</td>
+<td style="text-align:right">608</td>
+<td style="text-align:right">608</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+</tr>
+<tr>
+<td>Compressed files (of 612)</td>
+<td style="text-align:right"><strong>564</strong></td>
+<td style="text-align:right">605</td>
+<td style="text-align:right">604</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+</tr>
+<tr>
+<td>Encrypted files (of 612)</td>
+<td style="text-align:right">601</td>
+<td style="text-align:right">606</td>
+<td style="text-align:right">604</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>Text:</strong> 1,299 pages are wrong or missing. 806 of them (45 files) are pages where pdfc-text stops at a Type 3 font, common in LaTeX files, 186 (5 files) where it can't read a UTF-16 character map, and 20 (9 files) where it meets optional content (layers).</li>
+<li><strong>Merging:</strong> 18 pairs are refused: 16 because a file is signed, which is on purpose, and 2 because a file has no pages. 5 merged files have a page that draws differently.</li>
+<li><strong>Compression:</strong> 25 files are refused because they are encrypted or were repaired on opening, 14 because something in them is damaged or missing, 7 because they are signed. On the 562 files all three got right, 275.9 MB became 242.5 MB with ours, 224.1 MB with darkline and 208.2 MB with pdfblood.</li>
+</ul>
+<h3 id="how-fast-as-programs">How fast, as programs</h3>
+<p>Each file is one run of each program, best of 3, only on files that all of them got right. &quot;Typical&quot; is the geometric mean over files.</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Job</th>
+<th style="text-align:right">Files</th>
+<th>Against darkline: total, typical</th>
+<th>Against pdfblood: total, typical</th>
+<th>Peak memory, typical: ours, darkline, pdfblood</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Read the text</td>
+<td style="text-align:right">448</td>
+<td>1.20×, 2.24×</td>
+<td><strong>0.82×</strong>, 0.99×</td>
+<td>5.6, 21.1, 7.7 MB</td>
+</tr>
+<tr>
+<td>Draw up to 6 pages</td>
+<td style="text-align:right">566</td>
+<td>2.18×, 1.97×</td>
+<td>–</td>
+<td>13.1, 30.5 MB</td>
+</tr>
+<tr>
+<td>Merge two files</td>
+<td style="text-align:right">541</td>
+<td>1.87×, 2.39×</td>
+<td>1.05×, 1.14×</td>
+<td>7.5, 23.0, 9.0 MB</td>
+</tr>
+<tr>
+<td>Split into pages</td>
+<td style="text-align:right">588</td>
+<td>3.72×, 2.86×</td>
+<td>1.03×, 1.21×</td>
+<td>6.2, 22.2, 7.6 MB</td>
+</tr>
+<tr>
+<td>Turn the pages</td>
+<td style="text-align:right">593</td>
+<td>2.20×, 2.86×</td>
+<td>1.20×, 1.17×</td>
+<td>5.6, 22.0, 7.3 MB</td>
+</tr>
+<tr>
+<td>Compress</td>
+<td style="text-align:right">558</td>
+<td>2.14×, 2.80×</td>
+<td>1.54×, 1.65×</td>
+<td>6.6, 24.6, 13.0 MB</td>
+</tr>
+<tr>
+<td>Encrypt with AES-256</td>
+<td style="text-align:right">592</td>
+<td>3.30×, 3.93×</td>
+<td>26.6×, 29.6×</td>
+<td>5.9, 20.8, 8.1 MB</td>
+</tr>
+</tbody>
+</table></div>
+<p>Compression isn't a fair race: ours is faster and saves less. pdfblood's encryption takes about 130 ms even on a small file, and we didn't look into why, so don't quote that ratio.</p>
+<h3 id="how-fast-as-libraries">How fast, as libraries</h3>
+<p>In one process, without start-up, by the rule of hayro's own <code>render_bench</code> (pages at 72 dpi, drawn, not saved).</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Job</th>
+<th>Against</th>
+<th style="text-align:right">Files, pages</th>
+<th style="text-align:right">Total</th>
+<th style="text-align:right">Typical</th>
+<th style="text-align:right">Ours faster on</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Draw (pdfc-view)</td>
+<td>hayro 0.10.0</td>
+<td style="text-align:right">476, 1,315</td>
+<td style="text-align:right">1.89×</td>
+<td style="text-align:right">1.12×</td>
+<td style="text-align:right">313 of 476</td>
+</tr>
+<tr>
+<td>Draw (pdfc-view)</td>
+<td>PDFium 8244</td>
+<td style="text-align:right">476, 1,315</td>
+<td style="text-align:right">1.87×</td>
+<td style="text-align:right">1.32×</td>
+<td style="text-align:right">374 of 476</td>
+</tr>
+<tr>
+<td>Draw (pdfc-view)</td>
+<td>MuPDF 1.28.7</td>
+<td style="text-align:right">476, 1,315</td>
+<td style="text-align:right">2.57×</td>
+<td style="text-align:right">1.74×</td>
+<td style="text-align:right">435 of 476</td>
+</tr>
+<tr>
+<td>Read the text (pdfc-text)</td>
+<td>PDFium 8244</td>
+<td style="text-align:right">522, 10,665</td>
+<td style="text-align:right">1.26×</td>
+<td style="text-align:right">2.30×</td>
+<td style="text-align:right">483 of 522</td>
+</tr>
+<tr>
+<td>Read the text (pdfc-text)</td>
+<td>MuPDF 1.28.7</td>
+<td style="text-align:right">522, 10,665</td>
+<td style="text-align:right">1.66×</td>
+<td style="text-align:right">5.16×</td>
+<td style="text-align:right">503 of 522</td>
+</tr>
+<tr>
+<td>Read the text (pdfc-text)</td>
+<td>pdf_oxide 0.3.82</td>
+<td style="text-align:right">522, 10,665</td>
+<td style="text-align:right">5.16×</td>
+<td style="text-align:right">5.43×</td>
+<td style="text-align:right">515 of 522</td>
+</tr>
+</tbody>
+</table></div>
+<p>Drawing is timed on files that ours, hayro and PDFium all draw right. Reading is timed on the 522 of 610 files where pdfc-text reads every page. On those files 92.7% of our pages have the same words as MuPDF's, against 96.7% for PDFium and 94.5% for pdf_oxide.</p>
+<h3 id="pdfbloods-own-benchmark">pdfblood's own benchmark</h3>
+<p>Its <code>benchmark/run.py</code>, 10 runs, on 12 of its 17 files. The other 5 come from arxiv.org, which this machine couldn't reach.</p>
+<div class="doc-table"><table>
+<thead>
+<tr>
+<th>Job</th>
+<th style="text-align:right">Files ours can do</th>
+<th style="text-align:right">Against pdfblood 0.7.1</th>
+<th style="text-align:right">Against qpdf 12.4.4 or pdftotext 24.02</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Text</td>
+<td style="text-align:right">10 of 12</td>
+<td style="text-align:right"><strong>0.89×</strong></td>
+<td style="text-align:right">2.41×</td>
+</tr>
+<tr>
+<td>Split</td>
+<td style="text-align:right">10 of 12</td>
+<td style="text-align:right"><strong>0.89×</strong></td>
+<td style="text-align:right">1.47×</td>
+</tr>
+<tr>
+<td>Turn</td>
+<td style="text-align:right">11 of 12</td>
+<td style="text-align:right">1.09×</td>
+<td style="text-align:right">2.72×</td>
+</tr>
+<tr>
+<td>Merge all 12</td>
+<td style="text-align:right">refused, one file is signed</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="where-we-are-slower-or-wrong">Where we are slower or wrong</h2>
+<p>Most useful to fix first, in our view. Rows named like <code>this</code> are in <a href="results-intel.html">Intel results</a>.</p>
+<ol>
+<li><strong>Reading text.</strong> 92.0% of pages come out right, against 98.5% for darkline. Type 3 fonts alone are 806 of the 1,299 missing pages, and UTF-16 character maps another 186.</li>
+<li><strong>Compressing.</strong> Ours saves 12% on average where pdfblood saves 25% and darkline 19%, and it refuses 48 of 612 files.</li>
+<li><strong>Decompressing and compressing streams.</strong> libdeflate is up to 1.2× as fast to decompress and 1.2–1.3× as fast to compress at level 6. Nearly every PDF job includes this work.</li>
+<li><strong>Opening long or encrypted files.</strong> qpdf opens a 400-page file 1.5× as fast, and one encrypted with RC4 1.1× as fast (<code>load/</code>, <code>load-encrypted/</code>), because it reads objects only when they're needed.</li>
+<li><strong>pdfc-render.</strong> PDFium draws pages of text 3× as fast (<code>render/Helvetica</code> and the two like it). pdfc-view doesn't have this problem on real files.</li>
+<li><strong>Hashes.</strong> SHA-256 and MD5 are level with OpenSSL, and SHA-512 takes 1.2× as long.</li>
+<li><strong>JBIG2.</strong> The strict <code>decode</code> takes 1.5× as long as hayro. <code>decode_image</code> is slower on small halftone and Huffman-coded images.</li>
+<li><strong>Drawing shapes.</strong> Nested anti-aliased clips take 3× as long as in Skia and big circles 2×.</li>
+<li><strong>Tiny JPEGs.</strong> Encoding images of about 120×96 takes up to 2× as long as in libjpeg-turbo.</li>
+<li><strong>Shaping Latin text.</strong> HarfBuzz is up to 1.5× as fast with Roboto.</li>
+</ol>
+<p>Smaller faults seen on the real files: pdfc-view draws 4 pages wrong where both judges agree, all in two of PyMuPDF's test files; 6 split files have a wrong page; 5 merged files do; and qpdf reports errors in 5 turned, 4 compressed and 6 encrypted files of ours, against none to one of darkline's.</p>
+<h2 id="what-couldnt-be-run">What couldn't be run</h2>
+<ul>
+<li><strong>Skia's nanobench and PDFium's <code>pdfium_test</code></strong> need their own build systems. Their workloads and files were replayed instead.</li>
+<li><strong>5 of pdfblood's 17 files</strong> are on arxiv.org, which this machine can't reach.</li>
+<li><strong>LibreOffice</strong> is 24.2.7 from Ubuntu, not the 26.8.3 that REFERENCES.md names.</li>
+<li><strong>Four Indic shaping rows</strong> need macOS fonts.</li>
+<li><strong>Apple Silicon:</strong> everything here is Linux on an Intel chip with AVX-512. On a Mac other code paths run (NEON), so these numbers say nothing about it.</li>
+</ul>
 <h2 id="what-this-means-for-public-claims">What this means for public claims</h2>
 <ul>
-<li>Say which inputs a number comes from. &quot;1.6× faster than libjpeg-turbo on large photos&quot; is supported; &quot;faster than libjpeg-turbo&quot; on its own is not.</li>
+<li>Say which inputs a number comes from. &quot;1.5× faster than libjpeg-turbo at encoding large photos&quot; is supported; &quot;faster than libjpeg-turbo&quot; on its own is not.</li>
 <li>Say when a result uses more than one core (JPEG decode, WebP decode of large frames) and the reference uses one.</li>
-<li>Don't publish a JBIG2 or a general PNG speed claim yet.</li>
+<li>&quot;Draws real pages faster than PDFium, MuPDF and hayro&quot; is supported for pdfc-view on these files and this machine. It is not true of pdfc-render.</li>
+<li>Don't claim to be faster than every zlib, AES or hash library: libdeflate, simdutf and OpenSSL 4.1 are level or faster on several rows.</li>
+<li>Don't publish a JBIG2 or a general PNG speed claim yet, or a text-reading claim without the share of pages it gets right.</li>
 </ul>
 
 <p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/UPSTREAM.md">Edit this page on GitHub</a></p>
   </main>
-  
+  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#after-the-speed-work-of-january-1">After the speed work of January 1</a></li><li><a href="#the-references-own-benchmarks">The references&#x27; own benchmarks</a></li><li><a href="#against-the-fastest-library-for-the-job">Against the fastest library for the job</a></li><li><a href="#whole-jobs-on-real-pdfs">Whole jobs on real PDFs</a></li><li><a href="#where-we-are-slower-or-wrong">Where we are slower or wrong</a></li><li><a href="#what-couldnt-be-run">What couldn&#x27;t be run</a></li><li><a href="#what-this-means-for-public-claims">What this means for public claims</a></li></ul></nav>
 </div>
 <footer class="site-footer">
   <div class="wrap">

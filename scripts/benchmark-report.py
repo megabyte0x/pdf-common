@@ -6,7 +6,9 @@ Standard library only. Inputs:
   docs/benchmarks/data/<platform>-before.json  rows from the older code named in the meta file (optional)
   docs/benchmarks/data/<platform>-earlier.json rows of an earlier run, shown as a column only (optional)
   docs/benchmarks/data/<platform>-notes.json   row notes that replace those of site/explain.json (optional)
-  docs/benchmarks/RESULTS.md                   the earlier Apple M2 Pro table (for context)
+  docs/benchmarks/data/<platform>-meta.json    the machine, dates, commits and labels; `own_notes` leaves out the
+                                               row notes of site/explain.json, and `other` names a second platform
+                                               whose ratios and totals the site shows beside this one's
   site/content.json, site/explain.json         plain-language text for the site
 
 Outputs:
@@ -14,7 +16,7 @@ Outputs:
   docs/benchmarks/RESULTS-<platform>.md
   site/data.js, only with --site
 
-Usage: python3 scripts/benchmark-report.py [platform] [--site]   (default: x86)
+Usage: python3 scripts/benchmark-report.py [platform] [--site]   (default: x86; the site shows mac)
 
 The JSON row files are made by scripts/parse-bench-logs.py from `cargo bench` output.
 """
@@ -49,29 +51,20 @@ def ref_lib(ours, ref):
     return diff[0] if diff else ref
 
 
-def apple_ratios():
-    """Target-row ratios from the earlier Apple M2 Pro RESULTS.md, keyed by our row name."""
-    out = {}
-    path = BENCH / "RESULTS.md"
-    if not path.exists():
-        return out
-    for line in path.read_text().splitlines():
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if len(cells) == 7 and cells[1].startswith("`"):
-            m = re.match(r"([\d.e+]+)×", cells[6])
-            if m:
-                out.setdefault(cells[1].strip("`"), float(m.group(1)))
-    return out
+def target_ratios(platform):
+    """Speedup of every counted race in a platform's current rows, keyed by our row name."""
+    rows = json.loads((BENCH / "data" / f"{platform}-after.json").read_text())
+    return {r["ours"]: r["ratio"] for r in rows if r["kind"] == "target" and r["ours_us"] and r["ref_us"]}
 
 
-def load_rows(platform):
+def load_rows(platform, meta):
     data = BENCH / "data"
     after = json.loads((data / f"{platform}-after.json").read_text())
     before_path = data / f"{platform}-before.json"
     before = json.loads(before_path.read_text()) if before_path.exists() else []
     before = {r["ours"]: r for r in before if r["kind"] == "target"}
-    apple = apple_ratios()
-    notes = json.loads((ROOT / "site" / "explain.json").read_text())["rows"]
+    other = target_ratios(meta["other"]) if "other" in meta else {}
+    notes = {} if meta.get("own_notes") else json.loads((ROOT / "site" / "explain.json").read_text())["rows"]
     notes_path = data / f"{platform}-notes.json"
     if notes_path.exists():
         notes.update(json.loads(notes_path.read_text()))
@@ -97,7 +90,7 @@ def load_rows(platform):
             "runs": r.get("runs", 1),
             "before": old["ratio"] if old else None,
             "earlier": earlier.get(r["ours"]),
-            "apple": apple.get(r["ours"]),
+            "other": other.get(r["ours"]),
             "note": note.get("note"),
             "parked": note.get("parked"),
             "separate_process": r["ref"].endswith("†") or note.get("separate_process", False),
@@ -184,7 +177,7 @@ def results_md(rows, meta):
     lines = [f"# Results on {meta['platform']}", "",
              f"Measured on {meta['date']} at commit `{meta['commit']}`, Rust {meta['rust']}, built with `--features industry-refs`.",
              "Speedup is the reference's median time divided by ours. **Runs** is how many full runs the time is the median of.",
-             f"**{meta['before_label']}** is the same race on the same machine with the code of `{meta['before_commit']}`, in shorter runs."
+             f"**{meta['before_label']}** is the same race on the same machine with the code of `{meta['before_commit']}`, {meta.get('before_runs', 'in shorter runs')}."
              + (f" **{meta['earlier_label']}** is an earlier run on another machine: {meta['earlier']}." if "earlier" in meta else ""), ""]
     for title, keep in (("Below 1.5×", lambda r: r["ratio"] < GOAL), ("At least 1.5×", lambda r: r["ratio"] >= GOAL)):
         sel = sorted((r for r in rows if keep(r)), key=lambda r: (r["bench"], r["id"]))
@@ -217,7 +210,7 @@ def main():
     args = [a for a in sys.argv[1:] if a != "--site"]
     platform = args[0] if args else "x86"
     meta = json.loads((BENCH / "data" / f"{platform}-meta.json").read_text())
-    rows = load_rows(platform)
+    rows = load_rows(platform, meta)
     machine = meta["short"]
     (BENCH / f"{platform}-overview.svg").write_text(overview_svg(rows, machine, meta["before_label"], meta["label"]))
     (BENCH / f"{platform}-rows.svg").write_text(rows_svg(rows, machine, only_moved=True, old=meta["before_label"], new=meta["label"]))
@@ -228,7 +221,13 @@ def main():
         crates = content["crates"]
         for name, extra in explain["crates"].items():
             crates.setdefault(name, {}).update(extra)
-        data = {"meta": meta, "rows": rows, "crates": crates}
+        site_meta = {k: meta[k] for k in ("short", "in_words", "when", "commit", "before_label")}
+        if "other" in meta:
+            other = json.loads((BENCH / "data" / f"{meta['other']}-meta.json").read_text())
+            ratios = target_ratios(meta["other"]).values()
+            site_meta["other"] = {"in_words": other["in_words"], "when": other["when"], "races": len(ratios),
+                                  "faster": sum(v > 1 for v in ratios), "met": sum(v >= GOAL for v in ratios)}
+        data = {"meta": site_meta, "rows": rows, "crates": crates}
         (ROOT / "site" / "data.js").write_text(
             "// Generated by scripts/benchmark-report.py. Do not edit by hand.\nwindow.PDFC = "
             + json.dumps(data, indent=1, ensure_ascii=False).replace("<", "\\u003c") + ";\n")

@@ -60,7 +60,7 @@
 </tr>
 <tr>
 <td>pdfc-ops</td>
-<td>Direct merges and WASM payloads accept 1 through 1,024 inputs. Check space for the length words before one fallible slice-list reservation. Budget aggregate bytes separately. Validate outline depth and item count before assigning document IDs. Opt-in opens cap passwords at 1 KiB and signature removal at 4,096; repair output is capped at 192 MiB. Tagged inputs cap 1 Mi structure elements, 512 levels, 4 Mi kids and 262,144 bookmarks each. A merge carries at most 262,144 top-level form fields and 65,536 layers from one input and counts at most 262,144 of its bookmarks; name and number trees are read to 64 levels and 1 Mi entries; walks of bookmarks, fields and page trees visit each object once.</td>
+<td>Direct merges and WASM payloads accept 1 through 1,024 inputs. Check space for the length words before one fallible slice-list reservation. Budget aggregate bytes separately. Validate outline depth and item count before assigning document IDs. Opt-in opens cap passwords at 1 KiB and signature removal at 4,096; repair output is capped at 192 MiB. Tagged inputs cap 1 Mi structure elements, 512 levels, 4 Mi kids and 262,144 bookmarks each. A merge carries at most 262,144 top-level form fields and 65,536 layers from one input and counts at most 262,144 of its bookmarks; name and number trees are read to 64 levels and 1 Mi entries; walks of bookmarks, fields and page trees visit each object once. To find the resources a split part uses, content is searched up to 64 MiB a stream and 128 MiB an output, for at most 65,536 names a stream of at most 255 bytes; past a limit the part keeps them all. Names remembered between parts cap at 1 Mi.</td>
 </tr>
 <tr>
 <td>pdfc-wasm</td>
@@ -96,7 +96,7 @@
 </tr>
 <tr>
 <td>pdfc-png</td>
-<td>Check dimensions and decoded bytes separately. SIMD filter paths require the same row bounds as scalar code. APNG encoding and compositing validate frame count, bounds, filtered image bytes and output size before allocating or emitting frames.</td>
+<td>Check dimensions and decoded bytes separately. SIMD filter paths require the same row bounds as scalar code. Still PNG encoding streams filtered scanlines through bounded working buffers across all compression levels, and <code>encode_to_writer</code> validates arguments and metadata before writing and bounds streamed <code>IDAT</code> chunks to 64 KiB. APNG encoding and compositing validate frame count, bounds, filtered image bytes and output size before allocating or emitting frames.</td>
 </tr>
 <tr>
 <td>pdfc-webp</td>

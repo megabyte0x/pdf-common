@@ -43,10 +43,11 @@
   <details class="doc-menu" open><summary>All guides</summary><nav aria-label="Docs"><p>Start</p><ul><li><a href="index.html">Get started</a></li></ul><p>Guides</p><ul><li><a href="edit-and-sign.html">Edit, merge and sign</a></li><li><a href="reading.html">Read and draw pages</a></li><li><a href="create-and-convert.html">Create, compress and convert</a></li><li><a href="accessibility.html">Accessible PDF</a></li></ul><p>Reference</p><ul><li><a href="library-map.html">Library map</a></li><li><a href="limits.html">Safety and limits</a></li></ul><p>Benchmarks</p><ul><li><a href="benchmarks.html">In plain words</a></li><li><a href="results-intel.html" aria-current="page">Intel results</a></li><li><a href="results-apple.html">Apple M2 Pro results</a></li><li><a href="results-engines.html">PDF engine results</a></li><li><a href="upstream.html">On the references&#x27; own tests</a></li><li><a href="references.html">What we race against</a></li><li><a href="why.html">What the speed is worth</a></li></ul></nav></details>
   <main class="doc-body" id="doc">
 <h1>Intel Xeon results</h1>
-<p>Intel Xeon @ 2.10 GHz (family 6 model 207, a 5th-generation Xeon Scalable; AVX-512, VNNI, SHA, VAES), 4 vCPUs in a cloud VM, 15 GB RAM, Ubuntu 24.04, x86-64.</p>
-<p>Measured on 2026-12-23 and 2026-12-24 at commit <code>f342fee</code>, Rust 1.100.1, built with <code>--features industry-refs</code>.
-Speedup is the reference's median time divided by ours. <strong>Before</strong> is the same race on the same machine at <code>main</code> <code>6e70725</code>, before this round of work. <strong>Runs</strong> is how many full runs the time is the median of.</p>
-<h2 id="below-15-31">Below 1.5× (31)</h2>
+<p>Intel Xeon @ 2.30 GHz (family 6 model 167; AVX-512, VNNI, SHA, VAES), 4 vCPUs in a cloud VM, 15 GB RAM, Ubuntu 24.04, x86-64.</p>
+<p>Measured on 2027-01-01 at commit <code>6110ff6</code>, Rust 1.100.1, built with <code>--features industry-refs</code>.
+Speedup is the reference's median time divided by ours. <strong>Runs</strong> is how many full runs the time is the median of.
+<strong>0.1.0</strong> is the same race on the same machine with the code of <code>a25dfcb</code>, in shorter runs. <strong>Dec 23</strong> is an earlier run on another machine: 2026-12-23, commit <code>f342fee</code>, a 2.10 GHz Xeon of another model, so small differences mean nothing.</p>
+<h2 id="below-15-32">Below 1.5× (32)</h2>
 <div class="doc-table"><table>
 <thead>
 <tr>
@@ -56,7 +57,8 @@ Speedup is the reference's median time divided by ours. <strong>Before</strong> 
 <th style="text-align:right">Ours µs</th>
 <th style="text-align:right">Reference µs</th>
 <th style="text-align:right">Runs</th>
-<th style="text-align:right">Before</th>
+<th style="text-align:right">Dec 23</th>
+<th style="text-align:right">0.1.0</th>
 <th style="text-align:right">Speedup</th>
 </tr>
 </thead>
@@ -65,315 +67,357 @@ Speedup is the reference's median time divided by ours. <strong>Before</strong> 
 <td>crypto</td>
 <td><code>hash-4MB/md5/pdfc-crypto</code></td>
 <td><code>hash-4MB/md5/openssl</code></td>
-<td style="text-align:right">5547</td>
-<td style="text-align:right">6417</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">1.13×</td>
+<td style="text-align:right">4349</td>
+<td style="text-align:right">4898</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">1.16×</td>
+<td style="text-align:right">1.13×</td>
+<td style="text-align:right">1.13×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>hash-4MB/sha1/pdfc-crypto</code></td>
+<td><code>hash-4MB/sha1/openssl</code></td>
+<td style="text-align:right">1702</td>
+<td style="text-align:right">2070</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">1.22×</td>
 </tr>
 <tr>
 <td>crypto</td>
 <td><code>hash-4MB/sha256/pdfc-crypto</code></td>
 <td><code>hash-4MB/sha256/openssl</code></td>
-<td style="text-align:right">2725</td>
-<td style="text-align:right">2793</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">1×</td>
+<td style="text-align:right">2202</td>
+<td style="text-align:right">2268</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">1.02×</td>
+<td style="text-align:right">1×</td>
+<td style="text-align:right">1.03×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>hash-4MB/sha3-256/pdfc-crypto</code></td>
+<td><code>hash-4MB/sha3-256/openssl</code></td>
+<td style="text-align:right">4983</td>
+<td style="text-align:right">7293</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">1.46×</td>
 </tr>
 <tr>
 <td>crypto</td>
 <td><code>hash-4MB/sha512/pdfc-crypto</code></td>
 <td><code>hash-4MB/sha512/openssl</code></td>
-<td style="text-align:right">7633</td>
-<td style="text-align:right">6323</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">0.831×</td>
+<td style="text-align:right">6114</td>
+<td style="text-align:right">5149</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">0.828×</td>
-</tr>
-<tr>
-<td>encoding</td>
-<td><code>utf8-decode/ascii/pdfc-encoding</code></td>
-<td><code>utf8-decode/ascii/encoding_rs</code></td>
-<td style="text-align:right">7.647</td>
-<td style="text-align:right">10.75</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">0.358×</td>
-<td style="text-align:right">1.41×</td>
-</tr>
-<tr>
-<td>encoding</td>
-<td><code>utf8-validate/ascii/pdfc-encoding</code></td>
-<td><code>utf8-validate/ascii/encoding_rs</code></td>
-<td style="text-align:right">7.548</td>
-<td style="text-align:right">10.52</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">0.904×</td>
-<td style="text-align:right">1.39×</td>
+<td style="text-align:right">0.838×</td>
+<td style="text-align:right">0.842×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>jbig2/arith-generic/pdfc-jbig2</code></td>
 <td><code>jbig2/arith-generic/hayro-jbig2</code></td>
-<td style="text-align:right">185</td>
-<td style="text-align:right">210.9</td>
+<td style="text-align:right">138.2</td>
+<td style="text-align:right">152.8</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.164×</td>
 <td style="text-align:right">1.14×</td>
+<td style="text-align:right">1.08×</td>
+<td style="text-align:right">1.11×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>jbig2/symbol-text/pdfc-jbig2</code></td>
 <td><code>jbig2/symbol-text/hayro-jbig2</code></td>
-<td style="text-align:right">69.81</td>
-<td style="text-align:right">74.96</td>
+<td style="text-align:right">53.31</td>
+<td style="text-align:right">56.42</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.364×</td>
 <td style="text-align:right">1.07×</td>
+<td style="text-align:right">1.06×</td>
+<td style="text-align:right">1.06×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>shape/arabic/pdfc-shape</code></td>
 <td><code>shape/arabic/harfbuzz</code></td>
-<td style="text-align:right">0.4779</td>
-<td style="text-align:right">0.6961</td>
+<td style="text-align:right">0.3459</td>
+<td style="text-align:right">0.4836</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.352×</td>
 <td style="text-align:right">1.46×</td>
+<td style="text-align:right">1.37×</td>
+<td style="text-align:right">1.4×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>shape/bidi/pdfc-shape</code></td>
 <td><code>shape/bidi/harfbuzz</code></td>
-<td style="text-align:right">1.479</td>
-<td style="text-align:right">2.076</td>
+<td style="text-align:right">1.063</td>
+<td style="text-align:right">1.465</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.507×</td>
 <td style="text-align:right">1.4×</td>
+<td style="text-align:right">1.42×</td>
+<td style="text-align:right">1.38×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>shape/latin/pdfc-shape</code></td>
 <td><code>shape/latin/harfbuzz</code></td>
-<td style="text-align:right">1.378</td>
-<td style="text-align:right">1.389</td>
+<td style="text-align:right">1.05</td>
+<td style="text-align:right">0.9768</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.418×</td>
 <td style="text-align:right">1.01×</td>
+<td style="text-align:right">0.974×</td>
+<td style="text-align:right">0.93×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>shape/marks-arabic/pdfc-shape</code></td>
 <td><code>shape/marks-arabic/harfbuzz</code></td>
-<td style="text-align:right">3.288</td>
-<td style="text-align:right">3.237</td>
+<td style="text-align:right">2.398</td>
+<td style="text-align:right">2.187</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.687×</td>
 <td style="text-align:right">0.984×</td>
+<td style="text-align:right">0.92×</td>
+<td style="text-align:right">0.912×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>shape/marks-latin/pdfc-shape</code></td>
 <td><code>shape/marks-latin/harfbuzz</code></td>
-<td style="text-align:right">2.546</td>
-<td style="text-align:right">2.401</td>
+<td style="text-align:right">1.818</td>
+<td style="text-align:right">1.669</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.627×</td>
 <td style="text-align:right">0.943×</td>
+<td style="text-align:right">0.938×</td>
+<td style="text-align:right">0.918×</td>
 </tr>
 <tr>
 <td>font</td>
 <td><code>font-layout/cff-inter/pdfc-font</code></td>
 <td><code>font-layout/cff-inter/harfbuzz</code></td>
-<td style="text-align:right">9736</td>
-<td style="text-align:right">1.401e+04</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">0.522×</td>
+<td style="text-align:right">7295</td>
+<td style="text-align:right">1.073e+04</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">1.44×</td>
+<td style="text-align:right">1.41×</td>
+<td style="text-align:right">1.47×</td>
 </tr>
 <tr>
 <td>font</td>
 <td><code>font-layout/truetype-dejavu/pdfc-font</code></td>
 <td><code>font-layout/truetype-dejavu/harfbuzz</code></td>
-<td style="text-align:right">4771</td>
-<td style="text-align:right">5821</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">0.695×</td>
+<td style="text-align:right">3726</td>
+<td style="text-align:right">4657</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">1.22×</td>
+<td style="text-align:right">1.21×</td>
+<td style="text-align:right">1.25×</td>
 </tr>
 <tr>
-<td>jpeg</td>
-<td><code>jpeg-encode-letter-200dpi/pdfc-jpeg/65</code></td>
-<td><code>jpeg-encode-letter-200dpi/libjpeg-turbo/65</code></td>
-<td style="text-align:right">1.628e+04</td>
-<td style="text-align:right">2.236e+04</td>
+<td>pdf</td>
+<td><code>load-encrypted/aes128-text-400p/pdfc-core</code></td>
+<td><code>load-encrypted/aes128-text-400p/qpdf</code></td>
+<td style="text-align:right">357.6</td>
+<td style="text-align:right">438.3</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.95×</td>
-<td style="text-align:right">1.37×</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">1.23×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>load-encrypted/rc4-128-text-400p/pdfc-core</code></td>
+<td><code>load-encrypted/rc4-128-text-400p/qpdf</code></td>
+<td style="text-align:right">495.2</td>
+<td style="text-align:right">441.1</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">0.891×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>load/text-400p/pdfc-core</code></td>
 <td><code>load/text-400p/qpdf</code></td>
-<td style="text-align:right">378.6</td>
-<td style="text-align:right">238.9</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">0.407×</td>
+<td style="text-align:right">239.7</td>
+<td style="text-align:right">169.2</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">0.631×</td>
+<td style="text-align:right">0.648×</td>
+<td style="text-align:right">0.706×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>load/text-40p/pdfc-core</code></td>
 <td><code>load/text-40p/qpdf</code></td>
-<td style="text-align:right">42.08</td>
-<td style="text-align:right">34.91</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">0.759×</td>
+<td style="text-align:right">25.31</td>
+<td style="text-align:right">24.17</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">0.83×</td>
+<td style="text-align:right">0.821×</td>
+<td style="text-align:right">0.955×</td>
 </tr>
 <tr>
 <td>png</td>
 <td><code>png-decode/rgb8-photo-interlaced/pdfc-png</code></td>
 <td><code>png-decode/rgb8-photo-interlaced/png</code></td>
-<td style="text-align:right">2.444e+04</td>
-<td style="text-align:right">3.641e+04</td>
+<td style="text-align:right">1.826e+04</td>
+<td style="text-align:right">2.676e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.21×</td>
 <td style="text-align:right">1.49×</td>
+<td style="text-align:right">1.57×</td>
+<td style="text-align:right">1.47×</td>
 </tr>
 <tr>
 <td>raster</td>
 <td><code>clip-then-fill/pdfc-raster</code></td>
 <td><code>clip-then-fill/skia</code></td>
-<td style="text-align:right">2862</td>
-<td style="text-align:right">2500</td>
+<td style="text-align:right">1990</td>
+<td style="text-align:right">1734</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.754×</td>
 <td style="text-align:right">0.873×</td>
+<td style="text-align:right">0.893×</td>
+<td style="text-align:right">0.871×</td>
 </tr>
 <tr>
 <td>raster</td>
 <td><code>fill-glyphs-evenodd/pdfc-raster</code></td>
 <td><code>fill-glyphs-evenodd/skia</code></td>
-<td style="text-align:right">1.366e+04</td>
-<td style="text-align:right">1.242e+04</td>
+<td style="text-align:right">9812</td>
+<td style="text-align:right">8867</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.884×</td>
 <td style="text-align:right">0.909×</td>
+<td style="text-align:right">0.907×</td>
+<td style="text-align:right">0.904×</td>
 </tr>
 <tr>
 <td>raster</td>
 <td><code>fill-glyphs-nonzero/pdfc-raster</code></td>
 <td><code>fill-glyphs-nonzero/skia</code></td>
-<td style="text-align:right">1.255e+04</td>
-<td style="text-align:right">9163</td>
+<td style="text-align:right">8906</td>
+<td style="text-align:right">6556</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.715×</td>
 <td style="text-align:right">0.73×</td>
+<td style="text-align:right">0.738×</td>
+<td style="text-align:right">0.736×</td>
 </tr>
 <tr>
 <td>reading</td>
 <td><code>render/Courier/PDFium/pdfc-render</code></td>
 <td><code>render/Courier/PDFium/PDFium</code></td>
-<td style="text-align:right">5758</td>
-<td style="text-align:right">1568</td>
+<td style="text-align:right">4021</td>
+<td style="text-align:right">1196</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.275×</td>
 <td style="text-align:right">0.272×</td>
+<td style="text-align:right">0.307×</td>
+<td style="text-align:right">0.297×</td>
 </tr>
 <tr>
 <td>reading</td>
 <td><code>render/Helvetica/PDFium/pdfc-render</code></td>
 <td><code>render/Helvetica/PDFium/PDFium</code></td>
-<td style="text-align:right">5453</td>
-<td style="text-align:right">1702</td>
+<td style="text-align:right">3748</td>
+<td style="text-align:right">1242</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.309×</td>
 <td style="text-align:right">0.312×</td>
+<td style="text-align:right">0.337×</td>
+<td style="text-align:right">0.331×</td>
 </tr>
 <tr>
 <td>reading</td>
 <td><code>render/Times-Roman/PDFium/pdfc-render</code></td>
 <td><code>render/Times-Roman/PDFium/PDFium</code></td>
-<td style="text-align:right">5193</td>
-<td style="text-align:right">1458</td>
+<td style="text-align:right">3996</td>
+<td style="text-align:right">1203</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.28×</td>
 <td style="text-align:right">0.281×</td>
+<td style="text-align:right">0.303×</td>
+<td style="text-align:right">0.301×</td>
 </tr>
 <tr>
 <td>reading</td>
 <td><code>render/grid-900/pdfc-render</code></td>
 <td><code>render/grid-900/pdfium</code></td>
-<td style="text-align:right">568.3</td>
-<td style="text-align:right">503.7</td>
+<td style="text-align:right">409.1</td>
+<td style="text-align:right">396</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.658×</td>
 <td style="text-align:right">0.886×</td>
+<td style="text-align:right">0.936×</td>
+<td style="text-align:right">0.968×</td>
 </tr>
 <tr>
 <td>reading</td>
 <td><code>walk/grid-900/pdfc-content</code></td>
 <td><code>walk/grid-900/pdfium</code></td>
-<td style="text-align:right">120.4</td>
-<td style="text-align:right">125.5</td>
+<td style="text-align:right">82.58</td>
+<td style="text-align:right">92.64</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.481×</td>
 <td style="text-align:right">1.04×</td>
+<td style="text-align:right">0.994×</td>
+<td style="text-align:right">1.12×</td>
 </tr>
 <tr>
 <td>webp</td>
 <td><code>webp-anim-stream-decode-lossless/8x512/pdfc-webp</code></td>
 <td><code>webp-anim-stream-decode-lossless/8x512/webp</code></td>
-<td style="text-align:right">3.086e+04</td>
-<td style="text-align:right">4.569e+04</td>
+<td style="text-align:right">2.419e+04</td>
+<td style="text-align:right">3.561e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.23×</td>
 <td style="text-align:right">1.48×</td>
+<td style="text-align:right">1.49×</td>
+<td style="text-align:right">1.47×</td>
 </tr>
 <tr>
 <td>webp</td>
 <td><code>webp-anim-stream-decode-lossy/8x512/pdfc-webp</code></td>
 <td><code>webp-anim-stream-decode-lossy/8x512/webp</code></td>
-<td style="text-align:right">1.9e+04</td>
-<td style="text-align:right">2.062e+04</td>
+<td style="text-align:right">1.43e+04</td>
+<td style="text-align:right">1.579e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.655×</td>
 <td style="text-align:right">1.09×</td>
+<td style="text-align:right">1.1×</td>
+<td style="text-align:right">1.1×</td>
 </tr>
 <tr>
 <td>webp</td>
 <td><code>webp-decode-lossy/photo/pdfc-webp</code></td>
 <td><code>webp-decode-lossy/photo/webp</code></td>
-<td style="text-align:right">1.011e+04</td>
-<td style="text-align:right">1.453e+04</td>
+<td style="text-align:right">7763</td>
+<td style="text-align:right">1.113e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.466×</td>
 <td style="text-align:right">1.44×</td>
+<td style="text-align:right">1.28×</td>
+<td style="text-align:right">1.43×</td>
 </tr>
 <tr>
 <td>webp</td>
 <td><code>webp-decode-lossy/screen/pdfc-webp</code></td>
 <td><code>webp-decode-lossy/screen/webp</code></td>
-<td style="text-align:right">1.659e+04</td>
-<td style="text-align:right">2.384e+04</td>
+<td style="text-align:right">1.261e+04</td>
+<td style="text-align:right">1.774e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.663×</td>
 <td style="text-align:right">1.44×</td>
+<td style="text-align:right">1.39×</td>
+<td style="text-align:right">1.41×</td>
 </tr>
 <tr>
 <td>webp</td>
 <td><code>webp-encode-lossless/photo/pdfc-webp</code></td>
 <td><code>webp-encode-lossless/photo/webp</code></td>
-<td style="text-align:right">6.733e+05</td>
-<td style="text-align:right">7.492e+05</td>
+<td style="text-align:right">5.613e+05</td>
+<td style="text-align:right">5.711e+05</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.13×</td>
 <td style="text-align:right">1.11×</td>
+<td style="text-align:right">1.07×</td>
+<td style="text-align:right">1.02×</td>
 </tr>
 </tbody>
 </table></div>
-<h2 id="at-least-15-118">At least 1.5× (118)</h2>
+<h2 id="at-least-15-161">At least 1.5× (161)</h2>
 <div class="doc-table"><table>
 <thead>
 <tr>
@@ -383,1251 +427,1854 @@ Speedup is the reference's median time divided by ours. <strong>Before</strong> 
 <th style="text-align:right">Ours µs</th>
 <th style="text-align:right">Reference µs</th>
 <th style="text-align:right">Runs</th>
-<th style="text-align:right">Before</th>
+<th style="text-align:right">Dec 23</th>
+<th style="text-align:right">0.1.0</th>
 <th style="text-align:right">Speedup</th>
 </tr>
 </thead>
 <tbody>
 <tr>
+<td>accessibility</td>
+<td><code>check-ua1/krilla-20p/pdfc-ua</code></td>
+<td><code>check-ua1/krilla-20p/verapdf</code></td>
+<td style="text-align:right">3918</td>
+<td style="text-align:right">1.501e+05</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">38.3×</td>
+</tr>
+<tr>
+<td>accessibility</td>
+<td><code>check-ua1/report-200p/pdfc-ua</code></td>
+<td><code>check-ua1/report-200p/verapdf</code></td>
+<td style="text-align:right">3.604e+04</td>
+<td style="text-align:right">1.49e+06</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">41.4×</td>
+</tr>
+<tr>
+<td>accessibility</td>
+<td><code>check-ua1/report-20p/pdfc-ua</code></td>
+<td><code>check-ua1/report-20p/verapdf</code></td>
+<td style="text-align:right">3479</td>
+<td style="text-align:right">1.332e+05</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">38.3×</td>
+</tr>
+<tr>
+<td>accessibility</td>
+<td><code>check-ua2/report-20p/pdfc-ua</code></td>
+<td><code>check-ua2/report-20p/verapdf</code></td>
+<td style="text-align:right">3660</td>
+<td style="text-align:right">1.679e+05</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">45.9×</td>
+</tr>
+<tr>
+<td>accessibility</td>
+<td><code>ua-create/report-1p/pdfc-build</code></td>
+<td><code>ua-create/report-1p/krilla</code></td>
+<td style="text-align:right">513.4</td>
+<td style="text-align:right">789.6</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">1.54×</td>
+</tr>
+<tr>
+<td>accessibility</td>
+<td><code>ua-create/report-200p/pdfc-build</code></td>
+<td><code>ua-create/report-200p/krilla</code></td>
+<td style="text-align:right">2.902e+04</td>
+<td style="text-align:right">7.825e+04</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">2.7×</td>
+</tr>
+<tr>
+<td>accessibility</td>
+<td><code>ua-create/report-20p/pdfc-build</code></td>
+<td><code>ua-create/report-20p/krilla</code></td>
+<td style="text-align:right">3173</td>
+<td style="text-align:right">8116</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">2.56×</td>
+</tr>
+<tr>
+<td>accessibility</td>
+<td><code>ua-extract/100-of-200p/pdfc-ops</code></td>
+<td><code>ua-extract/100-of-200p/pdfbox</code></td>
+<td style="text-align:right">2.89e+04</td>
+<td style="text-align:right">9.203e+04</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">3.18×</td>
+</tr>
+<tr>
+<td>accessibility</td>
+<td><code>ua-merge/20x20p/pdfc-ops</code></td>
+<td><code>ua-merge/20x20p/pdfbox</code></td>
+<td style="text-align:right">6.628e+04</td>
+<td style="text-align:right">2.04e+05</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">3.08×</td>
+</tr>
+<tr>
+<td>accessibility</td>
+<td><code>ua-merge/2x20p/pdfc-ops</code></td>
+<td><code>ua-merge/2x20p/pdfbox</code></td>
+<td style="text-align:right">6101</td>
+<td style="text-align:right">1.693e+04</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">2.78×</td>
+</tr>
+<tr>
+<td>accessibility</td>
+<td><code>ua-read-tree/200p/pdfc-ua</code></td>
+<td><code>ua-read-tree/200p/pdfbox</code></td>
+<td style="text-align:right">1.025e+04</td>
+<td style="text-align:right">4.872e+04</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">4.75×</td>
+</tr>
+<tr>
+<td>accessibility</td>
+<td><code>ua-split/200p/pdfc-ops</code></td>
+<td><code>ua-split/200p/pdfbox</code></td>
+<td style="text-align:right">6.169e+04</td>
+<td style="text-align:right">3.994e+05</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">6.47×</td>
+</tr>
+<tr>
+<td>accessibility</td>
+<td><code>ua-split/20p/pdfc-ops</code></td>
+<td><code>ua-split/20p/pdfbox</code></td>
+<td style="text-align:right">4912</td>
+<td style="text-align:right">1.41e+04</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">2.87×</td>
+</tr>
+<tr>
+<td>creation</td>
+<td><code>build/text-20p/pdfc-build</code></td>
+<td><code>build/text-20p/pdf-lib</code></td>
+<td style="text-align:right">456</td>
+<td style="text-align:right">2.961e+04</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">64.9×</td>
+</tr>
+<tr>
+<td>creation</td>
+<td><code>compress/at-dpi/pdfc-compress</code></td>
+<td><code>compress/at-dpi/gs</code></td>
+<td style="text-align:right">4057</td>
+<td style="text-align:right">4.798e+04</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">11.8×</td>
+</tr>
+<tr>
+<td>creation</td>
+<td><code>compress/downsample/pdfc-compress</code></td>
+<td><code>compress/downsample/gs</code></td>
+<td style="text-align:right">5118</td>
+<td style="text-align:right">7.182e+04</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">14×</td>
+</tr>
+<tr>
+<td>creation</td>
+<td><code>compress/lossless/pdfc-compress</code></td>
+<td><code>compress/lossless/lopdf</code></td>
+<td style="text-align:right">3.797e+04</td>
+<td style="text-align:right">7.685e+04</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">2.02×</td>
+</tr>
+<tr>
+<td>creation</td>
+<td><code>office/docx/pdfc-office</code></td>
+<td><code>office/docx/LibreOffice</code></td>
+<td style="text-align:right">33.77</td>
+<td style="text-align:right">1e+06</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">2.96e+04×</td>
+</tr>
+<tr>
+<td>creation</td>
+<td><code>office/pptx/pdfc-office</code></td>
+<td><code>office/pptx/LibreOffice</code></td>
+<td style="text-align:right">6853</td>
+<td style="text-align:right">1.241e+06</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">181×</td>
+</tr>
+<tr>
+<td>creation</td>
+<td><code>office/xlsx/pdfc-office</code></td>
+<td><code>office/xlsx/LibreOffice</code></td>
+<td style="text-align:right">100.4</td>
+<td style="text-align:right">6.535e+05</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">6.51e+03×</td>
+</tr>
+<tr>
 <td>crypto</td>
 <td><code>aes256-cbc-decrypt-1MB/pdfc-crypto</code></td>
 <td><code>aes256-cbc-decrypt-1MB/openssl</code></td>
-<td style="text-align:right">77.29</td>
-<td style="text-align:right">176.3</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">1.76×</td>
+<td style="text-align:right">61.16</td>
+<td style="text-align:right">144</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">2.28×</td>
+<td style="text-align:right">2.3×</td>
+<td style="text-align:right">2.35×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>signature-verify/ecdsa-p256/pdfc-crypto</code></td>
+<td><code>signature-verify/ecdsa-p256/openssl</code></td>
+<td style="text-align:right">31.24</td>
+<td style="text-align:right">60.93</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">1.95×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>signature-verify/ecdsa-p384/pdfc-crypto</code></td>
+<td><code>signature-verify/ecdsa-p384/openssl</code></td>
+<td style="text-align:right">215.2</td>
+<td style="text-align:right">480.3</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">2.23×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>signature-verify/ed25519/pdfc-crypto</code></td>
+<td><code>signature-verify/ed25519/openssl</code></td>
+<td style="text-align:right">36.93</td>
+<td style="text-align:right">84.08</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">2.28×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>signature-verify/ed448/pdfc-crypto</code></td>
+<td><code>signature-verify/ed448/openssl</code></td>
+<td style="text-align:right">88.84</td>
+<td style="text-align:right">155.2</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">1.75×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>signature-verify/rsa2048-pkcs1/pdfc-crypto</code></td>
+<td><code>signature-verify/rsa2048-pkcs1/openssl</code></td>
+<td style="text-align:right">6.193</td>
+<td style="text-align:right">16.51</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">2.67×</td>
+</tr>
+<tr>
+<td>crypto</td>
+<td><code>signature-verify/rsa2048-pss/pdfc-crypto</code></td>
+<td><code>signature-verify/rsa2048-pss/openssl</code></td>
+<td style="text-align:right">6.852</td>
+<td style="text-align:right">17.9</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">2.61×</td>
 </tr>
 <tr>
 <td>editing</td>
 <td><code>delete-every-other/text-400p/pdfc-ops</code></td>
 <td><code>delete-every-other/text-400p/qpdf</code></td>
-<td style="text-align:right">1025</td>
-<td style="text-align:right">4032</td>
+<td style="text-align:right">630.1</td>
+<td style="text-align:right">3010</td>
 <td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
 <td style="text-align:right">3.93×</td>
+<td style="text-align:right">4.13×</td>
+<td style="text-align:right">4.78×</td>
 </tr>
 <tr>
 <td>editing</td>
 <td><code>encrypt-aes256/text-400p/pdfc-ops</code></td>
 <td><code>encrypt-aes256/text-400p/qpdf</code></td>
-<td style="text-align:right">2970</td>
-<td style="text-align:right">2.619e+04</td>
+<td style="text-align:right">1808</td>
+<td style="text-align:right">1.635e+04</td>
 <td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
 <td style="text-align:right">8.82×</td>
+<td style="text-align:right">7.45×</td>
+<td style="text-align:right">9.04×</td>
 </tr>
 <tr>
 <td>editing</td>
 <td><code>extract-100/text-400p/pdfc-ops</code></td>
 <td><code>extract-100/text-400p/qpdf</code></td>
-<td style="text-align:right">1018</td>
-<td style="text-align:right">3899</td>
+<td style="text-align:right">595</td>
+<td style="text-align:right">2755</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">3.83×</td>
+<td style="text-align:right">4.01×</td>
+<td style="text-align:right">4.63×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>n-up-4/text-400p/pdfc-ops</code></td>
+<td><code>n-up-4/text-400p/pdf-lib</code></td>
+<td style="text-align:right">1556</td>
+<td style="text-align:right">1.448e+05</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">93×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>overlay-pages/text-400p/pdfc-ops</code></td>
+<td><code>overlay-pages/text-400p/qpdf</code></td>
+<td style="text-align:right">3790</td>
+<td style="text-align:right">4.646e+04</td>
 <td style="text-align:right">1</td>
 <td style="text-align:right">–</td>
-<td style="text-align:right">3.83×</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">12.3×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>split-ranges-4x100/text-400p/pdfc-ops</code></td>
+<td><code>split-ranges-4x100/text-400p/qpdf</code></td>
+<td style="text-align:right">1218</td>
+<td style="text-align:right">1.139e+04</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">9.35×</td>
 </tr>
 <tr>
 <td>editing</td>
 <td><code>split-singles/text-400p/pdfc-ops</code></td>
 <td><code>split-singles/text-400p/qpdf</code></td>
-<td style="text-align:right">7719</td>
-<td style="text-align:right">1.562e+04</td>
+<td style="text-align:right">5128</td>
+<td style="text-align:right">1.065e+04</td>
 <td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
 <td style="text-align:right">2.02×</td>
+<td style="text-align:right">2.12×</td>
+<td style="text-align:right">2.08×</td>
+</tr>
+<tr>
+<td>editing</td>
+<td><code>stamp-text/text-400p/pdfc-ops</code></td>
+<td><code>stamp-text/text-400p/pdf-lib</code></td>
+<td style="text-align:right">1343</td>
+<td style="text-align:right">1.811e+05</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">135×</td>
 </tr>
 <tr>
 <td>encoding</td>
 <td><code>gbk-decode/chinese/pdfc-encoding</code></td>
 <td><code>gbk-decode/chinese/encoding_rs</code></td>
-<td style="text-align:right">1131</td>
-<td style="text-align:right">1822</td>
+<td style="text-align:right">860.9</td>
+<td style="text-align:right">1373</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.974×</td>
 <td style="text-align:right">1.61×</td>
+<td style="text-align:right">1.58×</td>
+<td style="text-align:right">1.6×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>password-prepare/ascii/pdfc-encoding</code></td>
+<td><code>password-prepare/ascii/stringprep</code></td>
+<td style="text-align:right">36.66</td>
+<td style="text-align:right">109.7</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">2.99×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>password-prepare/latin/pdfc-encoding</code></td>
+<td><code>password-prepare/latin/stringprep</code></td>
+<td style="text-align:right">52.41</td>
+<td style="text-align:right">443.6</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">8.46×</td>
 </tr>
 <tr>
 <td>encoding</td>
 <td><code>shift_jis-decode/japanese/pdfc-encoding</code></td>
 <td><code>shift_jis-decode/japanese/encoding_rs</code></td>
-<td style="text-align:right">1127</td>
-<td style="text-align:right">5531</td>
+<td style="text-align:right">857.7</td>
+<td style="text-align:right">4014</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">6.04×</td>
 <td style="text-align:right">4.91×</td>
+<td style="text-align:right">4.55×</td>
+<td style="text-align:right">4.68×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>text-string-decode/pdfdoc/pdfc-encoding</code></td>
+<td><code>text-string-decode/pdfdoc/encoding_rs</code></td>
+<td style="text-align:right">158.2</td>
+<td style="text-align:right">312.7</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">1.98×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>text-string-decode/utf16be/pdfc-encoding</code></td>
+<td><code>text-string-decode/utf16be/encoding_rs</code></td>
+<td style="text-align:right">142.8</td>
+<td style="text-align:right">309.5</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">2.17×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>text-string-decode/utf8/pdfc-encoding</code></td>
+<td><code>text-string-decode/utf8/encoding_rs</code></td>
+<td style="text-align:right">66.6</td>
+<td style="text-align:right">191.1</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">2.87×</td>
 </tr>
 <tr>
 <td>encoding</td>
 <td><code>utf16be-decode/ascii/pdfc-encoding</code></td>
 <td><code>utf16be-decode/ascii/encoding_rs</code></td>
-<td style="text-align:right">107.6</td>
-<td style="text-align:right">547.4</td>
+<td style="text-align:right">145.3</td>
+<td style="text-align:right">449.6</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.704×</td>
 <td style="text-align:right">5.09×</td>
+<td style="text-align:right">3.31×</td>
+<td style="text-align:right">3.1×</td>
 </tr>
 <tr>
 <td>encoding</td>
 <td><code>utf16be-decode/mixed/pdfc-encoding</code></td>
 <td><code>utf16be-decode/mixed/encoding_rs</code></td>
-<td style="text-align:right">161.3</td>
-<td style="text-align:right">802.5</td>
+<td style="text-align:right">39.48</td>
+<td style="text-align:right">583.1</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.609×</td>
 <td style="text-align:right">4.97×</td>
+<td style="text-align:right">4.92×</td>
+<td style="text-align:right">14.8×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>utf8-decode/ascii/pdfc-encoding</code></td>
+<td><code>utf8-decode/ascii/encoding_rs</code></td>
+<td style="text-align:right">6.011</td>
+<td style="text-align:right">12.68</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.41×</td>
+<td style="text-align:right">2.08×</td>
+<td style="text-align:right">2.11×</td>
 </tr>
 <tr>
 <td>encoding</td>
 <td><code>utf8-decode/mixed-malformed/pdfc-encoding</code></td>
 <td><code>utf8-decode/mixed-malformed/encoding_rs</code></td>
-<td style="text-align:right">488.4</td>
-<td style="text-align:right">1822</td>
+<td style="text-align:right">358.3</td>
+<td style="text-align:right">1365</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.975×</td>
 <td style="text-align:right">3.73×</td>
+<td style="text-align:right">3.71×</td>
+<td style="text-align:right">3.81×</td>
 </tr>
 <tr>
 <td>encoding</td>
 <td><code>utf8-decode/mixed/pdfc-encoding</code></td>
 <td><code>utf8-decode/mixed/encoding_rs</code></td>
-<td style="text-align:right">43.23</td>
-<td style="text-align:right">78.81</td>
+<td style="text-align:right">32.67</td>
+<td style="text-align:right">61.88</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.0467×</td>
 <td style="text-align:right">1.82×</td>
+<td style="text-align:right">1.86×</td>
+<td style="text-align:right">1.89×</td>
+</tr>
+<tr>
+<td>encoding</td>
+<td><code>utf8-validate/ascii/pdfc-encoding</code></td>
+<td><code>utf8-validate/ascii/encoding_rs</code></td>
+<td style="text-align:right">5.948</td>
+<td style="text-align:right">12.42</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1.39×</td>
+<td style="text-align:right">2.1×</td>
+<td style="text-align:right">2.09×</td>
 </tr>
 <tr>
 <td>encoding</td>
 <td><code>utf8-validate/mixed/pdfc-encoding</code></td>
 <td><code>utf8-validate/mixed/encoding_rs</code></td>
-<td style="text-align:right">42.93</td>
-<td style="text-align:right">79.2</td>
+<td style="text-align:right">32.58</td>
+<td style="text-align:right">60.75</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1×</td>
 <td style="text-align:right">1.84×</td>
+<td style="text-align:right">1.87×</td>
+<td style="text-align:right">1.86×</td>
 </tr>
 <tr>
 <td>encoding</td>
 <td><code>windows-1252-decode/latin/pdfc-encoding</code></td>
 <td><code>windows-1252-decode/latin/encoding_rs</code></td>
-<td style="text-align:right">434.5</td>
-<td style="text-align:right">1583</td>
+<td style="text-align:right">326.5</td>
+<td style="text-align:right">1152</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.668×</td>
 <td style="text-align:right">3.64×</td>
+<td style="text-align:right">3.6×</td>
+<td style="text-align:right">3.53×</td>
 </tr>
 <tr>
 <td>encoding</td>
 <td><code>windows-1252-encode/latin/pdfc-encoding</code></td>
 <td><code>windows-1252-encode/latin/encoding_rs</code></td>
-<td style="text-align:right">352.1</td>
-<td style="text-align:right">1723</td>
+<td style="text-align:right">271.9</td>
+<td style="text-align:right">1225</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.17×</td>
 <td style="text-align:right">4.89×</td>
+<td style="text-align:right">4.1×</td>
+<td style="text-align:right">4.51×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>ccitt/g3-2701x210/pdfc-ccitt</code></td>
 <td><code>ccitt/g3-2701x210/fax</code></td>
-<td style="text-align:right">8.32</td>
-<td style="text-align:right">16.76</td>
+<td style="text-align:right">6.455</td>
+<td style="text-align:right">12.51</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.75×</td>
 <td style="text-align:right">2.01×</td>
+<td style="text-align:right">1.94×</td>
+<td style="text-align:right">1.94×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>ccitt/g4-2701x210/pdfc-ccitt</code></td>
 <td><code>ccitt/g4-2701x210/fax</code></td>
-<td style="text-align:right">5.862</td>
-<td style="text-align:right">9.784</td>
+<td style="text-align:right">4.466</td>
+<td style="text-align:right">7.053</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.29×</td>
 <td style="text-align:right">1.67×</td>
+<td style="text-align:right">1.64×</td>
+<td style="text-align:right">1.58×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>icc-cmyk/lut16/pdfc-color</code></td>
 <td><code>icc-cmyk/lut16/lcms2</code></td>
-<td style="text-align:right">73.53</td>
-<td style="text-align:right">170.4</td>
+<td style="text-align:right">37.53</td>
+<td style="text-align:right">107.4</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">2.29×</td>
 <td style="text-align:right">2.32×</td>
+<td style="text-align:right">2.16×</td>
+<td style="text-align:right">2.86×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>icc-cmyk/lut8/pdfc-color</code></td>
 <td><code>icc-cmyk/lut8/lcms2</code></td>
-<td style="text-align:right">72.54</td>
-<td style="text-align:right">170.7</td>
+<td style="text-align:right">37.19</td>
+<td style="text-align:right">105.6</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">2.3×</td>
 <td style="text-align:right">2.35×</td>
+<td style="text-align:right">1.93×</td>
+<td style="text-align:right">2.84×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>icc-cmyk/mab/pdfc-color</code></td>
 <td><code>icc-cmyk/mab/lcms2</code></td>
-<td style="text-align:right">62.18</td>
-<td style="text-align:right">170.7</td>
+<td style="text-align:right">34.17</td>
+<td style="text-align:right">107.3</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">2.68×</td>
 <td style="text-align:right">2.74×</td>
+<td style="text-align:right">2.3×</td>
+<td style="text-align:right">3.14×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>icc-lut/rgb-lut16/pdfc-color</code></td>
 <td><code>icc-lut/rgb-lut16/lcms2</code></td>
-<td style="text-align:right">72.66</td>
-<td style="text-align:right">129.3</td>
+<td style="text-align:right">35.49</td>
+<td style="text-align:right">83.94</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.75×</td>
 <td style="text-align:right">1.78×</td>
+<td style="text-align:right">1.49×</td>
+<td style="text-align:right">2.37×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>icc-lut/rgb-mab/pdfc-color</code></td>
 <td><code>icc-lut/rgb-mab/lcms2</code></td>
-<td style="text-align:right">72.45</td>
-<td style="text-align:right">124.6</td>
+<td style="text-align:right">35.04</td>
+<td style="text-align:right">82.1</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.73×</td>
 <td style="text-align:right">1.72×</td>
+<td style="text-align:right">1.46×</td>
+<td style="text-align:right">2.34×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>icc-rgb/v2/pdfc-color</code></td>
 <td><code>icc-rgb/v2/lcms2</code></td>
-<td style="text-align:right">14.78</td>
-<td style="text-align:right">40.86</td>
+<td style="text-align:right">10.77</td>
+<td style="text-align:right">29.56</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">2.72×</td>
 <td style="text-align:right">2.76×</td>
+<td style="text-align:right">2.75×</td>
+<td style="text-align:right">2.75×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>icc-rgb/v4/pdfc-color</code></td>
 <td><code>icc-rgb/v4/lcms2</code></td>
-<td style="text-align:right">14.1</td>
-<td style="text-align:right">39.28</td>
+<td style="text-align:right">10.6</td>
+<td style="text-align:right">28.66</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">2.7×</td>
 <td style="text-align:right">2.79×</td>
+<td style="text-align:right">2.71×</td>
+<td style="text-align:right">2.7×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>jbig2/mmr-overlap/pdfc-jbig2</code></td>
 <td><code>jbig2/mmr-overlap/hayro-jbig2</code></td>
-<td style="text-align:right">44.74</td>
-<td style="text-align:right">390.4</td>
+<td style="text-align:right">35.31</td>
+<td style="text-align:right">279.7</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">8.07×</td>
 <td style="text-align:right">8.73×</td>
+<td style="text-align:right">7.94×</td>
+<td style="text-align:right">7.92×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>jbig2/mmr-single/pdfc-jbig2</code></td>
 <td><code>jbig2/mmr-single/hayro-jbig2</code></td>
-<td style="text-align:right">12.9</td>
-<td style="text-align:right">57.45</td>
+<td style="text-align:right">9.854</td>
+<td style="text-align:right">39.59</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">4.46×</td>
 <td style="text-align:right">4.45×</td>
+<td style="text-align:right">4.06×</td>
+<td style="text-align:right">4.02×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>jpx/j2k-119x101/pdfc-jpx</code></td>
 <td><code>jpx/j2k-119x101/hayro-jpeg2000</code></td>
-<td style="text-align:right">868.2</td>
-<td style="text-align:right">2591</td>
+<td style="text-align:right">686.4</td>
+<td style="text-align:right">1967</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">2.5×</td>
 <td style="text-align:right">2.98×</td>
+<td style="text-align:right">2.9×</td>
+<td style="text-align:right">2.87×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>jpx/jp2-64x64/pdfc-jpx</code></td>
 <td><code>jpx/jp2-64x64/hayro-jpeg2000</code></td>
-<td style="text-align:right">246.6</td>
-<td style="text-align:right">606.5</td>
+<td style="text-align:right">201</td>
+<td style="text-align:right">450.6</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">2.17×</td>
 <td style="text-align:right">2.46×</td>
+<td style="text-align:right">2.31×</td>
+<td style="text-align:right">2.24×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>jpx/rgb-53-128x128/pdfc-jpx</code></td>
 <td><code>jpx/rgb-53-128x128/hayro-jpeg2000</code></td>
-<td style="text-align:right">3755</td>
-<td style="text-align:right">7592</td>
+<td style="text-align:right">2912</td>
+<td style="text-align:right">5658</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.64×</td>
 <td style="text-align:right">2.02×</td>
+<td style="text-align:right">2×</td>
+<td style="text-align:right">1.94×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>jpx/rgb-97-128x128/pdfc-jpx</code></td>
 <td><code>jpx/rgb-97-128x128/hayro-jpeg2000</code></td>
-<td style="text-align:right">3710</td>
-<td style="text-align:right">6996</td>
+<td style="text-align:right">2773</td>
+<td style="text-align:right">5170</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.42×</td>
 <td style="text-align:right">1.89×</td>
+<td style="text-align:right">1.94×</td>
+<td style="text-align:right">1.86×</td>
 </tr>
 <tr>
 <td>engines</td>
 <td><code>lab/d50/pdfc-color</code></td>
 <td><code>lab/d50/lcms2</code></td>
-<td style="text-align:right">43.5</td>
-<td style="text-align:right">111.6</td>
+<td style="text-align:right">19.17</td>
+<td style="text-align:right">84.56</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">2.54×</td>
 <td style="text-align:right">2.57×</td>
+<td style="text-align:right">2.75×</td>
+<td style="text-align:right">4.41×</td>
 </tr>
 <tr>
 <td>flate</td>
 <td><code>adler32/4MB/pdfc-flate</code></td>
 <td><code>adler32/4MB/zlib</code></td>
-<td style="text-align:right">163</td>
-<td style="text-align:right">1543</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
+<td style="text-align:right">296.4</td>
+<td style="text-align:right">1489</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">9.47×</td>
+<td style="text-align:right">8.22×</td>
+<td style="text-align:right">5.02×</td>
 </tr>
 <tr>
 <td>flate</td>
 <td><code>crc32/4MB/pdfc-flate</code></td>
 <td><code>crc32/4MB/zlib</code></td>
-<td style="text-align:right">146.4</td>
-<td style="text-align:right">1058</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
+<td style="text-align:right">145.1</td>
+<td style="text-align:right">796.5</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">7.23×</td>
+<td style="text-align:right">8.04×</td>
+<td style="text-align:right">5.49×</td>
 </tr>
 <tr>
 <td>flate</td>
 <td><code>zlib-compress/content-stream-2MB/pdfc-flate/1</code></td>
 <td><code>zlib-compress/content-stream-2MB/zlib/1</code></td>
-<td style="text-align:right">2880</td>
-<td style="text-align:right">1.04e+04</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
+<td style="text-align:right">2131</td>
+<td style="text-align:right">7398</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">3.61×</td>
+<td style="text-align:right">3.57×</td>
+<td style="text-align:right">3.47×</td>
 </tr>
 <tr>
 <td>flate</td>
 <td><code>zlib-compress/content-stream-2MB/pdfc-flate/6</code></td>
 <td><code>zlib-compress/content-stream-2MB/zlib/6</code></td>
-<td style="text-align:right">2.142e+04</td>
-<td style="text-align:right">3.213e+04</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
+<td style="text-align:right">1.148e+04</td>
+<td style="text-align:right">2.358e+04</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">1.5×</td>
+<td style="text-align:right">1.52×</td>
+<td style="text-align:right">2.05×</td>
 </tr>
 <tr>
 <td>flate</td>
 <td><code>zlib-compress/content-stream-2MB/pdfc-flate/9</code></td>
 <td><code>zlib-compress/content-stream-2MB/zlib/9</code></td>
-<td style="text-align:right">3.531e+04</td>
-<td style="text-align:right">1.773e+05</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
+<td style="text-align:right">2.275e+04</td>
+<td style="text-align:right">1.321e+05</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">5.02×</td>
+<td style="text-align:right">5.17×</td>
+<td style="text-align:right">5.81×</td>
 </tr>
 <tr>
 <td>flate</td>
 <td><code>zlib-compress/random-4MB/pdfc-flate/1</code></td>
 <td><code>zlib-compress/random-4MB/zlib/1</code></td>
-<td style="text-align:right">8270</td>
-<td style="text-align:right">1.03e+05</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
+<td style="text-align:right">3821</td>
+<td style="text-align:right">7.136e+04</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">12.4×</td>
+<td style="text-align:right">7.7×</td>
+<td style="text-align:right">18.7×</td>
 </tr>
 <tr>
 <td>flate</td>
 <td><code>zlib-compress/random-4MB/pdfc-flate/6</code></td>
 <td><code>zlib-compress/random-4MB/zlib/6</code></td>
-<td style="text-align:right">9960</td>
-<td style="text-align:right">1.047e+05</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
+<td style="text-align:right">4564</td>
+<td style="text-align:right">7.701e+04</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">10.5×</td>
+<td style="text-align:right">8.17×</td>
+<td style="text-align:right">16.9×</td>
 </tr>
 <tr>
 <td>flate</td>
 <td><code>zlib-compress/random-4MB/pdfc-flate/9</code></td>
 <td><code>zlib-compress/random-4MB/zlib/9</code></td>
-<td style="text-align:right">1.014e+04</td>
-<td style="text-align:right">1.04e+05</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
+<td style="text-align:right">4666</td>
+<td style="text-align:right">7.718e+04</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">10.3×</td>
+<td style="text-align:right">8.29×</td>
+<td style="text-align:right">16.5×</td>
 </tr>
 <tr>
 <td>flate</td>
 <td><code>zlib-compress/text-4MB/pdfc-flate/1</code></td>
 <td><code>zlib-compress/text-4MB/zlib/1</code></td>
-<td style="text-align:right">1.005e+04</td>
-<td style="text-align:right">3.919e+04</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
+<td style="text-align:right">7447</td>
+<td style="text-align:right">2.786e+04</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">3.9×</td>
+<td style="text-align:right">3.79×</td>
+<td style="text-align:right">3.74×</td>
 </tr>
 <tr>
 <td>flate</td>
 <td><code>zlib-compress/text-4MB/pdfc-flate/6</code></td>
 <td><code>zlib-compress/text-4MB/zlib/6</code></td>
-<td style="text-align:right">1.005e+05</td>
-<td style="text-align:right">2.374e+05</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
+<td style="text-align:right">4.654e+04</td>
+<td style="text-align:right">1.738e+05</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">2.36×</td>
+<td style="text-align:right">2.43×</td>
+<td style="text-align:right">3.74×</td>
 </tr>
 <tr>
 <td>flate</td>
 <td><code>zlib-compress/text-4MB/pdfc-flate/9</code></td>
 <td><code>zlib-compress/text-4MB/zlib/9</code></td>
-<td style="text-align:right">1.78e+05</td>
-<td style="text-align:right">5.553e+05</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
+<td style="text-align:right">1.198e+05</td>
+<td style="text-align:right">4.13e+05</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">3.12×</td>
+<td style="text-align:right">3.13×</td>
+<td style="text-align:right">3.45×</td>
 </tr>
 <tr>
 <td>flate</td>
 <td><code>zlib-decompress/content-stream-2MB/pdfc-flate</code></td>
 <td><code>zlib-decompress/content-stream-2MB/zlib</code></td>
-<td style="text-align:right">1082</td>
-<td style="text-align:right">3366</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
+<td style="text-align:right">711.7</td>
+<td style="text-align:right">2615</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">3.11×</td>
+<td style="text-align:right">3.13×</td>
+<td style="text-align:right">3.67×</td>
 </tr>
 <tr>
 <td>flate</td>
 <td><code>zlib-decompress/random-4MB/pdfc-flate</code></td>
 <td><code>zlib-decompress/random-4MB/zlib</code></td>
-<td style="text-align:right">391.7</td>
-<td style="text-align:right">1996</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
+<td style="text-align:right">408.9</td>
+<td style="text-align:right">1692</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">5.1×</td>
+<td style="text-align:right">4.35×</td>
+<td style="text-align:right">4.14×</td>
 </tr>
 <tr>
 <td>flate</td>
 <td><code>zlib-decompress/text-4MB/pdfc-flate</code></td>
 <td><code>zlib-decompress/text-4MB/zlib</code></td>
-<td style="text-align:right">2746</td>
-<td style="text-align:right">1.101e+04</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
+<td style="text-align:right">1990</td>
+<td style="text-align:right">8436</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">4.01×</td>
+<td style="text-align:right">3.94×</td>
+<td style="text-align:right">4.24×</td>
 </tr>
 <tr>
 <td>font</td>
 <td><code>font-outlines/cff-inter/pdfc-font</code></td>
 <td><code>font-outlines/cff-inter/freetype</code></td>
-<td style="text-align:right">1164</td>
-<td style="text-align:right">7540</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">6.51×</td>
+<td style="text-align:right">840.3</td>
+<td style="text-align:right">4999</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">6.48×</td>
+<td style="text-align:right">5.9×</td>
+<td style="text-align:right">5.95×</td>
 </tr>
 <tr>
 <td>font</td>
 <td><code>font-outlines/truetype-dejavu/pdfc-font</code></td>
 <td><code>font-outlines/truetype-dejavu/freetype</code></td>
-<td style="text-align:right">2220</td>
-<td style="text-align:right">4273</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">1.96×</td>
+<td style="text-align:right">1710</td>
+<td style="text-align:right">3246</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">1.92×</td>
+<td style="text-align:right">1.9×</td>
+<td style="text-align:right">1.9×</td>
 </tr>
 <tr>
 <td>font</td>
 <td><code>font-parse-cmap/cff-inter/pdfc-font</code></td>
 <td><code>font-parse-cmap/cff-inter/freetype</code></td>
-<td style="text-align:right">227.4</td>
-<td style="text-align:right">2019</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">0.924×</td>
+<td style="text-align:right">171.8</td>
+<td style="text-align:right">1456</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">8.88×</td>
+<td style="text-align:right">8.67×</td>
+<td style="text-align:right">8.48×</td>
 </tr>
 <tr>
 <td>font</td>
 <td><code>font-parse-cmap/truetype-dejavu/pdfc-font</code></td>
 <td><code>font-parse-cmap/truetype-dejavu/freetype</code></td>
-<td style="text-align:right">222.6</td>
-<td style="text-align:right">1236</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">0.678×</td>
+<td style="text-align:right">172.6</td>
+<td style="text-align:right">958.8</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">5.55×</td>
+<td style="text-align:right">5.68×</td>
 <td style="text-align:right">5.55×</td>
 </tr>
 <tr>
 <td>font</td>
 <td><code>font-subset/cff-inter/pdfc-font</code></td>
 <td><code>font-subset/cff-inter/hb-subset</code></td>
-<td style="text-align:right">166.4</td>
-<td style="text-align:right">1493</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">9.22×</td>
+<td style="text-align:right">118</td>
+<td style="text-align:right">1069</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">8.97×</td>
+<td style="text-align:right">9.12×</td>
+<td style="text-align:right">9.06×</td>
 </tr>
 <tr>
 <td>font</td>
 <td><code>font-subset/truetype-dejavu/pdfc-font</code></td>
 <td><code>font-subset/truetype-dejavu/hb-subset</code></td>
-<td style="text-align:right">45.08</td>
-<td style="text-align:right">633.9</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">15.1×</td>
+<td style="text-align:right">32.4</td>
+<td style="text-align:right">449.1</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">14.1×</td>
+<td style="text-align:right">14.1×</td>
+<td style="text-align:right">13.9×</td>
 </tr>
 <tr>
 <td>http</td>
 <td><code>http-concurrent/pdfc-http/64-connections</code></td>
 <td><code>http-concurrent/hyper/64-connections</code></td>
-<td style="text-align:right">1509</td>
-<td style="text-align:right">8592</td>
+<td style="text-align:right">1321</td>
+<td style="text-align:right">6412</td>
 <td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
 <td style="text-align:right">5.7×</td>
+<td style="text-align:right">5.1×</td>
+<td style="text-align:right">4.85×</td>
 </tr>
 <tr>
 <td>http</td>
 <td><code>http-keepalive/pdfc-http/small-response</code></td>
 <td><code>http-keepalive/hyper/small-response</code></td>
-<td style="text-align:right">38.14</td>
+<td style="text-align:right">37.25</td>
 <td style="text-align:right">4.4e+04</td>
 <td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
 <td style="text-align:right">1.15e+03×</td>
+<td style="text-align:right">1.21e+03×</td>
+<td style="text-align:right">1.18e+03×</td>
 </tr>
 <tr>
 <td>http</td>
 <td><code>http-parse/pdfc-http/browser-get-13-headers</code></td>
 <td><code>http-parse/hyper/browser-get-13-headers</code></td>
-<td style="text-align:right">0.3734</td>
-<td style="text-align:right">1.321</td>
+<td style="text-align:right">0.2972</td>
+<td style="text-align:right">0.913</td>
 <td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
 <td style="text-align:right">3.54×</td>
+<td style="text-align:right">3.15×</td>
+<td style="text-align:right">3.07×</td>
 </tr>
 <tr>
 <td>http</td>
 <td><code>http-static/pdfc-http/1mb-file</code></td>
 <td><code>http-static/hyper/1mb-file</code></td>
-<td style="text-align:right">218.3</td>
-<td style="text-align:right">554.8</td>
+<td style="text-align:right">290.2</td>
+<td style="text-align:right">442.5</td>
 <td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
 <td style="text-align:right">2.54×</td>
+<td style="text-align:right">1.62×</td>
+<td style="text-align:right">1.52×</td>
+</tr>
+<tr>
+<td>jpeg</td>
+<td><code>jpeg-encode-letter-200dpi/pdfc-jpeg/65</code></td>
+<td><code>jpeg-encode-letter-200dpi/libjpeg-turbo/65</code></td>
+<td style="text-align:right">1.278e+04</td>
+<td style="text-align:right">2.009e+04</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1.37×</td>
+<td style="text-align:right">1.53×</td>
+<td style="text-align:right">1.57×</td>
 </tr>
 <tr>
 <td>jpeg</td>
 <td><code>jpeg-encode-letter-200dpi/pdfc-jpeg/85</code></td>
 <td><code>jpeg-encode-letter-200dpi/libjpeg-turbo/85</code></td>
-<td style="text-align:right">2.21e+04</td>
-<td style="text-align:right">3.587e+04</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">1.17×</td>
+<td style="text-align:right">1.771e+04</td>
+<td style="text-align:right">2.912e+04</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">1.62×</td>
+<td style="text-align:right">1.64×</td>
+<td style="text-align:right">1.64×</td>
 </tr>
 <tr>
 <td>jpeg</td>
 <td><code>jpeg-encode-letter-200dpi/pdfc-jpeg/97</code></td>
 <td><code>jpeg-encode-letter-200dpi/libjpeg-turbo/97</code></td>
-<td style="text-align:right">6.37e+04</td>
-<td style="text-align:right">1.075e+05</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">1.44×</td>
+<td style="text-align:right">4.798e+04</td>
+<td style="text-align:right">7.816e+04</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">1.69×</td>
+<td style="text-align:right">1.58×</td>
+<td style="text-align:right">1.63×</td>
 </tr>
 <tr>
 <td>jpeg</td>
 <td><code>jpeg-encode-progressive-letter-200dpi/pdfc-jpeg/65</code></td>
 <td><code>jpeg-encode-progressive-letter-200dpi/libjpeg-turbo/65</code></td>
-<td style="text-align:right">2.066e+04</td>
-<td style="text-align:right">4.542e+04</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">0.428×</td>
+<td style="text-align:right">1.661e+04</td>
+<td style="text-align:right">4.559e+04</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">2.2×</td>
+<td style="text-align:right">3.05×</td>
+<td style="text-align:right">2.74×</td>
 </tr>
 <tr>
 <td>jpeg</td>
 <td><code>jpeg-encode-progressive-letter-200dpi/pdfc-jpeg/85</code></td>
 <td><code>jpeg-encode-progressive-letter-200dpi/libjpeg-turbo/85</code></td>
-<td style="text-align:right">2.817e+04</td>
-<td style="text-align:right">6.515e+04</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">0.532×</td>
+<td style="text-align:right">2.182e+04</td>
+<td style="text-align:right">5.934e+04</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">2.31×</td>
+<td style="text-align:right">2.79×</td>
+<td style="text-align:right">2.72×</td>
 </tr>
 <tr>
 <td>jpeg_decode</td>
 <td><code>jpeg-decode-baseline-420/pdfc-jpeg</code></td>
 <td><code>jpeg-decode-baseline-420/libjpeg-turbo</code></td>
-<td style="text-align:right">1.266e+04</td>
-<td style="text-align:right">2.535e+04</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">1.78×</td>
+<td style="text-align:right">7152</td>
+<td style="text-align:right">2.018e+04</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">2×</td>
+<td style="text-align:right">1.67×</td>
+<td style="text-align:right">2.82×</td>
 </tr>
 <tr>
 <td>jpeg_decode</td>
 <td><code>jpeg-decode-baseline-444/pdfc-jpeg</code></td>
 <td><code>jpeg-decode-baseline-444/libjpeg-turbo</code></td>
-<td style="text-align:right">1.738e+04</td>
-<td style="text-align:right">3.438e+04</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">1.77×</td>
+<td style="text-align:right">8933</td>
+<td style="text-align:right">2.552e+04</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">1.98×</td>
+<td style="text-align:right">1.69×</td>
+<td style="text-align:right">2.86×</td>
 </tr>
 <tr>
 <td>jpeg_decode</td>
 <td><code>jpeg-decode-cmyk/pdfc-jpeg</code></td>
 <td><code>jpeg-decode-cmyk/libjpeg-turbo</code></td>
-<td style="text-align:right">2.212e+04</td>
-<td style="text-align:right">4.69e+04</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">1.96×</td>
+<td style="text-align:right">1.006e+04</td>
+<td style="text-align:right">3.108e+04</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">2.12×</td>
+<td style="text-align:right">1.74×</td>
+<td style="text-align:right">3.09×</td>
 </tr>
 <tr>
 <td>jpeg_decode</td>
 <td><code>jpeg-decode-gray/pdfc-jpeg</code></td>
 <td><code>jpeg-decode-gray/libjpeg-turbo</code></td>
-<td style="text-align:right">8076</td>
-<td style="text-align:right">1.471e+04</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">1.77×</td>
+<td style="text-align:right">4000</td>
+<td style="text-align:right">1.034e+04</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">1.82×</td>
+<td style="text-align:right">1.58×</td>
+<td style="text-align:right">2.58×</td>
 </tr>
 <tr>
 <td>jpeg_decode</td>
 <td><code>jpeg-decode-progressive-420/pdfc-jpeg</code></td>
 <td><code>jpeg-decode-progressive-420/libjpeg-turbo</code></td>
-<td style="text-align:right">1.902e+04</td>
-<td style="text-align:right">3.967e+04</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">1.81×</td>
+<td style="text-align:right">1.598e+04</td>
+<td style="text-align:right">3.273e+04</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">2.08×</td>
+<td style="text-align:right">1.72×</td>
+<td style="text-align:right">2.05×</td>
 </tr>
 <tr>
 <td>jpeg_decode</td>
 <td><code>jpeg-decode-restart-420/pdfc-jpeg</code></td>
 <td><code>jpeg-decode-restart-420/libjpeg-turbo</code></td>
-<td style="text-align:right">1.27e+04</td>
-<td style="text-align:right">2.606e+04</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">1.8×</td>
+<td style="text-align:right">7218</td>
+<td style="text-align:right">2.058e+04</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">2.05×</td>
+<td style="text-align:right">1.81×</td>
+<td style="text-align:right">2.85×</td>
 </tr>
 <tr>
 <td>jpeg_decode</td>
 <td><code>jpeg-decode-thumbnail-1-8/pdfc-jpeg</code></td>
 <td><code>jpeg-decode-thumbnail-1-8/libjpeg-turbo</code></td>
-<td style="text-align:right">6032</td>
-<td style="text-align:right">1.109e+04</td>
-<td style="text-align:right">3</td>
-<td style="text-align:right">0.997×</td>
+<td style="text-align:right">4366</td>
+<td style="text-align:right">8179</td>
+<td style="text-align:right">1</td>
 <td style="text-align:right">1.84×</td>
+<td style="text-align:right">1.85×</td>
+<td style="text-align:right">1.87×</td>
 </tr>
 <tr>
 <td>ocr</td>
 <td><code>ocr-page-14px-sans-lexicon/pdfc-ocr</code></td>
 <td><code>ocr-page-14px-sans-lexicon/tesseract</code></td>
-<td style="text-align:right">6.666e+05</td>
-<td style="text-align:right">1.797e+06</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">1.3×</td>
+<td style="text-align:right">5.792e+05</td>
+<td style="text-align:right">1.115e+06</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">2.7×</td>
+<td style="text-align:right">1.9×</td>
+<td style="text-align:right">1.93×</td>
 </tr>
 <tr>
 <td>ocr</td>
 <td><code>ocr-page-14px-sans-orientation-cw90/pdfc-ocr</code></td>
 <td><code>ocr-page-14px-sans-orientation-cw90/tesseract</code></td>
-<td style="text-align:right">1.211e+06</td>
-<td style="text-align:right">2.588e+06</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">0.868×</td>
+<td style="text-align:right">1.03e+06</td>
+<td style="text-align:right">1.865e+06</td>
+<td style="text-align:right">2</td>
 <td style="text-align:right">2.14×</td>
+<td style="text-align:right">1.74×</td>
+<td style="text-align:right">1.81×</td>
 </tr>
 <tr>
 <td>ocr</td>
 <td><code>ocr-page-14px-sans/pdfc-ocr</code></td>
 <td><code>ocr-page-14px-sans/tesseract</code></td>
-<td style="text-align:right">6.618e+05</td>
-<td style="text-align:right">1.738e+06</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">1.3×</td>
+<td style="text-align:right">5.762e+05</td>
+<td style="text-align:right">1.1e+06</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">2.63×</td>
+<td style="text-align:right">1.9×</td>
+<td style="text-align:right">1.91×</td>
 </tr>
 <tr>
 <td>ocr</td>
 <td><code>ocr-page-20px-serif-noisy-rotated/pdfc-ocr</code></td>
 <td><code>ocr-page-20px-serif-noisy-rotated/tesseract</code></td>
-<td style="text-align:right">6.345e+05</td>
-<td style="text-align:right">1.629e+06</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">1.44×</td>
+<td style="text-align:right">5.355e+05</td>
+<td style="text-align:right">9.453e+05</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">2.57×</td>
+<td style="text-align:right">1.76×</td>
+<td style="text-align:right">1.77×</td>
 </tr>
 <tr>
 <td>ocr</td>
 <td><code>ocr-page-32px-mono/pdfc-ocr</code></td>
 <td><code>ocr-page-32px-mono/tesseract</code></td>
-<td style="text-align:right">4.155e+05</td>
-<td style="text-align:right">1.351e+06</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">1.77×</td>
+<td style="text-align:right">3.592e+05</td>
+<td style="text-align:right">8.167e+05</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">3.25×</td>
+<td style="text-align:right">2.28×</td>
+<td style="text-align:right">2.27×</td>
+</tr>
+<tr>
+<td>pdf</td>
+<td><code>load-encrypted/aes256-text-400p/pdfc-core</code></td>
+<td><code>load-encrypted/aes256-text-400p/qpdf</code></td>
+<td style="text-align:right">1118</td>
+<td style="text-align:right">1.324e+04</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">11.8×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>load/image-6MiB/pdfc-core</code></td>
 <td><code>load/image-6MiB/qpdf</code></td>
-<td style="text-align:right">4.715</td>
-<td style="text-align:right">465.9</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">102×</td>
+<td style="text-align:right">3.352</td>
+<td style="text-align:right">464.1</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">98.8×</td>
+<td style="text-align:right">141×</td>
+<td style="text-align:right">138×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>load/text-40p-objstm/pdfc-core</code></td>
 <td><code>load/text-40p-objstm/qpdf</code></td>
-<td style="text-align:right">55.5</td>
-<td style="text-align:right">115.8</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">1.94×</td>
+<td style="text-align:right">31.89</td>
+<td style="text-align:right">82.3</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">2.09×</td>
+<td style="text-align:right">2.05×</td>
+<td style="text-align:right">2.58×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>merge-2x/image-6MiB/pdfc-ops</code></td>
 <td><code>merge-2x/image-6MiB/qpdf</code></td>
-<td style="text-align:right">987.8</td>
-<td style="text-align:right">5.261e+05</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">540×</td>
+<td style="text-align:right">933.2</td>
+<td style="text-align:right">3.834e+05</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">533×</td>
+<td style="text-align:right">409×</td>
+<td style="text-align:right">411×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>merge-2x/text-400p/pdfc-ops</code></td>
 <td><code>merge-2x/text-400p/qpdf</code></td>
-<td style="text-align:right">3393</td>
-<td style="text-align:right">1.186e+04</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">3.07×</td>
+<td style="text-align:right">2073</td>
+<td style="text-align:right">9693</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">3.5×</td>
+<td style="text-align:right">3.46×</td>
+<td style="text-align:right">4.68×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>merge-2x/text-40p-objstm/pdfc-ops</code></td>
 <td><code>merge-2x/text-40p-objstm/qpdf</code></td>
-<td style="text-align:right">413.6</td>
-<td style="text-align:right">1246</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">2.85×</td>
+<td style="text-align:right">215.3</td>
+<td style="text-align:right">959.7</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">3.01×</td>
+<td style="text-align:right">3.03×</td>
+<td style="text-align:right">4.46×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>merge-2x/text-40p/pdfc-ops</code></td>
 <td><code>merge-2x/text-40p/qpdf</code></td>
-<td style="text-align:right">369.4</td>
-<td style="text-align:right">1285</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">3.2×</td>
+<td style="text-align:right">197.4</td>
+<td style="text-align:right">1001</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">3.48×</td>
+<td style="text-align:right">3.51×</td>
+<td style="text-align:right">5.07×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>rotate-90/image-6MiB/pdfc-ops</code></td>
 <td><code>rotate-90/image-6MiB/qpdf</code></td>
-<td style="text-align:right">517.2</td>
-<td style="text-align:right">2.605e+05</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">498×</td>
+<td style="text-align:right">469.3</td>
+<td style="text-align:right">1.904e+05</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">504×</td>
+<td style="text-align:right">347×</td>
+<td style="text-align:right">406×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>rotate-90/text-400p/pdfc-ops</code></td>
 <td><code>rotate-90/text-400p/qpdf</code></td>
-<td style="text-align:right">1036</td>
-<td style="text-align:right">4234</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">3.46×</td>
+<td style="text-align:right">714.5</td>
+<td style="text-align:right">3330</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">4.09×</td>
+<td style="text-align:right">4.15×</td>
+<td style="text-align:right">4.66×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>rotate-90/text-40p-objstm/pdfc-ops</code></td>
 <td><code>rotate-90/text-40p-objstm/qpdf</code></td>
-<td style="text-align:right">124.5</td>
-<td style="text-align:right">545.8</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">4.18×</td>
+<td style="text-align:right">76.31</td>
+<td style="text-align:right">387.6</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">4.39×</td>
+<td style="text-align:right">4.07×</td>
+<td style="text-align:right">5.08×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>rotate-90/text-40p/pdfc-ops</code></td>
 <td><code>rotate-90/text-40p/qpdf</code></td>
-<td style="text-align:right">106.4</td>
-<td style="text-align:right">461.1</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">4.11×</td>
+<td style="text-align:right">71.69</td>
+<td style="text-align:right">341.2</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">4.33×</td>
+<td style="text-align:right">4.27×</td>
+<td style="text-align:right">4.76×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>size-analysis/image-6MiB/pdfc-ops</code></td>
 <td><code>size-analysis/image-6MiB/qpdf</code></td>
-<td style="text-align:right">5.037</td>
-<td style="text-align:right">503.5</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">99.5×</td>
+<td style="text-align:right">3.689</td>
+<td style="text-align:right">483.9</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">100×</td>
+<td style="text-align:right">140×</td>
+<td style="text-align:right">131×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>size-analysis/text-400p/pdfc-ops</code></td>
 <td><code>size-analysis/text-400p/qpdf</code></td>
-<td style="text-align:right">465.3</td>
-<td style="text-align:right">3487</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">5.28×</td>
+<td style="text-align:right">306.6</td>
+<td style="text-align:right">2714</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">7.49×</td>
+<td style="text-align:right">7.83×</td>
+<td style="text-align:right">8.85×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>size-analysis/text-40p-objstm/pdfc-ops</code></td>
 <td><code>size-analysis/text-40p-objstm/qpdf</code></td>
-<td style="text-align:right">61.96</td>
-<td style="text-align:right">330.2</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">5.08×</td>
+<td style="text-align:right">36.32</td>
+<td style="text-align:right">248.3</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">5.33×</td>
+<td style="text-align:right">5.22×</td>
+<td style="text-align:right">6.84×</td>
 </tr>
 <tr>
 <td>pdf</td>
 <td><code>size-analysis/text-40p/pdfc-ops</code></td>
 <td><code>size-analysis/text-40p/qpdf</code></td>
-<td style="text-align:right">47.93</td>
-<td style="text-align:right">350.5</td>
-<td style="text-align:right">1</td>
-<td style="text-align:right">6.77×</td>
+<td style="text-align:right">30.73</td>
+<td style="text-align:right">263.3</td>
+<td style="text-align:right">3</td>
 <td style="text-align:right">7.31×</td>
+<td style="text-align:right">7.13×</td>
+<td style="text-align:right">8.57×</td>
 </tr>
 <tr>
 <td>png</td>
 <td><code>apng-encode/rgba8-8x512/default/pdfc-png</code></td>
 <td><code>apng-encode/rgba8-8x512/default/png</code></td>
-<td style="text-align:right">1.826e+04</td>
-<td style="text-align:right">1.614e+05</td>
+<td style="text-align:right">1.297e+04</td>
+<td style="text-align:right">1.23e+05</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">8.45×</td>
 <td style="text-align:right">8.84×</td>
+<td style="text-align:right">8.18×</td>
+<td style="text-align:right">9.48×</td>
 </tr>
 <tr>
 <td>png</td>
 <td><code>apng-encode/rgba8-8x512/fast/pdfc-png</code></td>
 <td><code>apng-encode/rgba8-8x512/fast/png</code></td>
-<td style="text-align:right">1.007e+04</td>
-<td style="text-align:right">1.89e+04</td>
+<td style="text-align:right">7841</td>
+<td style="text-align:right">1.377e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.83×</td>
 <td style="text-align:right">1.88×</td>
+<td style="text-align:right">1.65×</td>
+<td style="text-align:right">1.76×</td>
 </tr>
 <tr>
 <td>png</td>
 <td><code>png-decode/gray16-photo/pdfc-png</code></td>
 <td><code>png-decode/gray16-photo/png</code></td>
-<td style="text-align:right">1.822e+04</td>
-<td style="text-align:right">3.023e+04</td>
+<td style="text-align:right">1.368e+04</td>
+<td style="text-align:right">2.257e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.23×</td>
 <td style="text-align:right">1.66×</td>
+<td style="text-align:right">1.62×</td>
+<td style="text-align:right">1.65×</td>
 </tr>
 <tr>
 <td>png</td>
 <td><code>png-decode/palette8-screenshot/pdfc-png</code></td>
 <td><code>png-decode/palette8-screenshot/png</code></td>
-<td style="text-align:right">2620</td>
-<td style="text-align:right">4377</td>
+<td style="text-align:right">1922</td>
+<td style="text-align:right">3334</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.63×</td>
 <td style="text-align:right">1.67×</td>
+<td style="text-align:right">1.69×</td>
+<td style="text-align:right">1.73×</td>
 </tr>
 <tr>
 <td>png</td>
 <td><code>png-decode/rgb8-photo/pdfc-png</code></td>
 <td><code>png-decode/rgb8-photo/png</code></td>
-<td style="text-align:right">3.753e+04</td>
-<td style="text-align:right">6.06e+04</td>
+<td style="text-align:right">1.995e+04</td>
+<td style="text-align:right">3.295e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.33×</td>
 <td style="text-align:right">1.61×</td>
+<td style="text-align:right">1.6×</td>
+<td style="text-align:right">1.65×</td>
 </tr>
 <tr>
 <td>png</td>
 <td><code>png-decode/rgb8-screenshot/pdfc-png</code></td>
 <td><code>png-decode/rgb8-screenshot/png</code></td>
-<td style="text-align:right">3488</td>
-<td style="text-align:right">5755</td>
+<td style="text-align:right">2730</td>
+<td style="text-align:right">4426</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.57×</td>
 <td style="text-align:right">1.65×</td>
+<td style="text-align:right">1.63×</td>
+<td style="text-align:right">1.62×</td>
 </tr>
 <tr>
 <td>png</td>
 <td><code>png-decode/rgba8-photo/pdfc-png</code></td>
 <td><code>png-decode/rgba8-photo/png</code></td>
-<td style="text-align:right">3.467e+04</td>
-<td style="text-align:right">5.669e+04</td>
+<td style="text-align:right">2.655e+04</td>
+<td style="text-align:right">4.44e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.35×</td>
 <td style="text-align:right">1.64×</td>
+<td style="text-align:right">1.64×</td>
+<td style="text-align:right">1.67×</td>
 </tr>
 <tr>
 <td>png</td>
 <td><code>png-decode/rgba8-screenshot/pdfc-png</code></td>
 <td><code>png-decode/rgba8-screenshot/png</code></td>
-<td style="text-align:right">3711</td>
-<td style="text-align:right">6708</td>
+<td style="text-align:right">3043</td>
+<td style="text-align:right">5310</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.48×</td>
 <td style="text-align:right">1.81×</td>
+<td style="text-align:right">1.77×</td>
+<td style="text-align:right">1.75×</td>
 </tr>
 <tr>
 <td>png</td>
 <td><code>png-encode/rgb8-photo/default/pdfc-png</code></td>
 <td><code>png-encode/rgb8-photo/default/png</code></td>
-<td style="text-align:right">2.595e+04</td>
-<td style="text-align:right">2.224e+05</td>
+<td style="text-align:right">1.862e+04</td>
+<td style="text-align:right">1.584e+05</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">8.37×</td>
 <td style="text-align:right">8.57×</td>
+<td style="text-align:right">6.73×</td>
+<td style="text-align:right">8.51×</td>
 </tr>
 <tr>
 <td>png</td>
 <td><code>png-encode/rgb8-photo/fast/pdfc-png</code></td>
 <td><code>png-encode/rgb8-photo/fast/png</code></td>
-<td style="text-align:right">1.566e+04</td>
-<td style="text-align:right">2.82e+04</td>
+<td style="text-align:right">1.118e+04</td>
+<td style="text-align:right">2.022e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.86×</td>
 <td style="text-align:right">1.8×</td>
+<td style="text-align:right">1.68×</td>
+<td style="text-align:right">1.81×</td>
 </tr>
 <tr>
 <td>png</td>
 <td><code>png-encode/rgb8-screenshot/default/pdfc-png</code></td>
 <td><code>png-encode/rgb8-screenshot/default/png</code></td>
-<td style="text-align:right">3.653e+04</td>
-<td style="text-align:right">5.577e+04</td>
+<td style="text-align:right">2.569e+04</td>
+<td style="text-align:right">4.279e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.63×</td>
 <td style="text-align:right">1.53×</td>
+<td style="text-align:right">1.35×</td>
+<td style="text-align:right">1.67×</td>
 </tr>
 <tr>
 <td>png</td>
 <td><code>png-encode/rgb8-screenshot/fast/pdfc-png</code></td>
 <td><code>png-encode/rgb8-screenshot/fast/png</code></td>
-<td style="text-align:right">7910</td>
-<td style="text-align:right">1.465e+04</td>
+<td style="text-align:right">6358</td>
+<td style="text-align:right">1.065e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.83×</td>
 <td style="text-align:right">1.85×</td>
+<td style="text-align:right">1.57×</td>
+<td style="text-align:right">1.68×</td>
+</tr>
+<tr>
+<td>pptx</td>
+<td><code>pptx-media/pdfc-pptx</code></td>
+<td><code>pptx-media/pptxgenjs</code></td>
+<td style="text-align:right">1328</td>
+<td style="text-align:right">2.878e+05</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">217×</td>
+</tr>
+<tr>
+<td>pptx</td>
+<td><code>pptx-table/pdfc-pptx</code></td>
+<td><code>pptx-table/pptxgenjs</code></td>
+<td style="text-align:right">7441</td>
+<td style="text-align:right">1.466e+05</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">19.7×</td>
+</tr>
+<tr>
+<td>pptx</td>
+<td><code>pptx-text/pdfc-pptx</code></td>
+<td><code>pptx-text/pptxgenjs</code></td>
+<td style="text-align:right">3487</td>
+<td style="text-align:right">5.541e+04</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">15.9×</td>
 </tr>
 <tr>
 <td>raster</td>
 <td><code>blend-luminosity-2000/pdfc-raster</code></td>
 <td><code>blend-luminosity-2000/skia</code></td>
-<td style="text-align:right">1.089e+04</td>
-<td style="text-align:right">3.288e+04</td>
+<td style="text-align:right">8024</td>
+<td style="text-align:right">2.524e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.09×</td>
 <td style="text-align:right">3.02×</td>
+<td style="text-align:right">2.6×</td>
+<td style="text-align:right">3.15×</td>
 </tr>
 <tr>
 <td>raster</td>
 <td><code>blend-multiply-2000/pdfc-raster</code></td>
 <td><code>blend-multiply-2000/skia</code></td>
-<td style="text-align:right">2392</td>
-<td style="text-align:right">6228</td>
+<td style="text-align:right">1842</td>
+<td style="text-align:right">4563</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.518×</td>
 <td style="text-align:right">2.6×</td>
+<td style="text-align:right">1.38×</td>
+<td style="text-align:right">2.48×</td>
 </tr>
 <tr>
 <td>raster</td>
 <td><code>blend-normal-2000/pdfc-raster</code></td>
 <td><code>blend-normal-2000/skia</code></td>
-<td style="text-align:right">1300</td>
-<td style="text-align:right">5717</td>
+<td style="text-align:right">1115</td>
+<td style="text-align:right">4156</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.522×</td>
 <td style="text-align:right">4.4×</td>
+<td style="text-align:right">9.56×</td>
+<td style="text-align:right">3.73×</td>
 </tr>
 <tr>
 <td>raster</td>
 <td><code>blend-overlay-2000/pdfc-raster</code></td>
 <td><code>blend-overlay-2000/skia</code></td>
-<td style="text-align:right">4051</td>
-<td style="text-align:right">9057</td>
+<td style="text-align:right">3218</td>
+<td style="text-align:right">7064</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.659×</td>
 <td style="text-align:right">2.24×</td>
+<td style="text-align:right">0.745×</td>
+<td style="text-align:right">2.2×</td>
 </tr>
 <tr>
 <td>raster</td>
 <td><code>blend-softlight-2000/pdfc-raster</code></td>
 <td><code>blend-softlight-2000/skia</code></td>
-<td style="text-align:right">1.306e+04</td>
-<td style="text-align:right">3.086e+04</td>
+<td style="text-align:right">9160</td>
+<td style="text-align:right">2.209e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.967×</td>
 <td style="text-align:right">2.36×</td>
+<td style="text-align:right">2.16×</td>
+<td style="text-align:right">2.41×</td>
 </tr>
 <tr>
 <td>raster</td>
 <td><code>image-rotated-bilinear-1000/pdfc-raster</code></td>
 <td><code>image-rotated-bilinear-1000/skia</code></td>
-<td style="text-align:right">1765</td>
-<td style="text-align:right">7039</td>
+<td style="text-align:right">1469</td>
+<td style="text-align:right">5305</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.23×</td>
 <td style="text-align:right">3.99×</td>
+<td style="text-align:right">3.1×</td>
+<td style="text-align:right">3.61×</td>
 </tr>
 <tr>
 <td>raster</td>
 <td><code>linear-gradient-1000/pdfc-raster</code></td>
 <td><code>linear-gradient-1000/skia</code></td>
-<td style="text-align:right">3076</td>
-<td style="text-align:right">5369</td>
+<td style="text-align:right">2356</td>
+<td style="text-align:right">4164</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.55×</td>
 <td style="text-align:right">1.75×</td>
+<td style="text-align:right">1.68×</td>
+<td style="text-align:right">1.77×</td>
 </tr>
 <tr>
 <td>raster</td>
 <td><code>many-small-rects/pdfc-raster</code></td>
 <td><code>many-small-rects/skia</code></td>
-<td style="text-align:right">3463</td>
-<td style="text-align:right">1.026e+04</td>
+<td style="text-align:right">2696</td>
+<td style="text-align:right">7319</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">2.73×</td>
 <td style="text-align:right">2.96×</td>
+<td style="text-align:right">2.74×</td>
+<td style="text-align:right">2.72×</td>
 </tr>
 <tr>
 <td>raster</td>
 <td><code>stroke-round-dashed/pdfc-raster</code></td>
 <td><code>stroke-round-dashed/skia</code></td>
-<td style="text-align:right">231.4</td>
-<td style="text-align:right">3524</td>
+<td style="text-align:right">175.6</td>
+<td style="text-align:right">2577</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">15.3×</td>
 <td style="text-align:right">15.2×</td>
+<td style="text-align:right">15.2×</td>
+<td style="text-align:right">14.7×</td>
 </tr>
 <tr>
 <td>reading</td>
 <td><code>extract/45-lines/pdfc-text</code></td>
 <td><code>extract/45-lines/pdfium</code></td>
-<td style="text-align:right">19.71</td>
-<td style="text-align:right">707.8</td>
+<td style="text-align:right">12.57</td>
+<td style="text-align:right">567.5</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">35×</td>
 <td style="text-align:right">35.9×</td>
+<td style="text-align:right">36.3×</td>
+<td style="text-align:right">45.2×</td>
+</tr>
+<tr>
+<td>reading</td>
+<td><code>render/images-icc-transparency/pdfc-render</code></td>
+<td><code>render/images-icc-transparency/pdfium</code></td>
+<td style="text-align:right">6234</td>
+<td style="text-align:right">2.824e+04</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">–</td>
+<td style="text-align:right">4.53×</td>
 </tr>
 <tr>
 <td>sanitize</td>
 <td><code>sanitize-article-100k/pdfc-sanitize</code></td>
 <td><code>sanitize-article-100k/ammonia</code></td>
-<td style="text-align:right">1145</td>
-<td style="text-align:right">2592</td>
+<td style="text-align:right">798.5</td>
+<td style="text-align:right">1848</td>
 <td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
 <td style="text-align:right">2.26×</td>
+<td style="text-align:right">2.28×</td>
+<td style="text-align:right">2.31×</td>
 </tr>
 <tr>
 <td>sanitize</td>
 <td><code>sanitize-article-1m/pdfc-sanitize</code></td>
 <td><code>sanitize-article-1m/ammonia</code></td>
-<td style="text-align:right">1.145e+04</td>
-<td style="text-align:right">2.731e+04</td>
+<td style="text-align:right">8577</td>
+<td style="text-align:right">2.255e+04</td>
 <td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
 <td style="text-align:right">2.39×</td>
+<td style="text-align:right">2.44×</td>
+<td style="text-align:right">2.63×</td>
 </tr>
 <tr>
 <td>sanitize</td>
 <td><code>sanitize-hostile-200k/pdfc-sanitize</code></td>
 <td><code>sanitize-hostile-200k/ammonia</code></td>
-<td style="text-align:right">3366</td>
-<td style="text-align:right">7898</td>
+<td style="text-align:right">2404</td>
+<td style="text-align:right">5586</td>
 <td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
 <td style="text-align:right">2.35×</td>
+<td style="text-align:right">2.33×</td>
+<td style="text-align:right">2.32×</td>
 </tr>
 <tr>
 <td>webp</td>
 <td><code>webp-anim-encode-lossless/8x512/pdfc-webp</code></td>
 <td><code>webp-anim-encode-lossless/8x512/webp</code></td>
-<td style="text-align:right">3.729e+05</td>
-<td style="text-align:right">9.769e+05</td>
+<td style="text-align:right">3.198e+05</td>
+<td style="text-align:right">7.707e+05</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">2.68×</td>
 <td style="text-align:right">2.62×</td>
+<td style="text-align:right">2.48×</td>
+<td style="text-align:right">2.41×</td>
 </tr>
 <tr>
 <td>webp</td>
 <td><code>webp-anim-encode-lossy-q75/8x512/pdfc-webp</code></td>
 <td><code>webp-anim-encode-lossy-q75/8x512/webp</code></td>
-<td style="text-align:right">1.074e+05</td>
-<td style="text-align:right">2.187e+05</td>
+<td style="text-align:right">8.021e+04</td>
+<td style="text-align:right">1.666e+05</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.49×</td>
 <td style="text-align:right">2.04×</td>
+<td style="text-align:right">2.09×</td>
+<td style="text-align:right">2.08×</td>
 </tr>
 <tr>
 <td>webp</td>
 <td><code>webp-decode-lossless/photo/pdfc-webp</code></td>
 <td><code>webp-decode-lossless/photo/webp</code></td>
-<td style="text-align:right">2.748e+04</td>
-<td style="text-align:right">4.945e+04</td>
+<td style="text-align:right">2.01e+04</td>
+<td style="text-align:right">3.584e+04</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.21×</td>
 <td style="text-align:right">1.8×</td>
+<td style="text-align:right">1.65×</td>
+<td style="text-align:right">1.78×</td>
 </tr>
 <tr>
 <td>webp</td>
 <td><code>webp-decode-lossless/screen/pdfc-webp</code></td>
 <td><code>webp-decode-lossless/screen/webp</code></td>
-<td style="text-align:right">6135</td>
-<td style="text-align:right">1.113e+04</td>
+<td style="text-align:right">4500</td>
+<td style="text-align:right">7844</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">0.674×</td>
 <td style="text-align:right">1.81×</td>
+<td style="text-align:right">1.69×</td>
+<td style="text-align:right">1.74×</td>
 </tr>
 <tr>
 <td>webp</td>
 <td><code>webp-encode-lossless/screen/pdfc-webp</code></td>
 <td><code>webp-encode-lossless/screen/webp</code></td>
-<td style="text-align:right">3.588e+05</td>
-<td style="text-align:right">7.164e+05</td>
+<td style="text-align:right">2.748e+05</td>
+<td style="text-align:right">5.386e+05</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.97×</td>
 <td style="text-align:right">2×</td>
+<td style="text-align:right">1.95×</td>
+<td style="text-align:right">1.96×</td>
 </tr>
 <tr>
 <td>webp</td>
 <td><code>webp-encode-lossy-q75/photo/pdfc-webp</code></td>
 <td><code>webp-encode-lossy-q75/photo/webp</code></td>
-<td style="text-align:right">8.838e+04</td>
-<td style="text-align:right">1.89e+05</td>
+<td style="text-align:right">6.724e+04</td>
+<td style="text-align:right">1.508e+05</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.47×</td>
 <td style="text-align:right">2.14×</td>
+<td style="text-align:right">2.21×</td>
+<td style="text-align:right">2.24×</td>
 </tr>
 <tr>
 <td>webp</td>
 <td><code>webp-encode-lossy-q75/screen/pdfc-webp</code></td>
 <td><code>webp-encode-lossy-q75/screen/webp</code></td>
-<td style="text-align:right">1.074e+05</td>
-<td style="text-align:right">1.861e+05</td>
+<td style="text-align:right">7.903e+04</td>
+<td style="text-align:right">1.41e+05</td>
 <td style="text-align:right">3</td>
-<td style="text-align:right">1.32×</td>
 <td style="text-align:right">1.73×</td>
+<td style="text-align:right">1.78×</td>
+<td style="text-align:right">1.78×</td>
 </tr>
 <tr>
 <td>zip</td>
 <td><code>zip-read-all/pdfc-zip</code></td>
 <td><code>zip-read-all/zip</code></td>
-<td style="text-align:right">3021</td>
-<td style="text-align:right">6315</td>
+<td style="text-align:right">2151</td>
+<td style="text-align:right">4532</td>
 <td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
 <td style="text-align:right">2.09×</td>
+<td style="text-align:right">1.98×</td>
+<td style="text-align:right">2.11×</td>
 </tr>
 <tr>
 <td>zip</td>
 <td><code>zip-write-level6/pdfc-zip</code></td>
 <td><code>zip-write-level6/zip</code></td>
-<td style="text-align:right">1.039e+05</td>
-<td style="text-align:right">1.867e+05</td>
+<td style="text-align:right">5.197e+04</td>
+<td style="text-align:right">1.379e+05</td>
 <td style="text-align:right">1</td>
-<td style="text-align:right">–</td>
 <td style="text-align:right">1.8×</td>
+<td style="text-align:right">1.81×</td>
+<td style="text-align:right">2.65×</td>
 </tr>
 </tbody>
 </table></div>
 <h2 id="notes-and-reasons">Notes and reasons</h2>
-<p>Read these before quoting a row. <strong>Parked</strong> rows are under 1.5× for a measured reason and aren't being worked on until something changes.</p>
+<p>Read these before quoting a row. <strong>Parked</strong> rows are under 1.5× and aren't being worked on until something changes.</p>
 <ul>
-<li><code>hash-4MB/md5/pdfc-crypto</code> (1.16×): <strong>Parked:</strong> A 4 MB message is one long chain where each step waits for the one before. OpenSSL already runs close to the fastest that chain can go on this chip, so about 1.1x is the ceiling. Beating it by 1.5x needs hashing several messages at once, which is a new API.</li>
-<li><code>hash-4MB/sha256/pdfc-crypto</code> (1.02×): <strong>Parked:</strong> Both sides use the chip's SHA instructions, and ours is within 5-10% of a loop that does nothing but those instructions. The ceiling is about 1.05-1.15x for one message.</li>
-<li><code>hash-4MB/sha512/pdfc-crypto</code> (0.828×): <strong>Parked:</strong> A bare loop of only SHA-512's 80 rounds, with nothing else, is already about as slow as OpenSSL's whole hash, so even a perfect version tops out near 1.1x. Ours is still 15-20% behind OpenSSL on this chip.</li>
-<li><code>utf8-decode/ascii/pdfc-encoding</code> (1.41×): <strong>Note:</strong> The benchmark's input buffer starts 16 bytes past a cache line, which slows encoding_rs (its checker doesn't align its reads) but not us. On aligned input this row is about 1.41-1.46x, which is close to what one core can do. <strong>Parked:</strong> 1.35-1.41x in the official runs; close to what one core can do, see the note.</li>
-<li><code>utf8-decode/mixed/pdfc-encoding</code> (1.82×): <strong>Note:</strong> Uses AVX-512. One of the three runs gave only 1.06x: our times in that run were split between about 42 µs and 81 µs, so this row is unstable and the cause isn't known yet. On chips with only AVX2 it is about level with encoding_rs (0.99x).</li>
-<li><code>utf8-validate/ascii/pdfc-encoding</code> (1.39×): <strong>Note:</strong> The benchmark's input buffer starts 16 bytes past a cache line, which slows encoding_rs (its checker doesn't align its reads) but not us. On aligned input this row is about 1.41-1.46x, which is close to what one core can do. <strong>Parked:</strong> 1.34-1.39x in the official runs; close to what one core can do, see the note.</li>
-<li><code>jbig2/arith-generic/pdfc-jbig2</code> (1.14×): <strong>Parked:</strong> The per-pixel decode needs more live values than x86 has registers, so about a third of the loop's instructions touch the stack (87 instructions per pixel vs hayro's 68). Four rewrites were tried and none helped.</li>
-<li><code>jbig2/symbol-text/pdfc-jbig2</code> (1.07×): <strong>Parked:</strong> Same per-pixel decode as the generic row. Four rewrites were tried and none helped.</li>
-<li><code>shape/arabic/pdfc-shape</code> (1.46×): <strong>Parked:</strong> Each call takes well under a microsecond, so runs swing: 1.46-1.52x across three runs.</li>
-<li><code>shape/bidi/pdfc-shape</code> (1.4×): <strong>Parked:</strong> Close to the goal and noisy from run to run; no further change was found that clearly helped.</li>
-<li><code>shape/latin/pdfc-shape</code> (1.01×): <strong>Parked:</strong> The remaining cost is spread over many small steps, none over about 15%. Reaching 1.5x needs roughly 40% fewer instructions per call, for example decoded mark and anchor arrays and a combined fast path for short runs.</li>
-<li><code>shape/marks-arabic/pdfc-shape</code> (0.984×): <strong>Parked:</strong> Same as shape/latin: no single hot spot is left.</li>
-<li><code>shape/marks-latin/pdfc-shape</code> (0.943×): <strong>Parked:</strong> Same as shape/latin: no single hot spot is left.</li>
-<li><code>font-layout/cff-inter/pdfc-font</code> (1.44×): <strong>Parked:</strong> 1.42-1.44x in the official runs (about 1.5x in the interleaved harness). Most of what's left is pair kerning and chained-context rules.</li>
-<li><code>font-layout/truetype-dejavu/pdfc-font</code> (1.22×): <strong>Parked:</strong> What's left is pair kerning (about 13M instructions), one chained-context rule (6.7M) and character mapping (4M). HarfRust, the Rust port of HarfBuzz, is about as fast as we are here.</li>
-<li><code>http-keepalive/pdfc-http/small-response</code> (1.15e+03×): <strong>Note:</strong> hyper took about 44 ms per request in this Linux run (it was about 51 µs on the Mac), which points to a networking delay on this machine rather than hyper's own speed. The cause wasn't confirmed, so don't quote this ratio.</li>
-<li><code>jpeg-encode-letter-200dpi/pdfc-jpeg/65</code> (1.37×): <strong>Parked:</strong> Close to the line: 1.29-1.37x in the official runs, although the interleaved harness used while building it measured about 1.6x. Not yet settled which is closer to the truth.</li>
-<li><code>jpeg-decode-baseline-420/pdfc-jpeg</code> (2×): <strong>Note:</strong> pdf-common decodes large images on several cores by default; libjpeg-turbo uses one. On one core it is 0.81-1.11x.</li>
-<li><code>jpeg-decode-progressive-420/pdfc-jpeg</code> (2.08×): <strong>Note:</strong> Decodes different parts of a progressive file on several cores; libjpeg-turbo uses one.</li>
-<li><code>ocr-page-14px-sans/pdfc-ocr</code> (2.63×): <strong>Note:</strong> The fast path uses AVX-512 VNNI. On chips with only AVX2 the gain is smaller; on Apple Silicon these rows still need NEON kernels.</li>
-<li><code>load/image-6MiB/pdfc-core</code> (98.8×): <strong>Note:</strong> This file is mostly one large image. The gap is far bigger than on text files, so it probably reflects how much work each library does with that image rather than raw speed. It wasn't investigated, so don't quote this ratio on its own.</li>
-<li><code>load/text-400p/pdfc-core</code> (0.631×): <strong>Parked:</strong> Same reason as the 40-page row: qpdf opens lazily, pdf-common parses everything at once. Needs an API change to fix.</li>
-<li><code>load/text-40p/pdfc-core</code> (0.83×): <strong>Parked:</strong> qpdf only reads the file's index when it opens a PDF and parses each object later, when it's first used. pdf-common builds every object up front. Allocating memory for those objects alone uses most of the time budget, so reaching 1.5x needs a lazy document or names that borrow from the file, which changes the public API.</li>
-<li><code>merge-2x/image-6MiB/pdfc-ops</code> (533×): <strong>Note:</strong> This file is mostly one large image. The gap is far bigger than on text files, so it probably reflects how much work each library does with that image rather than raw speed. It wasn't investigated, so don't quote this ratio on its own.</li>
-<li><code>rotate-90/image-6MiB/pdfc-ops</code> (504×): <strong>Note:</strong> This file is mostly one large image. The gap is far bigger than on text files, so it probably reflects how much work each library does with that image rather than raw speed. It wasn't investigated, so don't quote this ratio on its own.</li>
-<li><code>size-analysis/image-6MiB/pdfc-ops</code> (100×): <strong>Note:</strong> This file is mostly one large image. The gap is far bigger than on text files, so it probably reflects how much work each library does with that image rather than raw speed. It wasn't investigated, so don't quote this ratio on its own.</li>
-<li><code>png-decode/rgb8-photo-interlaced/pdfc-png</code> (1.49×): <strong>Parked:</strong> Right at the line: 1.49x median over three runs (1.50-1.52x in others). About 80% of the time is decompressing a stream that is almost half literals; going clearly past 1.5x needs a new design for literal runs.</li>
-<li><code>clip-then-fill/pdfc-raster</code> (0.873×): <strong>Parked:</strong> Same path-filling code as the glyph rows; faster code would change output bytes.</li>
-<li><code>fill-glyphs-evenodd/pdfc-raster</code> (0.909×): <strong>Parked:</strong> Same as fill-glyphs-nonzero: exact overlap coverage; faster code would change output bytes.</li>
-<li><code>fill-glyphs-nonzero/pdfc-raster</code> (0.73×): <strong>Parked:</strong> pdf-common computes exact coverage where a glyph's outlines overlap inside a pixel; Skia doesn't. Any real speedup here changes some output bytes, which this work wasn't allowed to do. It needs a decision to accept slightly different pixels.</li>
-<li><code>render/Courier/PDFium/pdfc-render</code> (0.272×): <strong>Note:</strong> Fonts: Liberation Mono stands in for Courier New on Linux, for both engines. <strong>Parked:</strong> Same as the Helvetica page: glyph rasterization dominates.</li>
-<li><code>render/Helvetica/PDFium/pdfc-render</code> (0.312×): <strong>Note:</strong> Fonts: Liberation Sans stands in for Arial on Linux, for both engines. PDFium runs through pypdfium2 in a separate process that times itself. <strong>Parked:</strong> About 60% of the time is rasterizing glyphs in pdfc-raster. Keeping output identical forces about 428 glyph rasterizations per page. A glyph cache kept between pages would help (estimated 0.3x to 0.5x) but adds process-wide state and needs a maintainer decision.</li>
-<li><code>render/Times-Roman/PDFium/pdfc-render</code> (0.281×): <strong>Note:</strong> Fonts: Liberation Serif stands in for Times New Roman on Linux, for both engines. <strong>Parked:</strong> Same as the Helvetica page: glyph rasterization dominates.</li>
-<li><code>render/grid-900/pdfc-render</code> (0.886×): <strong>Parked:</strong> About half of what's left is in pdfc-raster: setting up a blank 2 MB canvas and filling 900 rectangles.</li>
-<li><code>walk/grid-900/pdfc-content</code> (1.04×): <strong>Parked:</strong> Decompressing the page is about a fifth of the work and reading the instructions about half. The next step would be an AVX2 tokenizer, the first unsafe code in pdfc-content, so it was left for a decision. PDFium's number here excludes parsing, which it does when the page loads, before the timer starts.</li>
-<li><code>webp-anim-stream-decode-lossless/8x512/pdfc-webp</code> (1.48×): <strong>Parked:</strong> 1.39-1.48x across runs; each 512x512 frame is too small for the second thread.</li>
-<li><code>webp-anim-stream-decode-lossy/8x512/pdfc-webp</code> (1.09×): <strong>Parked:</strong> Each 512x512 frame is too small for the second thread, and token reading is the bottleneck.</li>
-<li><code>webp-decode-lossless/photo/pdfc-webp</code> (1.8×): <strong>Note:</strong> Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one.</li>
-<li><code>webp-decode-lossless/screen/pdfc-webp</code> (1.81×): <strong>Note:</strong> Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one.</li>
-<li><code>webp-decode-lossy/photo/pdfc-webp</code> (1.44×): <strong>Note:</strong> Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one. <strong>Parked:</strong> 1.43-1.44x even with the second thread. On one thread it is about level with libwebp; the token reader is the bottleneck.</li>
-<li><code>webp-decode-lossy/screen/pdfc-webp</code> (1.44×): <strong>Note:</strong> Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one. <strong>Parked:</strong> Reading the compressed tokens is one long chain of dependent decisions and is now the bottleneck; our token reader costs about the same as libwebp's.</li>
-<li><code>webp-encode-lossless/photo/pdfc-webp</code> (1.11×): <strong>Parked:</strong> The lossless encoder wasn't worked on in this round.</li>
+<li><code>office/docx/pdfc-office</code> (2.96e+04×): <strong>Note:</strong> LibreOffice starts a whole office program for each file, and its layout engine does far more. Don't quote this ratio.</li>
+<li><code>office/pptx/pdfc-office</code> (181×): <strong>Note:</strong> LibreOffice starts a whole office program for each file, and its layout engine does far more. Don't quote this ratio.</li>
+<li><code>office/xlsx/pdfc-office</code> (6.51e+03×): <strong>Note:</strong> LibreOffice starts a whole office program for each file, and its layout engine does far more. Don't quote this ratio.</li>
+<li><code>hash-4MB/md5/pdfc-crypto</code> (1.13×): <strong>Parked:</strong> A 4 MB message is one long chain where each step waits for the one before. OpenSSL already runs close to the fastest that chain can go on this chip, so about 1.1x is the ceiling. Beating it by 1.5x needs hashing several messages at once, which is a new API.</li>
+<li><code>hash-4MB/sha1/pdfc-crypto</code> (1.22×): <strong>Parked:</strong> Both sides use the processor's SHA instructions, and what is left is the time one instruction waits for the one before it.</li>
+<li><code>hash-4MB/sha256/pdfc-crypto</code> (1.03×): <strong>Parked:</strong> Both sides use the chip's SHA instructions, and ours is within 5-10% of a loop that does nothing but those instructions. The ceiling is about 1.05-1.15x for one message.</li>
+<li><code>hash-4MB/sha3-256/pdfc-crypto</code> (1.46×): <strong>Parked:</strong> Just under the line. Each of the 24 rounds waits for the one before it, so more registers don't help.</li>
+<li><code>hash-4MB/sha512/pdfc-crypto</code> (0.842×): <strong>Parked:</strong> A bare loop of only SHA-512's 80 rounds, with nothing else, is already about as slow as OpenSSL's whole hash, so even a perfect version tops out near 1.1x. Ours is still 15-20% behind OpenSSL on this chip.</li>
+<li><code>signature-verify/ed25519/pdfc-crypto</code> (2.28×): <strong>Note:</strong> The Rust crate ed25519-dalek is about 1.1× as fast as us.</li>
+<li><code>text-string-decode/pdfdoc/pdfc-encoding</code> (1.98×): <strong>Note:</strong> encoding_rs has no PDFDocEncoding, so it decodes windows-1252 here, which is nearly the same table.</li>
+<li><code>utf8-decode/ascii/pdfc-encoding</code> (2.11×): <strong>Note:</strong> The benchmark's input buffer starts 16 bytes past a cache line, which slows encoding_rs (its checker doesn't align its reads) but not us. On aligned input this row is about 1.41-1.46x, which is close to what one core can do.</li>
+<li><code>utf8-decode/mixed/pdfc-encoding</code> (1.89×): <strong>Note:</strong> Uses AVX-512. One of the three runs gave only 1.06x: our times in that run were split between about 42 µs and 81 µs, so this row is unstable and the cause isn't known yet. On chips with only AVX2 it is about level with encoding_rs (0.99x).</li>
+<li><code>utf8-validate/ascii/pdfc-encoding</code> (2.09×): <strong>Note:</strong> simdutf, which is faster than encoding_rs here, is level with us: see UPSTREAM.md.</li>
+<li><code>jbig2/arith-generic/pdfc-jbig2</code> (1.11×): <strong>Parked:</strong> The per-pixel decode needs more live values than x86 has registers, so about a third of the loop's instructions touch the stack (87 instructions per pixel vs hayro's 68). Four rewrites were tried and none helped.</li>
+<li><code>jbig2/symbol-text/pdfc-jbig2</code> (1.06×): <strong>Parked:</strong> Same per-pixel decode as the generic row. Four rewrites were tried and none helped.</li>
+<li><code>shape/arabic/pdfc-shape</code> (1.4×): <strong>Parked:</strong> Each call takes well under a microsecond, so runs swing: 1.28-1.35x across three runs.</li>
+<li><code>shape/bidi/pdfc-shape</code> (1.38×): <strong>Parked:</strong> Close to the goal and noisy from run to run; no further change was found that clearly helped.</li>
+<li><code>shape/latin/pdfc-shape</code> (0.93×): <strong>Parked:</strong> The remaining cost is spread over many small steps, none over about 15%. Reaching 1.5x needs roughly 40% fewer instructions per call, for example decoded mark and anchor arrays and a combined fast path for short runs.</li>
+<li><code>shape/marks-arabic/pdfc-shape</code> (0.912×): <strong>Parked:</strong> Same as shape/latin: no single hot spot is left.</li>
+<li><code>shape/marks-latin/pdfc-shape</code> (0.918×): <strong>Parked:</strong> Same as shape/latin: no single hot spot is left.</li>
+<li><code>font-layout/cff-inter/pdfc-font</code> (1.47×): <strong>Parked:</strong> 1.01-1.38x across three runs. Most of what's left is pair kerning and chained-context rules.</li>
+<li><code>font-layout/truetype-dejavu/pdfc-font</code> (1.25×): <strong>Parked:</strong> What's left is pair kerning (about 13M instructions), one chained-context rule (6.7M) and character mapping (4M). HarfRust, the Rust port of HarfBuzz, is about as fast as we are here.</li>
+<li><code>http-keepalive/pdfc-http/small-response</code> (1.18e+03×): <strong>Note:</strong> hyper took about 44 ms per request in this Linux run (it was about 51 µs on the Mac), which points to a networking delay on this machine rather than hyper's own speed. The cause wasn't confirmed, so don't quote this ratio.</li>
+<li><code>jpeg-decode-baseline-420/pdfc-jpeg</code> (2.82×): <strong>Note:</strong> pdf-common decodes large images on several cores by default; libjpeg-turbo uses one. On one core it is 0.60-0.97x by libjpeg-turbo's own benchmark.</li>
+<li><code>jpeg-decode-progressive-420/pdfc-jpeg</code> (2.05×): <strong>Note:</strong> Decodes different parts of a progressive file on several cores; libjpeg-turbo uses one.</li>
+<li><code>ocr-page-14px-sans/pdfc-ocr</code> (1.91×): <strong>Note:</strong> The fast path uses AVX-512 VNNI. On chips with only AVX2 the gain is smaller; on Apple Silicon these rows still need NEON kernels.</li>
+<li><code>load-encrypted/aes128-text-400p/pdfc-core</code> (1.23×): <strong>Parked:</strong> Twice as fast as in 0.2.0. qpdf decrypts each object when it's first used, pdf-common decrypts and reads everything at once.</li>
+<li><code>load-encrypted/aes256-text-400p/pdfc-core</code> (11.8×): <strong>Note:</strong> The gap is far bigger than for AES-128, and the cause wasn't looked into, so don't quote this ratio on its own.</li>
+<li><code>load-encrypted/rc4-128-text-400p/pdfc-core</code> (0.891×): <strong>Parked:</strong> Twice as fast as in 0.2.0. qpdf decrypts each object when it's first used, pdf-common decrypts and reads everything at once. RC4 itself works one byte after the other.</li>
+<li><code>load/image-6MiB/pdfc-core</code> (138×): <strong>Note:</strong> This file is mostly one large image. The gap is far bigger than on text files, so it probably reflects how much work each library does with that image rather than raw speed. It wasn't investigated, so don't quote this ratio on its own.</li>
+<li><code>load/text-400p/pdfc-core</code> (0.706×): <strong>Parked:</strong> Same reason as the 40-page row: qpdf opens lazily, pdf-common parses everything at once. Needs an API change to fix.</li>
+<li><code>load/text-40p/pdfc-core</code> (0.955×): <strong>Parked:</strong> qpdf only reads the file's index when it opens a PDF and parses each object later, when it's first used. pdf-common builds every object up front. Allocating memory for those objects alone uses most of the time budget, so reaching 1.5x needs a lazy document or names that borrow from the file, which changes the public API.</li>
+<li><code>merge-2x/image-6MiB/pdfc-ops</code> (411×): <strong>Note:</strong> This file is mostly one large image. The gap is far bigger than on text files, so it probably reflects how much work each library does with that image rather than raw speed. It wasn't investigated, so don't quote this ratio on its own.</li>
+<li><code>rotate-90/image-6MiB/pdfc-ops</code> (406×): <strong>Note:</strong> This file is mostly one large image. The gap is far bigger than on text files, so it probably reflects how much work each library does with that image rather than raw speed. It wasn't investigated, so don't quote this ratio on its own.</li>
+<li><code>size-analysis/image-6MiB/pdfc-ops</code> (131×): <strong>Note:</strong> This file is mostly one large image. The gap is far bigger than on text files, so it probably reflects how much work each library does with that image rather than raw speed. It wasn't investigated, so don't quote this ratio on its own.</li>
+<li><code>png-decode/rgb8-photo-interlaced/pdfc-png</code> (1.47×): <strong>Parked:</strong> Right at the line: 1.44-1.60x across three runs, 1.62x the night before. Our time did not grow.</li>
+<li><code>clip-then-fill/pdfc-raster</code> (0.871×): <strong>Parked:</strong> Same path-filling code as the glyph rows; faster code would change output bytes.</li>
+<li><code>fill-glyphs-evenodd/pdfc-raster</code> (0.904×): <strong>Parked:</strong> Same as fill-glyphs-nonzero: exact overlap coverage; faster code would change output bytes.</li>
+<li><code>fill-glyphs-nonzero/pdfc-raster</code> (0.736×): <strong>Parked:</strong> pdf-common computes exact coverage where a glyph's outlines overlap inside a pixel; Skia doesn't. Any real speedup here changes some output bytes, which this work wasn't allowed to do. It needs a decision to accept slightly different pixels.</li>
+<li><code>render/Courier/PDFium/pdfc-render</code> (0.297×): <strong>Note:</strong> Fonts: Liberation Mono stands in for Courier New on Linux, for both engines. <strong>Parked:</strong> Same as the Helvetica page: glyph rasterization dominates.</li>
+<li><code>render/Helvetica/PDFium/pdfc-render</code> (0.331×): <strong>Note:</strong> Fonts: Liberation Sans stands in for Arial on Linux, for both engines. PDFium runs through pypdfium2 in a separate process that times itself. <strong>Parked:</strong> About 60% of the time is rasterizing glyphs in pdfc-raster. Keeping output identical forces about 428 glyph rasterizations per page. A glyph cache kept between pages would help (estimated 0.3x to 0.5x) but adds process-wide state and needs a maintainer decision.</li>
+<li><code>render/Times-Roman/PDFium/pdfc-render</code> (0.301×): <strong>Note:</strong> Fonts: Liberation Serif stands in for Times New Roman on Linux, for both engines. <strong>Parked:</strong> Same as the Helvetica page: glyph rasterization dominates.</li>
+<li><code>render/grid-900/pdfc-render</code> (0.968×): <strong>Parked:</strong> About half of what's left is in pdfc-raster: setting up a blank 2 MB canvas and filling 900 rectangles.</li>
+<li><code>render/images-icc-transparency/pdfc-render</code> (4.53×): <strong>Note:</strong> 4 of 501,000 pixels differ by one level from 0.2.0.</li>
+<li><code>walk/grid-900/pdfc-content</code> (1.12×): <strong>Parked:</strong> Decompressing the page is about a fifth of the work and reading the instructions about half. The next step would be an AVX2 tokenizer, the first unsafe code in pdfc-content, so it was left for a decision. PDFium's number here excludes parsing, which it does when the page loads, before the timer starts.</li>
+<li><code>webp-anim-stream-decode-lossless/8x512/pdfc-webp</code> (1.47×): <strong>Parked:</strong> 1.48-1.51x across runs; each 512x512 frame is too small for the second thread.</li>
+<li><code>webp-anim-stream-decode-lossy/8x512/pdfc-webp</code> (1.1×): <strong>Parked:</strong> Each 512x512 frame is too small for the second thread, and token reading is the bottleneck.</li>
+<li><code>webp-decode-lossless/photo/pdfc-webp</code> (1.78×): <strong>Note:</strong> Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one.</li>
+<li><code>webp-decode-lossless/screen/pdfc-webp</code> (1.74×): <strong>Note:</strong> Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one.</li>
+<li><code>webp-decode-lossy/photo/pdfc-webp</code> (1.43×): <strong>Note:</strong> Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one. <strong>Parked:</strong> 1.11-1.42x even with the second thread. On one thread it is about level with libwebp; the token reader is the bottleneck.</li>
+<li><code>webp-decode-lossy/screen/pdfc-webp</code> (1.41×): <strong>Note:</strong> Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one. <strong>Parked:</strong> Reading the compressed tokens is one long chain of dependent decisions and is now the bottleneck; our token reader costs about the same as libwebp's.</li>
+<li><code>webp-encode-lossless/photo/pdfc-webp</code> (1.02×): <strong>Parked:</strong> The lossless encoder wasn't worked on in this round.</li>
 </ul>
 <h2 id="not-measured-on-this-machine">Not measured on this machine</h2>
 <ul>
-<li>pdf-lib, pptxgenjs, Ghostscript and LibreOffice rows (creation, editing n-up and stamp, pptx, Office): those reference tools weren't installed for this run. They measured 15× to 41,590× on the Mac.</li>
 <li>Indic shaping rows (Bengali, Devanagari, Gujarati, Gurmukhi): they use macOS system fonts.</li>
-<li>PyMuPDF and pdf.js context rows in the reading group.</li>
+<li>LibreOffice is Ubuntu's 24.2.7, not the 26.8.3 that REFERENCES.md names.</li>
 <li>Font pages use Liberation Sans, Serif and Mono in place of Arial, Times New Roman and Courier New, for both engines.</li>
 <li>Fonts for the font and engines groups are the Ubuntu packages (DejaVu Sans 2.37, Inter 4.0); the pinned files named in engines.md weren't available.</li>
+<li>26 rows keep their times from the run of the night before, at <code>d0b475f</code>, because their references were not on the machine any more: the OCR, Office and PDF/UA rows other than <code>ua-create</code>, the rows against pdf-lib, pptxgenjs and Ghostscript, and the three font pages against PDFium.</li>
+<li>The raster rows include the change to blending that was merged together with these tables.</li>
 </ul>
 
 <p class="doc-source"><a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/RESULTS-x86.md">Edit this page on GitHub</a></p>
   </main>
-  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#below-15-31">Below 1.5× (31)</a></li><li><a href="#at-least-15-118">At least 1.5× (118)</a></li><li><a href="#notes-and-reasons">Notes and reasons</a></li><li><a href="#not-measured-on-this-machine">Not measured on this machine</a></li></ul></nav>
+  <nav class="doc-toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#below-15-32">Below 1.5× (32)</a></li><li><a href="#at-least-15-161">At least 1.5× (161)</a></li><li><a href="#notes-and-reasons">Notes and reasons</a></li><li><a href="#not-measured-on-this-machine">Not measured on this machine</a></li></ul></nav>
 </div>
 <footer class="site-footer">
   <div class="wrap">
