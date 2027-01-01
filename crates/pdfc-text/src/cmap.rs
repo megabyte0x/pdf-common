@@ -1,11 +1,11 @@
 //! Character code spaces, Unicode strings and CID assignments.
 use crate::cmaps::EncodingTable;
+use crate::table::{Span, Table, Texts};
 use pdfc_content::{data, invalid};
 use pdfc_core::{
     Error, Object, Result, Stream,
     content::{ContentLimits, parse_program},
 };
-use std::collections::BTreeMap;
 
 type Code = (u8, u32);
 
@@ -31,7 +31,7 @@ impl Codes {
 
     pub(super) fn cid(&self, key: Code) -> Option<u16> {
         match self {
-            Self::Embedded(map) => map.cid.get(&key).copied(),
+            Self::Embedded(map) => map.cid.get(key),
             Self::Predefined(table) => table.cid(key.0, key.1),
         }
     }
@@ -39,8 +39,9 @@ impl Codes {
 #[derive(Default)]
 pub(super) struct Map {
     spaces: Vec<(Code, u32)>,
-    pub unicode: BTreeMap<Code, String>,
-    pub cid: BTreeMap<Code, u16>,
+    unicode: Table<Code, Span>,
+    texts: Texts,
+    cid: Table<Code, u16>,
 }
 fn code(bytes: &[u8]) -> Result<Code> {
     if !(1..=4).contains(&bytes.len()) {
@@ -51,7 +52,7 @@ fn code(bytes: &[u8]) -> Result<Code> {
         bytes.iter().fold(0, |v, &b| v << 8 | u32::from(b)),
     ))
 }
-fn utf16(bytes: &[u8], offset: u32) -> Result<String> {
+fn utf16(bytes: &[u8], offset: u32, texts: &mut Texts) -> Result<Span> {
     if bytes.is_empty() || bytes.len() > 128 || !bytes.len().is_multiple_of(2) {
         return Err(invalid("CMap UTF-16"));
     }
@@ -64,9 +65,27 @@ fn utf16(bytes: &[u8], offset: u32) -> Result<String> {
     *last = last
         .checked_add(u16::try_from(offset).map_err(|_| invalid("Unicode range"))?)
         .ok_or(invalid("Unicode range"))?;
-    String::from_utf16(&words[..end]).map_err(|_| invalid("invalid Unicode"))
+    let add = |out: &mut String| {
+        for decoded in char::decode_utf16(words[..end].iter().copied()) {
+            let Ok(c) = decoded else {
+                return false;
+            };
+            out.push(c);
+        }
+        true
+    };
+    texts.add(add).ok_or(invalid("invalid Unicode"))
 }
 impl Map {
+    /// The Unicode text of a character code.
+    pub(super) fn text(&self, key: Code) -> Option<&str> {
+        Some(self.texts.get(self.unicode.get(key)?))
+    }
+    /// Every mapped code and its text, by ascending code.
+    pub(super) fn mappings(&self) -> impl Iterator<Item = (Code, &str)> {
+        let rows = self.unicode.rows().iter();
+        rows.map(|&(key, span)| (key, self.texts.get(span)))
+    }
     pub(super) fn min_code_len(&self) -> Option<u8> {
         self.spaces.iter().map(|&(start, _)| start.0).min()
     }
@@ -121,6 +140,8 @@ impl Map {
                 map.row(kind, row, entries)?;
             }
         }
+        map.unicode.finish();
+        map.cid.finish();
         Ok(map)
     }
     fn row(&mut self, kind: &[u8], row: &[Object<'_>], entries: &mut u32) -> Result<()> {
@@ -167,7 +188,7 @@ impl Map {
                     .checked_add(i64::from(i))
                     .and_then(|n| u16::try_from(n).ok())
                     .ok_or(invalid("CID"))?;
-                self.cid.insert(key, cid);
+                self.cid.push(key, cid);
             } else {
                 let value = match dest {
                     Object::Array(a) => utf16(
@@ -175,10 +196,11 @@ impl Map {
                             .ok_or(invalid("short bfrange"))?
                             .as_str()?,
                         0,
+                        &mut self.texts,
                     )?,
-                    _ => utf16(dest.as_str()?, i)?,
+                    _ => utf16(dest.as_str()?, i, &mut self.texts)?,
                 };
-                self.unicode.insert(key, value);
+                self.unicode.push(key, value);
             }
         }
         Ok(())

@@ -1,4 +1,5 @@
 //! Positioned text items, lossy decoding diagnostics and basic reading order.
+use crate::reader::Faces;
 use crate::{Lines, MAX_MARK_SPANS, run};
 use pdfc_content::Page;
 use pdfc_core::{Document, Result};
@@ -145,6 +146,14 @@ impl TextContent {
 /// Invalid content, exceeded limits, and (with [`Unmapped::Error`]) the errors of
 /// [`crate::extract_text_with`].
 pub fn text_content(doc: &Document<'_>, page: u32, options: &TextOptions) -> Result<TextContent> {
+    page_content(&Page::new(doc, page)?, &mut Faces::default(), *options)
+}
+
+pub(crate) fn page_content<'a>(
+    page: &Page<'a>,
+    faces: &mut Faces<'a>,
+    options: TextOptions,
+) -> Result<TextContent> {
     let mut lines = Lines {
         text: String::with_capacity(1024),
         previous: None,
@@ -160,7 +169,7 @@ pub fn text_content(doc: &Document<'_>, page: u32, options: &TextOptions) -> Res
         current_font_name: String::new(),
         item_font: None,
     };
-    run(&Page::new(doc, page)?, &mut lines, |l| Some(l))?;
+    run(page, faces, &mut lines, |l| Some(l))?;
     let mut items = lines.items.unwrap_or_default();
     let mut report = lines.report;
     if options.order == ReadingOrder::TopDown {

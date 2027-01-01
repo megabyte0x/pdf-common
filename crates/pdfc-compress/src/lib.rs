@@ -463,8 +463,8 @@ fn placements(pdf: &Document<'_>, dpi: u16) -> Result<BTreeMap<ObjectId, (u32, u
     let mut remaining = MAX_PLACEMENT_OPS;
     let walk_budget = WalkBudget::default();
 
-    for index in 0..count {
-        let page = Page::new(pdf, (index + 1) as u32)?;
+    for &page_id in &page_ids {
+        let page = Page::from_id(pdf, page_id)?;
         let user_unit = f64::from(page.user_unit());
         let mut allow = |_: &Object<'_>| Ok(true);
         page.walk_with(

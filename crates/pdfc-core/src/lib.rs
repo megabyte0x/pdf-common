@@ -110,7 +110,7 @@ pub use encryption::recipients::{
 pub use encryption::write::{EncryptionAlgorithm, EncryptionSettings, Permissions};
 pub use encryption::{DecryptionInfo, PasswordKind};
 pub use error::{Error, Result};
-pub use ids::{IdMap, IdSet};
+pub use ids::{IdMap, IdSet, IdState};
 pub use object::{Object, ObjectId, StringFormat};
 pub use object_writer::ObjectWriter;
 pub use parser::DEFAULT_MAX_NESTING;

@@ -20,7 +20,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 
-use pdfc_core::{Dictionary, Document, IdMap, IdSet, Object, ObjectId};
+use pdfc_core::{Dictionary, Document, IdMap, IdSet, IdState, Object, ObjectId};
 
 use crate::about::{About, opening_destination};
 use crate::doc::{self, page_list};
@@ -183,7 +183,7 @@ impl<'a> PageSubsetter<'a> {
     ) -> Plan<'a> {
         let mut next = PAGES_ID.0 + 1;
         let mut plan = Plan {
-            id_map: IdMap::with_capacity_and_hasher(indices.len() * 4, Default::default()),
+            id_map: IdMap::with_capacity_and_hasher(indices.len() * 4, IdState::default()),
             kids: Vec::with_capacity(indices.len()),
             repeats: Vec::new(),
             order: Vec::new(),

@@ -7,8 +7,8 @@ use common::{array, fixture};
 use pdfc_core::{Dictionary, Document, Object, Stream};
 use pdfc_ops::std14::StandardFont;
 use pdfc_text::{
-    ExtractOptions, ReadingOrder, TextOptions, UNMAPPED_CODES_MAX, Unmapped, extract_text_with,
-    text_content,
+    ExtractOptions, ReadingOrder, TextOptions, TextReader, UNMAPPED_CODES_MAX, Unmapped,
+    extract_text_with, text_content,
 };
 
 fn simple(program: &[u8]) -> Document<'static> {
@@ -422,4 +422,95 @@ fn top_down_baseline_tolerance_and_rotation() {
     let rot_co = text_content(&rotated, 1, &TextOptions::new()).unwrap();
     assert!(!rot_td.report.reordered);
     assert_eq!(rot_td.text(), rot_co.text());
+}
+
+/// Three pages: two share a font, one has none of its own.
+fn three_pages() -> Document<'static> {
+    let mut doc = simple(b"BT /F 12 Tf 10 20 Td (AB) Tj ET");
+    let first = doc.page_ids()[0];
+    let content = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"BT /F 9 Tf 1 2 Td (BA~) Tj ET".to_vec(),
+    ));
+    let mut second = doc.get_dictionary(first).unwrap().clone();
+    second.set("Contents", Object::Reference(content));
+    let mut third = second.clone();
+    third.set("Resources", Dictionary::new());
+    let parent = second.get(b"Parent").unwrap().as_reference().unwrap();
+    let kids = [first, doc.add_object(second), doc.add_object(third)];
+    let node = doc.get_dictionary_mut(parent).unwrap();
+    node.set("Kids", Object::Array(kids.map(Object::Reference).to_vec()));
+    node.set("Count", 3);
+    doc
+}
+
+#[test]
+fn reader_gives_what_the_single_page_functions_give() {
+    let doc = three_pages();
+    let mut reader = TextReader::new(&doc);
+    assert_eq!(reader.page_count(), 3);
+    let replace = TextOptions::new();
+    let strict = TextOptions::new().unmapped(Unmapped::Error);
+    // Twice, so that the second round meets fonts already read, and with
+    // both policies, since a font is read by policy.
+    for page in [1, 2, 3, 0, 4, u32::MAX, 1, 2, 3] {
+        for options in [&replace, &strict] {
+            let one = text_content(&doc, page, options);
+            let many = reader.text_content(page, options);
+            assert_eq!(format!("{one:?}"), format!("{many:?}"), "page {page}");
+        }
+        let one = pdfc_text::extract_text(&doc, page);
+        let many = reader.extract_text(page);
+        assert_eq!(format!("{one:?}"), format!("{many:?}"), "page {page}");
+    }
+    let text = reader.text_content(2, &replace).unwrap().text();
+    assert!(text.starts_with("B\u{FB01}"), "{text:?}");
+    assert!(reader.text_content(3, &replace).is_err());
+}
+
+/// A composite font whose map names `count` codes, as `/F0`, `/F1` and so on.
+fn mapped_fonts(counts: &[u32], program: &[u8]) -> Document<'static> {
+    let (mut doc, _, res) = fixture(program);
+    let mut fonts = Dictionary::new();
+    for (index, count) in counts.iter().enumerate() {
+        let map = format!(
+            "1 begincodespacerange <0000> <ffff> endcodespacerange \
+             1 beginbfrange <0000> <{:04x}> <0041> endbfrange",
+            count - 1
+        );
+        let map = doc.add_object(Stream::new(Dictionary::new(), map.into_bytes()));
+        let descendant = Dictionary::from_iter([("DW", Object::from(500))]);
+        let font = Dictionary::from_iter([
+            ("Subtype", Object::name("Type0")),
+            ("Encoding", Object::name("Identity-H")),
+            (
+                "DescendantFonts",
+                Object::Array(vec![Object::from(descendant)]),
+            ),
+            ("ToUnicode", Object::Reference(map)),
+        ]);
+        fonts.set(format!("F{index}"), font);
+    }
+    doc.get_dictionary_mut(res).unwrap().set("Font", fonts);
+    doc
+}
+
+#[test]
+fn reader_keeps_the_limits_of_one_page() {
+    // Two fonts fit the page's limit and the third passes it by one entry.
+    let program = b"BT /F0 9 Tf <0000> Tj /F1 9 Tf <0001> Tj /F2 9 Tf <0002> Tj ET";
+    let counts = [50_000, 50_000, 31_072];
+    let doc = mapped_fonts(&counts, program);
+    let mut reader = TextReader::new(&doc);
+    for _ in 0..2 {
+        let text = reader.extract_text(1).unwrap();
+        assert_eq!(text, pdfc_text::extract_text(&doc, 1).unwrap());
+    }
+    let doc = mapped_fonts(&[50_000, 50_000, 31_073], program);
+    let mut reader = TextReader::new(&doc);
+    let expected = pdfc_text::extract_text(&doc, 1).unwrap_err().to_string();
+    assert!(expected.contains("font entries"), "{expected}");
+    for _ in 0..3 {
+        assert_eq!(reader.extract_text(1).unwrap_err().to_string(), expected);
+    }
 }

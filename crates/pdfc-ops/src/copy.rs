@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::io::Write;
 
-use pdfc_core::{Dictionary, Document, IdMap, IdSet, Object, ObjectId, ObjectWriter};
+use pdfc_core::{Dictionary, Document, IdMap, IdSet, IdState, Object, ObjectId, ObjectWriter};
 
 use crate::about::{AboutOutput, opening_destination};
 use crate::level::{LevelOutput, NamedUses, SourceLevel, collect_named_uses};
@@ -376,7 +376,7 @@ impl<'a> OutputBuilder<'a> {
         excluded.extend(all_pages.iter().filter(|id| !selected_set.contains(id)));
 
         let mut id_map: IdMap<ObjectId> =
-            IdMap::with_capacity_and_hasher(document.objects.len(), Default::default());
+            IdMap::with_capacity_and_hasher(document.objects.len(), IdState::default());
         let mut queue: VecDeque<ObjectId> = VecDeque::new();
         let mut repeats: Vec<(ObjectId, ObjectId)> = Vec::new();
         for &page_id in selected {
@@ -708,7 +708,7 @@ fn write_error(error: pdfc_core::Error) -> MergeError {
 /// object and cross-reference streams, linearization dictionaries, and
 /// every `/Pages` or `/Catalog` dictionary.
 fn collect_excluded_ids(document: &Document<'_>, page_ids: &[ObjectId]) -> IdSet {
-    let mut excluded = IdSet::with_capacity_and_hasher(page_ids.len() + 16, Default::default());
+    let mut excluded = IdSet::with_capacity_and_hasher(page_ids.len() + 16, IdState::default());
     if let Ok(root_id) = document.trailer.get(b"Root").and_then(Object::as_reference) {
         excluded.insert(root_id);
     }

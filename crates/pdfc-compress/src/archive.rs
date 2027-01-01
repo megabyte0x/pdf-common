@@ -430,8 +430,8 @@ fn archive_pages_with_byte_cap(
         .and_then(|rem| rem.checked_sub(xmp_bytes.len()))
         .ok_or(Error::Limit("archive output bytes"))?;
 
-    for index in 1..=page_ids.len() {
-        let page = Page::new(&src, index as u32)?;
+    for (&page_id, index) in page_ids.iter().zip(1_u32..) {
+        let page = Page::from_id(&src, page_id)?;
         let [l, b, r, t] = page.bounds;
         let unit = f64::from(page.user_unit());
         let (pw, ph) = match page.rotation {
@@ -463,7 +463,7 @@ fn archive_pages_with_byte_cap(
             return Err(Error::Limit("archive pixels"));
         }
 
-        let pixmap = pdfc_render::render_page(&src, index as u32, scale)?;
+        let pixmap = pdfc_render::render_page(&src, index, scale)?;
         let (w, h) = (pixmap.width(), pixmap.height());
         let pixels = u64::from(w) * u64::from(h);
         if pixels > MAX_IMAGE_PIXELS {
@@ -4780,7 +4780,7 @@ impl Inspector<'_> {
             {
                 continue;
             }
-            let page = match Page::new(self.pdf, page_num as u32) {
+            let page = match Page::from_id(self.pdf, page_ids[page_num - 1]) {
                 Ok(p) => p,
                 Err(pdfc_core::Error::Limit(what)) => return Err(Error::Limit(what)),
                 Err(err) => {

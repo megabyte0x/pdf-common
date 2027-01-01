@@ -15,7 +15,7 @@
 
 use std::fmt;
 
-use pdfc_core::{Dictionary, Document, IdSet, Object, ObjectId};
+use pdfc_core::{Dictionary, Document, IdSet, IdState, Object, ObjectId};
 
 use crate::support::object_accounting_is_complete;
 
@@ -144,7 +144,7 @@ pub fn analyze_document(document: &Document<'_>) -> Result<SizeAnalysis, SizeErr
 
 /// The streams named by the `/Contents` of `pages`.
 fn page_content_streams(document: &Document<'_>, pages: &[ObjectId]) -> IdSet {
-    let mut page_streams = IdSet::with_capacity_and_hasher(pages.len(), Default::default());
+    let mut page_streams = IdSet::with_capacity_and_hasher(pages.len(), IdState::default());
     for page_id in pages {
         let Some(Object::Dictionary(page)) = document.objects.get(page_id) else {
             continue;

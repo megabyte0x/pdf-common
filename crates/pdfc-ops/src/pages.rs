@@ -22,7 +22,7 @@
 
 use std::collections::HashSet;
 
-use pdfc_core::{Dictionary, Document, IdSet, Object, ObjectId, Stream};
+use pdfc_core::{Dictionary, Document, IdSet, IdState, Object, ObjectId, Stream};
 
 use crate::about;
 use crate::doc::{
@@ -117,7 +117,7 @@ fn place_pages(
     current: &[ObjectId],
     pages: &[PageSource],
 ) -> OpsResult<Vec<ObjectId>> {
-    let mut used: IdSet = IdSet::with_capacity_and_hasher(pages.len(), Default::default());
+    let mut used: IdSet = IdSet::with_capacity_and_hasher(pages.len(), IdState::default());
     let mut kids = Vec::with_capacity(pages.len());
     let mut blank_content = None;
     for source in pages {

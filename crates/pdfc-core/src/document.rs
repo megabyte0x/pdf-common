@@ -1,12 +1,13 @@
 //! The in-memory document.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use crate::dictionary::Dictionary;
 use crate::encryption::integrity::{self, Integrity, IntegrityState};
 use crate::encryption::recipients::{self, KeyDecrypter};
 use crate::encryption::{DecryptionInfo, SecurityHandler};
 use crate::error::{Error, Result};
+use crate::ids::{IdSet, IdState};
 use crate::object::{Object, ObjectId};
 use crate::reader::{LoadOptions, Loader};
 use crate::xref::{Xref, XrefRecovery};
@@ -520,7 +521,7 @@ impl<'a> Document<'a> {
             return pages;
         };
         // Sized up front: rehashing dominated the walk of large trees.
-        let mut visited = HashSet::with_capacity(self.objects.len());
+        let mut visited = IdSet::with_capacity_and_hasher(self.objects.len(), IdState::default());
         // Each stack frame: (kids of a node, next index, depth of the kids).
         let mut stack: Vec<(&[Object<'a>], usize, usize)> = Vec::new();
         self.visit_page_node(root, 0, &mut visited, &mut stack, &mut pages);
@@ -547,7 +548,7 @@ impl<'a> Document<'a> {
         &'s self,
         id: ObjectId,
         depth: usize,
-        visited: &mut HashSet<ObjectId>,
+        visited: &mut IdSet,
         stack: &mut Vec<(&'s [Object<'a>], usize, usize)>,
         pages: &mut Vec<ObjectId>,
     ) {

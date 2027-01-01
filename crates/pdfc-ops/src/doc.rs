@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use pdfc_core::{
-    Dictionary, Document, IdMap, IdSet, MAX_PAGE_TREE_DEPTH, Object, ObjectId, Stream,
+    Dictionary, Document, IdMap, IdSet, IdState, MAX_PAGE_TREE_DEPTH, Object, ObjectId, Stream,
 };
 
 use crate::error::{OpsError, OpsResult, invalid};
@@ -762,7 +762,7 @@ pub fn remove_unused_objects(document: &mut Document<'_>) -> usize {
 
 /// Ids reachable from the trailer (excluding cross-reference layout keys).
 pub(crate) fn reachable_objects(document: &Document<'_>) -> IdSet {
-    let mut reachable = IdSet::with_capacity_and_hasher(document.objects.len(), Default::default());
+    let mut reachable = IdSet::with_capacity_and_hasher(document.objects.len(), IdState::default());
     let mut pending: Vec<&Object<'_>> = Vec::new();
     for (key, value) in document.trailer.iter() {
         if !matches!(key, b"Prev" | b"XRefStm" | b"Size") {

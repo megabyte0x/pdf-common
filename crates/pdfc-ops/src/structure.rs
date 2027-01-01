@@ -13,7 +13,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
-use pdfc_core::{Dictionary, Document, IdMap, IdSet, Object, ObjectId, StringFormat};
+use pdfc_core::{Dictionary, Document, IdMap, IdSet, IdState, Object, ObjectId, StringFormat};
 
 use crate::merge::MergeError;
 use crate::metadata::xml_escape;
@@ -355,7 +355,7 @@ pub(crate) fn walk_elements(
 ) -> Result<(Vec<Node>, IdMap<usize>), MergeError> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut index_of: IdMap<usize> =
-        IdMap::with_capacity_and_hasher(document.objects.len(), Default::default());
+        IdMap::with_capacity_and_hasher(document.objects.len(), IdState::default());
     let mut stack: Vec<(ObjectId, Option<usize>, usize)> = Vec::new();
     for (position, kid) in kids_of(document, tree).iter().enumerate().rev() {
         if let Kid::Element(id) = classify_kid(document, kid, None)? {
