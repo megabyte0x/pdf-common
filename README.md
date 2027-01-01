@@ -31,6 +31,8 @@ cargo add pdfc --features pdf,images
 
 A group also brings in the crates it's built on. For example, `read` needs the image and font crates to draw pages.
 
+**From Python:** the [`pdfc` package](docs/PYTHON.md) merges, splits, encrypts, reads, draws, compresses and OCRs PDFs and converts Office files, in one wheel with nothing else to install. It is not on PyPI yet.
+
 ## Crates
 
 | Crate | Reference or use | What it covers today |

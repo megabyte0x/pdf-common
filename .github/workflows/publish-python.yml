@@ -1,0 +1,101 @@
+name: Publish Python package
+
+# Uploads the wheels of `pdfc` to PyPI when a GitHub release is published.
+# Until the repository variable PUBLISH_TO_PYPI is `true`, a release skips
+# this. docs/RELEASING.md has the one-time setup.
+#
+# Safe to run again: a wheel that is already on PyPI is skipped.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Rehearse only: build and test every wheel, upload nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-python
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+      upload: ${{ steps.decide.outputs.upload }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Decide what to do
+        id: decide
+        env:
+          SET_UP: ${{ vars.PUBLISH_TO_PYPI == 'true' }}
+          REHEARSE: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          if [ "$REHEARSE" = true ]; then
+            python3 scripts/check-python-package.py
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "upload=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$SET_UP" != true ]; then
+            echo "::notice::Nothing was uploaded to PyPI: the repository variable PUBLISH_TO_PYPI is not 'true'. See docs/RELEASING.md."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "upload=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::This commit is not on main. Nothing was uploaded."
+            exit 1
+          fi
+          python3 scripts/check-python-package.py --tag "$RELEASE_TAG"
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          echo "upload=true" >> "$GITHUB_OUTPUT"
+
+  wheels:
+    name: Wheels
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/python.yml
+
+  upload:
+    name: Upload to PyPI
+    needs: [check, wheels]
+    if: needs.check.outputs.upload == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pdfc/
+    # PyPI trusts this workflow in this environment, so there is no token to
+    # keep. Only this job may ask for that, and it runs nothing of ours.
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - name: All five wheels are here
+        run: |
+          ls -l dist
+          test "$(ls dist/*.whl | wc -l)" -eq 5
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist
+          skip-existing: true

@@ -136,7 +136,7 @@
 </tr>
 <tr>
 <td>pdfc-view</td>
-<td>No unsafe code. Cap output at 32,768 px/side, decoded contents at 2 GiB, decoded images at 3 GiB, 32 filters per stream, 40M edge segments, 2M dashes, 65,536 operands and 200 nested forms. A batch holds at most 400,000 items or 6M points, and two batches wait at once. Fonts cap 64 MiB each and 1 GiB per document, 2^19 steps per glyph and 2^28 per font; TrueType hinting caps 2^16 steps per glyph. PostScript functions cap 24M operators and 20M steps. Object streams cap 256 MiB each and share a 3 GiB cache. Painters return to the document with buffers of at most 2^17 entries. Callers choose the time limit; without one a hostile page can take minutes.</td>
+<td>No unsafe code. Cap output at 32,768 px/side, decoded contents at 2 GiB, decoded images at 3 GiB, 32 filters per stream, 40M edge segments, 2M dashes, 65,536 operands and 1,000 nested forms, which the 32 MiB stack of the reading threads holds. A batch holds at most 400,000 items or 6M points, and two batches wait at once. Fonts cap 64 MiB each and 1 GiB per document, 2^19 steps per glyph and 2^28 per font; TrueType hinting caps 2^16 steps per glyph. PostScript functions cap 24M operators and 20M steps. Object streams cap 256 MiB each and share a 3 GiB cache. Painters return to the document with buffers of at most 2^17 entries. Callers choose the time limit; without one a hostile page can take minutes.</td>
 </tr>
 <tr>
 <td>pdfc-build</td>

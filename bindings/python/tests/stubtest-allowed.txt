@@ -1,0 +1,3 @@
+pdfc._pdfc.__all__
+# Only in the debug wheel, for a test.
+pdfc._pdfc.panic

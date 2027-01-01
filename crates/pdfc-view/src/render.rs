@@ -58,8 +58,11 @@ const BATCH_WORK_STEP: usize = 1000;
 const BATCH_WORK_ENOUGH: usize = 200_000;
 /// With fewer runs of items than this, small shapes are worked out one by one.
 const SMALL_RUNS_MIN: usize = 2;
-/// Stack of the threads: contents nest inside one another.
+/// Stack of the threads.
 const STACK_BYTES: usize = 8 << 20;
+/// Stack of a thread that reads pages. `interp` stops at contents 1,000 deep,
+/// which takes up to 12 MiB, and up to 24 MiB in a debug build.
+const READ_STACK_BYTES: usize = 32 << 20;
 
 /// How to draw a page.
 #[derive(Clone, Copy, Debug, Default)]
@@ -664,7 +667,9 @@ impl Document {
         }
         std::thread::scope(|s| {
             for _ in 0..threads.min(pages.len()) {
-                let _ = start("page").spawn_scoped(s, work);
+                let _ = start("page")
+                    .stack_size(READ_STACK_BYTES)
+                    .spawn_scoped(s, work);
             }
         });
     }
@@ -984,7 +989,9 @@ impl Document {
                 let read = std::panic::AssertUnwindSafe(read);
                 return std::panic::catch_unwind(read).unwrap_or(false);
             }
-            let reader = start("read").spawn_scoped(s, read);
+            let reader = start("read")
+                .stack_size(READ_STACK_BYTES)
+                .spawn_scoped(s, read);
             for _ in 1..threads {
                 let _ = start("paint").spawn_scoped(s, || stage.serve(&mut hire().painter));
             }
