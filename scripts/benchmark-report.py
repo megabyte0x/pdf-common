@@ -196,7 +196,9 @@ def results_md(rows, meta):
     notes = sorted((r for r in rows if r["parked"] or r["note"]), key=lambda r: (r["bench"], r["id"]))
     if notes:
         lines += ["## Notes and reasons", "",
-                  "Read these before quoting a row. **Parked** rows are under 1.5× and aren't being worked on until something changes.", ""]
+                  "Read these before quoting a row."
+                  + (" **Parked** rows are under 1.5× and aren't being worked on until something changes."
+                     if any(r["parked"] and r["ratio"] < GOAL for r in notes) else ""), ""]
         for r in notes:
             text = " ".join(t for t in ((f"**Note:** {r['note']}" if r["note"] else ""),
                                         (f"**Parked:** {r['parked']}" if r["parked"] and r["ratio"] < GOAL else "")) if t)

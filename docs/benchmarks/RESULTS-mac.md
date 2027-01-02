@@ -185,7 +185,7 @@ Speedup is the reference's median time divided by ours. **Runs** is how many ful
 
 ## Notes and reasons
 
-Read these before quoting a row. **Parked** rows are under 1.5× and aren't being worked on until something changes.
+Read these before quoting a row.
 
 - `compress/at-dpi/pdfc-compress` (15.6×): **Note:** The time of Ghostscript includes starting the program.
 - `compress/downsample/pdfc-compress` (21.8×): **Note:** The time of Ghostscript includes starting the program.
