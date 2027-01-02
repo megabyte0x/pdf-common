@@ -10,7 +10,15 @@ Speedup = reference time ÷ pdf-common time. The target is 1.5×. Tables: [RESUL
 
 ![Speedup per race in 0.1.0 and now](x86-rows.svg)
 
-## Apple M2 Pro, macOS arm64 (2026-12-15, code before this round)
+## Apple M2 Pro, macOS arm64 (2027-01-02, 0.2.1)
+
+On battery. Tables, and what wasn't measured: [RESULTS-mac.md](RESULTS-mac.md).
+
+![Races won by at least 1.5x on an Apple M2 Pro, in December and in 0.2.1](mac-overview.svg)
+
+![Speedup per race in December and in 0.2.1](mac-rows.svg)
+
+## Apple M2 Pro, macOS arm64 (2026-12-15, before 0.1.0)
 
 ### Speed against reference libraries
 
@@ -35,7 +43,7 @@ WebAssembly shows linear memory capacity in a fresh instance per size, including
 
 ## Regenerate
 
-For the x86 charts and tables, run `python3 scripts/benchmark-report.py x86`, with `--site` for the site's race data too (see [../BENCHMARKS.md](../BENCHMARKS.md#run-it-yourself)). The Apple charts are a record of the 2026-12-15 run. A new Mac run goes through the same script.
+For the x86 charts and tables, run `python3 scripts/benchmark-report.py x86` (see [../BENCHMARKS.md](../BENCHMARKS.md#run-it-yourself)). For the Mac, run `scripts/bench-mac.py`, copy `mac-after.json` from `target/bench-mac/results/` to `data/`, and run `python3 scripts/benchmark-report.py mac --site`: the site shows the Mac's races, and the Intel-only ones beside them. The charts of 2026-12-15 are a record.
 
 To measure peak heap again:
 

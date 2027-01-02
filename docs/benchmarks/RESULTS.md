@@ -1,6 +1,6 @@
-# Apple M2 Pro results (before the December 23 round)
+# Apple M2 Pro results of December 15 (before 0.1.0)
 
-These are from 2026-12-15, before the x86 speed-up round. For the current code on Intel x86-64, see [RESULTS-x86.md](RESULTS-x86.md); the Apple numbers need a new run on a Mac to include that work.
+These are a record of 2026-12-15. For the current code, see [RESULTS-mac.md](RESULTS-mac.md) for the same Mac and [RESULTS-x86.md](RESULTS-x86.md) for Intel x86-64.
 
 Apple M2 Pro, macOS 27.2.1 arm64, Rust 1.100.1, `main` at `8e442f6` (`png`, `encoding`, and `http` refreshed after PRs #27, #28, and #29; all other groups from `27111d0`), built with `--features industry-refs`. Measured on 2026-12-15.
 

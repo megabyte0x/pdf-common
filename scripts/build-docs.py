@@ -38,7 +38,7 @@ PAGES = [
     ("Benchmarks", [
         ("BENCHMARKS.md", "benchmarks", "In plain words"),
         ("benchmarks/RESULTS-x86.md", "results-intel", "Intel results"),
-        ("benchmarks/RESULTS.md", "results-apple", "Apple M2 Pro results"),
+        ("benchmarks/RESULTS-mac.md", "results-apple", "Apple M2 Pro results"),
         ("benchmarks/engines.md", "results-engines", "PDF engine results"),
         ("benchmarks/UPSTREAM.md", "upstream", "On the references' own tests"),
         ("benchmarks/REFERENCES.md", "references", "What we race against"),
@@ -48,7 +48,7 @@ PAGES = [
 SLUGS = {(DOCS / src).resolve(): slug for _, pages in PAGES for src, slug, _ in pages}
 TITLES = {slug: title for _, pages in PAGES for _, slug, title in pages} | {"benchmarks": "Benchmarks, in plain words"}
 # The heading in this file is a full machine description; the page moves it into its first line.
-SHORT_TITLES = {"results-intel": "Intel Xeon results"}
+SHORT_TITLES = {"results-intel": "Intel Xeon results", "results-apple": "Apple M2 Pro results"}
 
 THEME = """<script>
 (() => {

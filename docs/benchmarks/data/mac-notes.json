@@ -1,0 +1,116 @@
+{
+ "hash-4MB/sha1/pdfc-crypto": {
+  "note": "OpenSSL uses the SHA-1 instructions of the chip. pdf-common has them for Intel and AMD chips only, so the plain code runs here."
+ },
+ "hash-4MB/sha3-256/pdfc-crypto": {
+  "note": "OpenSSL has code for the SHA-3 instructions of Apple chips; pdf-common has only plain code."
+ },
+ "hash-4MB/md5/pdfc-crypto": {
+  "note": "A message is one long chain in which each step waits for the one before, so both sides are close to the limit of the chip."
+ },
+ "hash-4MB/sha256/pdfc-crypto": {
+  "note": "Both sides use the SHA instructions of the chip."
+ },
+ "hash-4MB/sha512/pdfc-crypto": {
+  "note": "Both sides use the SHA instructions of the chip."
+ },
+ "signature-verify/rsa2048-pkcs1/pdfc-crypto": {
+  "note": "Our fast path for this needs AVX-512, which only some Intel and AMD chips have. On Apple chips the plain code runs."
+ },
+ "signature-verify/rsa2048-pss/pdfc-crypto": {
+  "note": "Our fast path for this needs AVX-512, which only some Intel and AMD chips have. On Apple chips the plain code runs."
+ },
+ "signature-verify/ecdsa-p256/pdfc-crypto": {
+  "note": "Our fast path for this needs AVX-512, which only some Intel and AMD chips have. On Apple chips the plain code runs."
+ },
+ "text-string-decode/utf8/pdfc-encoding": {
+  "note": "Our fast path for this needs AVX-512, which only some Intel and AMD chips have. On Apple chips the plain code runs."
+ },
+ "text-string-decode/utf16be/pdfc-encoding": {
+  "note": "Our fast path for this needs AVX-512, which only some Intel and AMD chips have. On Apple chips the plain code runs."
+ },
+ "text-string-decode/pdfdoc/pdfc-encoding": {
+  "note": "encoding_rs has no PDFDocEncoding, so it decodes windows-1252 here, which is nearly the same table."
+ },
+ "ocr-page-14px-sans/pdfc-ocr": {
+  "note": "Our fast path for this is for Intel and AMD chips. Apple chips still run the plain code, and Tesseract has its own for them."
+ },
+ "ocr-page-14px-sans-lexicon/pdfc-ocr": {
+  "note": "Our fast path for this is for Intel and AMD chips. Apple chips still run the plain code, and Tesseract has its own for them."
+ },
+ "ocr-page-14px-sans-orientation-cw90/pdfc-ocr": {
+  "note": "Our fast path for this is for Intel and AMD chips. Apple chips still run the plain code, and Tesseract has its own for them."
+ },
+ "office/docx/pdfc-office": {
+  "note": "LibreOffice starts a whole office program for each file, and its layout engine does far more. Don't quote this ratio."
+ },
+ "office/xlsx/pdfc-office": {
+  "note": "LibreOffice starts a whole office program for each file, and its layout engine does far more. Don't quote this ratio."
+ },
+ "office/pptx/pdfc-office": {
+  "note": "LibreOffice starts a whole office program for each file, and its layout engine does far more. Don't quote this ratio."
+ },
+ "load/image-6MiB/pdfc-core": {
+  "note": "This file is mostly one large image. The gap probably reflects how much work each library does with that image rather than raw speed, and wasn't investigated, so don't quote this ratio on its own."
+ },
+ "merge-2x/image-6MiB/pdfc-ops": {
+  "note": "This file is mostly one large image. The gap probably reflects how much work each library does with that image rather than raw speed, and wasn't investigated, so don't quote this ratio on its own."
+ },
+ "rotate-90/image-6MiB/pdfc-ops": {
+  "note": "This file is mostly one large image. The gap probably reflects how much work each library does with that image rather than raw speed, and wasn't investigated, so don't quote this ratio on its own."
+ },
+ "size-analysis/image-6MiB/pdfc-ops": {
+  "note": "This file is mostly one large image. The gap probably reflects how much work each library does with that image rather than raw speed, and wasn't investigated, so don't quote this ratio on its own."
+ },
+ "load/text-40p/pdfc-core": {
+  "note": "qpdf only reads the file's index when it opens a PDF and parses each object when it's first used. pdf-common reads every object at once."
+ },
+ "load/text-400p/pdfc-core": {
+  "note": "qpdf only reads the file's index when it opens a PDF and parses each object when it's first used. pdf-common reads every object at once."
+ },
+ "load-encrypted/aes128-text-400p/pdfc-core": {
+  "note": "qpdf only reads the file's index when it opens a PDF and parses each object when it's first used. pdf-common reads every object at once."
+ },
+ "load-encrypted/rc4-128-text-400p/pdfc-core": {
+  "note": "qpdf only reads the file's index when it opens a PDF and parses each object when it's first used. pdf-common reads every object at once."
+ },
+ "fill-glyphs-nonzero/pdfc-raster": {
+  "note": "pdf-common works out exactly how much of a pixel is covered where outlines overlap; Skia doesn't. Faster code would change some pixels."
+ },
+ "fill-glyphs-evenodd/pdfc-raster": {
+  "note": "pdf-common works out exactly how much of a pixel is covered where outlines overlap; Skia doesn't. Faster code would change some pixels."
+ },
+ "clip-then-fill/pdfc-raster": {
+  "note": "pdf-common works out exactly how much of a pixel is covered where outlines overlap; Skia doesn't. Faster code would change some pixels."
+ },
+ "jpeg-decode-baseline-420/pdfc-jpeg": {
+  "note": "pdf-common decodes large images on several cores by default; libjpeg-turbo uses one."
+ },
+ "jpeg-decode-progressive-420/pdfc-jpeg": {
+  "note": "Decodes different parts of a progressive file on several cores; libjpeg-turbo uses one."
+ },
+ "webp-decode-lossy/photo/pdfc-webp": {
+  "note": "Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one."
+ },
+ "webp-decode-lossy/screen/pdfc-webp": {
+  "note": "Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one."
+ },
+ "webp-decode-lossless/photo/pdfc-webp": {
+  "note": "Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one."
+ },
+ "webp-decode-lossless/screen/pdfc-webp": {
+  "note": "Uses two threads for frames of half a megapixel or more; libwebp's simple API uses one."
+ },
+ "compress/downsample/pdfc-compress": {
+  "note": "The time of Ghostscript includes starting the program."
+ },
+ "compress/at-dpi/pdfc-compress": {
+  "note": "The time of Ghostscript includes starting the program."
+ },
+ "walk/grid-900/pdfc-content": {
+  "note": "PDFium's number leaves out parsing, which it does when the page loads, before the timer starts."
+ },
+ "signature-verify/ed25519/pdfc-crypto": {
+  "note": "On the Intel server the Rust crate ed25519-dalek is about 1.1× as fast as us. It wasn't raced here."
+ }
+}

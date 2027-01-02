@@ -4,6 +4,8 @@ pdf-common rebuilds the libraries that PDF software depends on, in Rust, with no
 
 The goal for every crate is **1.5× faster** than that library, which means doing the same work in two-thirds of the time or less.
 
+![Races won by at least 1.5x on an Apple M2 Pro, in December and in 0.2.1](benchmarks/mac-overview.svg)
+
 ![Races won by at least 1.5x on Intel x86-64, in 0.1.0 and now](benchmarks/x86-overview.svg)
 
 ## Where things stand
@@ -11,17 +13,21 @@ The goal for every crate is **1.5× faster** than that library, which means doin
 | Machine | Code | Races at 1.5× or better | Details |
 | --- | --- | --- | --- |
 | Intel Xeon, 4 vCPUs, Linux (x86-64) | `main` `6110ff6`, 2027-01-01 | **161 of 193** | [RESULTS-x86.md](benchmarks/RESULTS-x86.md) |
-| Apple M2 Pro, macOS (arm64) | older still, 2026-12-15 | 109 of 163 | [RESULTS.md](benchmarks/RESULTS.md) |
+| Apple M2 Pro, macOS (arm64), on battery | 0.2.1, `cfe394c`, 2027-01-02 | **128 of 169** | [RESULTS-mac.md](benchmarks/RESULTS-mac.md) |
 
-**What changed on January 1:** the night before, 145 of the same 193 races reached 1.5×. A day of work went into the races that had fallen or started below the line since the run of 2026-12-23. 17 of those 21 reach it now: checking signatures, short text strings, ICC table profiles, a PNG screenshot, blending, a small tagged report and a page of ICC pictures. SHA-1, SHA-3 and files encrypted with AES-128 or RC4 got 1.7 to 4.5 times as fast and stay below. One PNG race at the line fell to 1.47×, with our own time unchanged or better. Of the 149 races of December, 121 reach 1.5× now (118 then, on another Xeon).
+**On Intel:** of the 193 races, 179 are faster than the reference and 14 are slower or level.
 
-Of the 193 races, 179 are faster than the reference and 14 are slower or level.
+**On Apple chips:** of the 169 races, 150 are faster than the reference and 19 are slower or level. Of the 147 races that also ran on this Mac on December 15, 117 reach 1.5× now (99 then). The slowest are SHA-1 hashes, reading scans and checking RSA signatures: pdf-common has fast code for Intel and AMD chips there, and none for Apple's yet. The Mac ran on battery, and a few libraries weren't installed, so the races against them are missing, slow ones included. [RESULTS-mac.md](benchmarks/RESULTS-mac.md) names them.
+
+**0.2.1 against 0.2.0 on the same Mac:** over 234 jobs, 0.2.1 is 8% faster on average. Seven are 4 to 8% slower: five color conversions through Lab and table profiles (`lab/d50`, `icc-lut`, `icc-cmyk`), unpacking a text stream and decoding short UTF-8 strings.
+
+**What changed on Intel on January 1:** the night before, 145 of the same 193 races reached 1.5×. A day of work went into the races that had fallen or started below the line since the run of 2026-12-23. 17 of those 21 reach it now: checking signatures, short text strings, ICC table profiles, a PNG screenshot, blending, a small tagged report and a page of ICC pictures. SHA-1, SHA-3 and files encrypted with AES-128 or RC4 got 1.7 to 4.5 times as fast and stay below. One PNG race at the line fell to 1.47×, with our own time unchanged or better. Of the 149 races of December, 121 reach 1.5× now (118 then, on another Xeon).
 
 **On real files:** `pdfc-view` and the other whole-file jobs are raced on 612 real PDFs in [UPSTREAM.md](benchmarks/UPSTREAM.md#whole-jobs-on-real-pdfs), which also says how many files each tool gets right.
 
-The two machines run different processors and partly different references, so their numbers aren't directly comparable. Many of the speed-ups use Intel vector instructions, and the Apple code paths have changed since; those numbers need a fresh run on a Mac.
+The two machines run different processors and partly different references, so their numbers aren't directly comparable. Many of the speed-ups use Intel vector instructions.
 
-Every race that is still under 1.5× is listed in [RESULTS-x86.md](benchmarks/RESULTS-x86.md), with a note on why where we know.
+Every race that is still under 1.5× is listed in [RESULTS-x86.md](benchmarks/RESULTS-x86.md) and [RESULTS-mac.md](benchmarks/RESULTS-mac.md), with a note on why where we know.
 
 ## How to read a number
 
@@ -31,7 +37,7 @@ Every race that is still under 1.5× is listed in [RESULTS-x86.md](benchmarks/RE
 - **1×** means a tie.
 - **0.5×** means pdf-common took twice as long.
 
-Each race is one job (for example "decode this 4 MB PNG") run by both libraries on the same input. The chart below shows every race that was under 1.5× in 0.1.0 or is now: the orange dot is 0.1.0, the blue dot is now, both on the same machine.
+Each race is one job (for example "decode this 4 MB PNG") run by both libraries on the same input. The chart below shows every race on the Intel machine that was under 1.5× in 0.1.0 or is now: the orange dot is 0.1.0, the blue dot is now.
 
 ![Speedup per race in 0.1.0 and now](benchmarks/x86-rows.svg)
 
@@ -71,7 +77,14 @@ cargo bench --locked -p pdfc-bench --features industry-refs --bench png   # one 
 
 Optional extras: `tesseract` on `PATH` and `PDFC_OCR_MODEL` for OCR; `PDFC_FONT_DIR` with Arial, Times New Roman and Courier New (or metric-compatible stand-ins) for the font pages; Python with pypdfium2 for the PDFium font-page reference; Node with pdf-lib and pptxgenjs, Ghostscript and LibreOffice for the creation and Office rows. Missing references are skipped and reported.
 
-To rebuild the tables and charts from your own runs (add `--site` for the site's race data):
+On a Mac with Apple silicon, one script does all of this with the libraries that Homebrew has installed, and compares with the release before:
+
+```sh
+python3 scripts/bench-mac.py --check   # what is there and what is missing
+python3 scripts/bench-mac.py           # the whole run, about three hours
+```
+
+To rebuild the tables and charts from your own runs (the site's race data comes from `benchmark-report.py mac --site`):
 
 ```sh
 mkdir -p run1 && cargo bench ... --bench <group> > run1/<group>.log   # one log per group
