@@ -165,7 +165,7 @@
       `On ${esc(D.meta.in_words)}, pdfc was faster in ${won} of ${here.length} races, and at least ${GOAL} times as fast in ${met} of them. ` +
       `It was slower in ${n((v) => v < 1)}.` +
       (o ? ` On ${esc(o.in_words)} it was faster in ${o.faster} of ${o.races}, and at least ${GOAL} times as fast in ${o.met}.` : "") +
-      ` Its weakest part is <span class="nb">${esc(weak)}</span>, at ${x2(at)} the speed of ${D.crates[weak].replaces}.`;
+      ` The weakest part of pdfc is <span class="nb">${esc(weak)}</span>, at ${x2(at)} the speed of ${D.crates[weak].replaces}.`;
   }
   // Every place that says where and when the races ran.
   document.querySelectorAll("[data-measured]").forEach((el) => (el.textContent = `on ${D.meta.in_words}, ${D.meta.when}`));
@@ -181,7 +181,7 @@
     const narrow = innerWidth < 700;
     const W = narrow ? 480 : 1240, H = narrow ? 320 : 262, padL = 8, padR = 14, top = 6, bot = 40;
     const midY = top + (H - top - bot) / 2;
-    const lo = 0.24, hi = 60;
+    const lo = 0.17, hi = 60;
     const X = (v) =>
       padL + ((W - padL - padR) * (Math.log10(Math.min(Math.max(v, lo), hi)) - Math.log10(lo))) /
         (Math.log10(hi) - Math.log10(lo));
@@ -280,7 +280,7 @@
 
   // ---------- one line per crate ----------
   function drawCards() {
-    const lo = 0.24, hi = 60, W = 300;
+    const lo = 0.17, hi = 60, W = 300;
     const X = (v) => 6 + ((W - 12) * (Math.log10(Math.min(Math.max(v, lo), hi)) - Math.log10(lo))) / (Math.log10(hi) - Math.log10(lo));
     const names = Object.keys(D.crates).filter((n) => rows.some((r) => r.crate === n));
     const order = [...new Set(names.map(crateGroup))];
@@ -413,7 +413,7 @@
   function drawChart(vis) {
     const box = $("#race-chart");
     if (!vis.length) return empty(box);
-    const lo = 0.24, hi = 60;
+    const lo = 0.17, hi = 60;
     const X = (v) => (100 * (Math.log10(Math.min(Math.max(v, lo), hi)) - Math.log10(lo))) / (Math.log10(hi) - Math.log10(lo));
     const one = X(1);
     const over = (r) => (r.ratio > hi ? " over" : "");
