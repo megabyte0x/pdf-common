@@ -1,6 +1,8 @@
 {
  "platform": "Intel Xeon @ 2.30 GHz (family 6 model 167; AVX-512, VNNI, SHA, VAES), 4 vCPUs in a cloud VM, 15 GB RAM, Ubuntu 24.04, x86-64",
  "short": "Intel Xeon at 2.30 GHz, 4 vCPUs, Linux x86-64",
+ "in_words": "an Intel Xeon server",
+ "when": "January 2027",
  "date": "2027-01-01",
  "commit": "6110ff6",
  "label": "Now",

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Every race · pdf-common</title>
-<meta name="description" content="All 149 pdf-common benchmark races against PDFium, qpdf, Skia, FreeType and other C and C++ libraries, to filter and sort.">
+<meta name="description" content="Every pdf-common benchmark race against PDFium, qpdf, Skia, FreeType and other C and C++ libraries, to filter and sort.">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='7' y='6' width='18' height='20' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3Cline x1='11' y1='14' x2='21' y2='14' stroke='%2300ff00' stroke-width='2'/%3E%3Cline x1='11' y1='19' x2='17' y2='19' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
 <script>
 (() => {
@@ -44,7 +44,7 @@
 <main class="wrap" id="main">
   <header class="page-head">
     <h1 id="race-title">Every race</h1>
-    <p>pdfc against the libraries it can stand in for, one job at a time. Measured on one Intel Xeon server on 23 and 24 December 2026. <a href="docs/benchmarks.html">How a race is run</a></p>
+    <p>pdfc against the libraries it can stand in for, one job at a time. Measured <span data-measured></span>. <span data-elsewhere></span><a href="docs/benchmarks.html">How a race is run</a></p>
   </header>
 
   <section id="benchmarks" aria-labelledby="race-title">
@@ -58,7 +58,7 @@
           <option value="mid">A little faster (1 to 1.5&times;)</option>
           <option value="slower">Slower than the other</option>
           <option value="below">Under 1.5&times;</option>
-          <option value="moved">Passed 1.5&times; after tuning</option>
+          <option value="moved">Passed 1.5&times; since December</option>
         </select>
         <select id="sort-select" class="ctrl-in" aria-label="Order">
           <option value="crate">By part</option>

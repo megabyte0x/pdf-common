@@ -35,7 +35,7 @@ So for work that keeps a CPU busy, a call that takes half as long costs half as 
 
 Apple's energy guide for iOS says: "CPU usage is expensive. As more CPU is used, more power draw occurs, more energy is used, and the device's battery drains faster." Its table puts a fully busy CPU at about **10× the power draw of idle**, and it recommends finishing work so the processor can return to idle sooner ([Apple Energy Efficiency Guide for iOS Apps](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/FundamentalConcepts.html)).
 
-That means less CPU time per job generally means less battery used. **We have not measured battery use**, and the Apple guide gives no per-app figure, so we don't put a percentage on it. Note also that these results are from an Intel chip; the Apple Silicon results ([RESULTS.md](benchmarks/RESULTS.md)) are from older code and still need a re-run.
+That means less CPU time per job generally means less battery used. **We have not measured battery use**, and the Apple guide gives no per-app figure, so we don't put a percentage on it. Note also that these results are from an Intel chip; on an Apple M2 Pro fewer races reach 1.5× ([RESULTS-mac.md](benchmarks/RESULTS-mac.md)).
 
 ## 4. Space
 

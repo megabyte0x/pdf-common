@@ -44,7 +44,7 @@
   <main class="doc-body" id="doc">
 <h1 id="what-the-speed-is-worth">What the speed is worth</h1>
 <p>This page turns benchmark ratios into things people pay for: waiting time, server bills, battery and risk. Every number is either measured in this repo (with the file it comes from) or quoted from a public source (linked). Where we haven't measured something, we say so instead of estimating.</p>
-<p>All pdf-common measurements are from the Intel Xeon run on 2026-12-23 in <a href="results-intel.html">Intel results</a>, unless a line says otherwise. That is code from before 0.1.0.</p>
+<p>All pdf-common measurements are from the Intel Xeon run of 2027-01-01 in <a href="results-intel.html">Intel results</a>, unless a line says otherwise.</p>
 <h2 id="1-less-waiting">1. Less waiting</h2>
 <p>A speedup of 2× means the same job finishes in half the time. Some examples from the measured rows:</p>
 <div class="doc-table"><table>
@@ -59,32 +59,32 @@
 <tbody>
 <tr>
 <td>Read text from a scanned page (OCR)</td>
-<td style="text-align:right">0.66 s</td>
-<td style="text-align:right">Tesseract 1.74 s</td>
+<td style="text-align:right">0.58 s</td>
+<td style="text-align:right">Tesseract 1.10 s</td>
 <td><code>ocr-page-14px-sans</code></td>
 </tr>
 <tr>
 <td>Encrypt a 400-page PDF with AES-256</td>
-<td style="text-align:right">3.0 ms</td>
-<td style="text-align:right">qpdf 26.2 ms</td>
+<td style="text-align:right">2.0 ms</td>
+<td style="text-align:right">qpdf 17.0 ms</td>
 <td><code>encrypt-aes256/text-400p</code></td>
 </tr>
 <tr>
 <td>Merge two 400-page PDFs</td>
-<td style="text-align:right">3.4 ms</td>
-<td style="text-align:right">qpdf 11.9 ms</td>
+<td style="text-align:right">3.7 ms</td>
+<td style="text-align:right">qpdf 20.4 ms</td>
 <td><code>merge-2x/text-400p</code></td>
 </tr>
 <tr>
 <td>Decompress 4 MB of text</td>
-<td style="text-align:right">2.7 ms</td>
-<td style="text-align:right">zlib 11.0 ms</td>
+<td style="text-align:right">2.1 ms</td>
+<td style="text-align:right">zlib 8.3 ms</td>
 <td><code>zlib-decompress/text-4MB</code></td>
 </tr>
 <tr>
 <td>Clean 1 MB of untrusted HTML</td>
-<td style="text-align:right">11.4 ms</td>
-<td style="text-align:right">ammonia 27.3 ms</td>
+<td style="text-align:right">8.7 ms</td>
+<td style="text-align:right">ammonia 20.9 ms</td>
 <td><code>sanitize-article-1m</code></td>
 </tr>
 </tbody>
@@ -97,15 +97,15 @@
 <li>Amazon EC2 bills Linux instances <strong>per second, with a 60-second minimum</strong> (<a href="https://aws.amazon.com/about-aws/whats-new/2017/10/announcing-amazon-ec2-per-second-billing">AWS announcement</a>).</li>
 </ul>
 <p>So for work that keeps a CPU busy, a call that takes half as long costs half as much compute. The per-request fee doesn't change.</p>
-<p><strong>Worked example (OCR).</strong> From the row above, one core reads one page in 0.66 s with pdf-common and 1.74 s with Tesseract. That is about <strong>5,400 pages per core-hour against about 2,070</strong>: the same pages need roughly 38% of the CPU time. The saving on a bill depends on how much of a request is OCR versus other work, which we haven't measured.</p>
-<p><strong>Where the saving doesn't apply.</strong> Some wins use more than one core at once: JPEG decoding and WebP decoding of large frames (see the notes in <a href="results-intel.html">Intel results</a>). Those cut waiting time, but the total CPU time is about the same or higher, so they don't lower a bill that charges for CPU time. On one core, JPEG decoding of large images measured 0.81–1.11× against libjpeg-turbo (<a href="upstream.html">On the references' own tests</a>).</p>
+<p><strong>Worked example (OCR).</strong> From the row above, one core reads one page in 0.58 s with pdf-common and 1.10 s with Tesseract. That is about <strong>6,200 pages per core-hour against about 3,270</strong>: the same pages need roughly 52% of the CPU time. The saving on a bill depends on how much of a request is OCR versus other work, which we haven't measured.</p>
+<p><strong>Where the saving doesn't apply.</strong> Some wins use more than one core at once: JPEG decoding and WebP decoding of large frames (see the notes in <a href="results-intel.html">Intel results</a>). Those cut waiting time, but the total CPU time is about the same or higher, so they don't lower a bill that charges for CPU time. On one core, JPEG decoding of large images measured 0.60–0.97× against libjpeg-turbo (<a href="upstream.html">On the references' own tests</a>).</p>
 <h2 id="3-battery-on-phones-and-laptops">3. Battery on phones and laptops</h2>
 <p>Apple's energy guide for iOS says: &quot;CPU usage is expensive. As more CPU is used, more power draw occurs, more energy is used, and the device's battery drains faster.&quot; Its table puts a fully busy CPU at about <strong>10× the power draw of idle</strong>, and it recommends finishing work so the processor can return to idle sooner (<a href="https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/FundamentalConcepts.html">Apple Energy Efficiency Guide for iOS Apps</a>).</p>
-<p>That means less CPU time per job generally means less battery used. <strong>We have not measured battery use</strong>, and the Apple guide gives no per-app figure, so we don't put a percentage on it. Note also that these results are from an Intel chip; the Apple Silicon results (<a href="results-apple.html">Apple M2 Pro results</a>) are from older code and still need a re-run.</p>
+<p>That means less CPU time per job generally means less battery used. <strong>We have not measured battery use</strong>, and the Apple guide gives no per-app figure, so we don't put a percentage on it. Note also that these results are from an Intel chip; on an Apple M2 Pro fewer races reach 1.5× (<a href="results-apple.html">Apple M2 Pro results</a>).</p>
 <h2 id="4-space">4. Space</h2>
 <ul>
 <li><strong>No C libraries to ship.</strong> All 32 library crates depend only on each other and the Rust standard library (checked by <code>scripts/check-no-external-deps.py</code>). An app doesn't need to bundle zlib, libjpeg-turbo, libwebp, FreeType, HarfBuzz, OpenSSL or qpdf builds for each platform.</li>
-<li><strong>Runs in the browser.</strong> The WebAssembly build of the PDF open/merge/rotate/analyse crates (<code>pdfc-wasm</code>, which includes <code>pdfc-core</code> and <code>pdfc-ops</code>) is about <strong>1.26 MB</strong>, or 380 KB compressed (<code>--profile wasm</code>). Files processed this way never leave the user's device.</li>
+<li><strong>Runs in the browser.</strong> The WebAssembly module for page edits, forms and passwords (<code>pdfc-wasm</code>, which includes <code>pdfc-core</code> and <code>pdfc-ops</code>) is about <strong>1.33 MB</strong>, or 500 KB compressed (<code>--profile wasm</code>). Files processed this way never leave the user's device.</li>
 <li><strong>Memory.</strong> Peak memory against the references was <strong>not</strong> measured in this round, so we make no claim against them. <code>merge_files</code> merges 589 files (290 MB) with a peak of 72 MB. Our own peak heap per input size is charted in <a href="https://github.com/megabyte0x/pdf-common/blob/main/docs/benchmarks/README.md#memory">benchmarks/README.md</a>.</li>
 </ul>
 <h2 id="5-fewer-ways-to-get-hacked">5. Fewer ways to get hacked</h2>

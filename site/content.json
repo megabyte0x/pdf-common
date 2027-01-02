@@ -3,6 +3,7 @@
     "pdfc-core":     {"job": "Opens and saves PDF files", "replaces": "qpdf", "group": "PDF files"},
     "pdfc-ops":      {"job": "Merges, splits, rotates, encrypts and analyses PDFs", "replaces": "qpdf, pdf-lib", "group": "PDF files"},
     "pdfc-build":    {"job": "Creates new PDFs", "replaces": "pdf-lib", "group": "PDF files"},
+    "pdfc-ua":       {"job": "Reads, adds and checks the tags that screen readers use", "replaces": "veraPDF, PDFBox", "group": "PDF files"},
     "pdfc-compress": {"job": "Shrinks PDFs", "replaces": "Ghostscript", "group": "PDF files"},
     "pdfc-office":   {"job": "Turns Word, Excel and PowerPoint files into PDF", "replaces": "LibreOffice", "group": "PDF files"},
     "pdfc-content":  {"job": "Reads the drawing instructions on a page", "replaces": "PDFium", "group": "Reading pages"},

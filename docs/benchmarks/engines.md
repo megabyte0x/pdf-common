@@ -1,5 +1,7 @@
 # PDF engine benchmarks
 
+These are a record of 2026-12-15. For the current code, see [RESULTS-mac.md](RESULTS-mac.md) and [RESULTS-x86.md](RESULTS-x86.md).
+
 Apple M2 Pro, macOS arm64, Rust 1.100.1, branch `bench/references` at `27111d0` with `--features industry-refs`. Times are medians from a full run, with 30 batches after a one-second warm-up; results near 1.5× were run two or three times (see [RESULTS.md](RESULTS.md#method)). Speedup is the target reference's time divided by pdf-common's time. The targets are `fax` (CCITT), `hayro-jbig2` (JBIG2), `hayro-jpeg2000` (JPEG 2000, until OpenJPEG ships a fix), LittleCMS (ICC and Lab) and HarfBuzz (shaping); see [REFERENCES.md](REFERENCES.md).
 
 ![14 of 27 PDF engine comparisons meet 1.5×](engines.svg)

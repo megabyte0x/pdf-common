@@ -110,7 +110,7 @@ cargo bench -p pdfc-bench --bench engines # CCITT, JBIG2, JPEG 2000, ICC and sha
 cargo bench -p pdfc-bench --bench pdf     # PDF load, size analysis, merge, rotate
 ```
 
-[Benchmarks in plain words](docs/BENCHMARKS.md) · [Intel x86-64 results](docs/benchmarks/RESULTS-x86.md) · [Apple M2 results](docs/benchmarks/RESULTS.md) · [References' own benchmarks](docs/benchmarks/UPSTREAM.md) · [What the speed is worth](docs/WHY-PDF-COMMON.md) · [Showcase site](https://pdfc.megabyte.sh)
+[Benchmarks in plain words](docs/BENCHMARKS.md) · [Intel x86-64 results](docs/benchmarks/RESULTS-x86.md) · [Apple M2 results](docs/benchmarks/RESULTS-mac.md) · [References' own benchmarks](docs/benchmarks/UPSTREAM.md) · [What the speed is worth](docs/WHY-PDF-COMMON.md) · [Showcase site](https://pdfc.megabyte.sh)
 
 The other groups are `flate`, `crypto`, `zip`, `jpeg`, `jpeg_decode`, `png`, `webp`, `encoding`, `font`, `raster`, `sanitize`, `http`, `pptx`, `ocr`, `editing`, `creation`, `reading` and `accessibility`. Compiling a benchmark does not establish a speedup.
 

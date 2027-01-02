@@ -22,11 +22,11 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "pdfc-brotli"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "pdfc-build"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-core",
  "pdfc-font",
@@ -40,15 +40,15 @@ dependencies = [
 
 [[package]]
 name = "pdfc-ccitt"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "pdfc-color"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "pdfc-compress"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-color",
  "pdfc-content",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "pdfc-content"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-core",
  "pdfc-raster",
@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "pdfc-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-crypto",
  "pdfc-flate",
@@ -81,19 +81,19 @@ dependencies = [
 
 [[package]]
 name = "pdfc-crypto"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "pdfc-encoding"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "pdfc-flate"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "pdfc-font"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-brotli",
  "pdfc-flate",
@@ -101,22 +101,22 @@ dependencies = [
 
 [[package]]
 name = "pdfc-jbig2"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-ccitt",
 ]
 
 [[package]]
 name = "pdfc-jpeg"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "pdfc-jpx"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "pdfc-ocr"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-flate",
  "pdfc-jpeg",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "pdfc-office"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-build",
  "pdfc-font",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "pdfc-ops"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-core",
  "pdfc-encoding",
@@ -145,14 +145,14 @@ dependencies = [
 
 [[package]]
 name = "pdfc-png"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-flate",
 ]
 
 [[package]]
 name = "pdfc-py"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-compress",
  "pdfc-content",
@@ -171,11 +171,11 @@ dependencies = [
 
 [[package]]
 name = "pdfc-raster"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "pdfc-render"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-ccitt",
  "pdfc-color",
@@ -193,18 +193,18 @@ dependencies = [
 
 [[package]]
 name = "pdfc-sanitize"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "pdfc-shape"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-font",
 ]
 
 [[package]]
 name = "pdfc-text"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-content",
  "pdfc-core",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "pdfc-view"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-ccitt",
  "pdfc-color",
@@ -230,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "pdfc-zip"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pdfc-flate",
 ]

@@ -131,7 +131,7 @@
     </div>
     <div id="strips"></div>
     <div class="races-foot">
-      <p>Slowed down so you can see it. Typical (median) times on one Intel Xeon server, December 2026. <a href="docs/benchmarks.html">How a race is run</a></p>
+      <p>Slowed down so you can see it. Typical (median) times <span data-measured></span>. <a href="docs/benchmarks.html">How a race is run</a></p>
       <button type="button" class="bracket-btn" id="replay">[RACE AGAIN]</button>
     </div>
   </section>
@@ -139,16 +139,16 @@
   <section class="band" id="numbers" aria-labelledby="numbers-title">
     <div class="wrap">
       <div class="sec-head">
-        <h2 id="numbers-title">All 149 races</h2>
+        <h2 id="numbers-title">Every race</h2>
         <p id="num-lead"></p>
       </div>
       <figure class="swarm">
         <div id="hero-swarm" class="swarm-plot"></div>
-        <figcaption><span class="legend" id="swarm-legend"></span><a href="races.html">Look through all 149 races</a></figcaption>
+        <figcaption><span class="legend" id="swarm-legend"></span><a href="races.html">Look through every race</a></figcaption>
       </figure>
       <ul class="facts">
         <li>Merging 589 PDFs in one go takes <b>72 MB</b> of memory.</li>
-        <li>The version for web browsers is a <b>380 KB</b> download.</li>
+        <li>The version for web browsers is a <b>500 KB</b> download.</li>
         <li>It needs <b>no code</b> from anyone else.</li>
       </ul>
     </div>
@@ -156,8 +156,8 @@
 
   <section class="wrap" id="crates" aria-labelledby="crates-title">
     <div class="sec-head">
-      <h2 id="crates-title">22 benchmarked crates</h2>
-      <p>Each part against the library it can stand in for. 1× is the same speed, 2× is twice as fast. <span id="platform"></span></p>
+      <h2 id="crates-title">Crate by crate</h2>
+      <p>Each part against the library it can stand in for. 1× is the same speed, 2× is twice as fast. Measured <span data-measured></span>. <span data-elsewhere></span></p>
     </div>
     <div class="cards" id="cards"></div>
   </section>

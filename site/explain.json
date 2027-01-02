@@ -2,33 +2,43 @@
  "crates": {
   "pdfc-raster": {
    "how": "Mixing two images pixel by pixel was the slow part. Newer Intel and AMD chips can work on eight pixels with one instruction (AVX2), so the blending code now does that, after checking at start-up that the chip supports it. Rotated images are sampled eight output pixels at a time, and big shapes skip empty or solid stretches of a row instead of walking them pixel by pixel. Output is the same, byte for byte; tests compare the fast and plain code on every blend mode and every pair of pixel values.",
+   "how_on": "Intel chips",
    "upstream_name": "Skia's nanobench workloads",
-   "upstream": "Skia's own nanobench needs Skia's full build system, which wasn't available, so the matching nanobench tests (blend rectangles and sprites, small rectangles, clipped and filled paths) were ported with Skia's own random sequences and run against Skia and pdf-common side by side. Blend workloads went from 0.38-1.82x to 1.22-3.53x; path fills were unchanged at 0.49-1.16x."
+   "upstream": "Skia's own nanobench needs Skia's full build system, which wasn't available, so the matching nanobench tests (blend rectangles and sprites, small rectangles, clipped and filled paths) were ported with Skia's own random sequences and run against Skia and pdf-common side by side. Blends are 1.13-3.80x and small rectangles 1.49-2.12x as fast. Anti-aliased clips are slower, at 0.31-0.78x, and path fills about level at best, at 0.50-1.06x.",
+   "upstream_on": "an Intel Xeon server"
   },
   "pdfc-ocr": {
    "how": "Reading a page means running each line of text through a small neural network, and nearly all the time goes into multiplying small whole numbers. The new code uses the dot-product instructions recent Intel and AMD chips have for exactly this (one instruction does 64 multiply-adds), handles sixteen values at a time in the other steps, and stops copying every pixel neighbourhood into a scratch buffer. When a page also has to be turned the right way up, lines read while testing each direction are reused instead of read twice. Text, boxes and confidences are exactly the same as before.",
+   "how_on": "Intel chips",
    "upstream_name": "Tesseract's documented recognition timing",
-   "upstream": "Tesseract has no speed test in its build; its source documents a 36-page recognition run (benchmark/lstm/README.md). Replaying those pages through both engines: about 1.9-2.5x faster, with the same error rate on the pages that have ground truth."
+   "upstream": "Tesseract has no speed test in its build; its source documents a 36-page recognition run (benchmark/lstm/README.md). Replaying those pages through both engines takes 8.8 s with pdf-common and 14.2 s with Tesseract, 1.62x as fast, with the same or a lower error rate.",
+   "upstream_on": "an Intel Xeon server"
   },
   "pdfc-jpeg": {
    "how": "A JPEG encoder spends most of its time turning 8x8 pixel blocks into frequencies and writing them out compactly. The encoder now does that arithmetic on eight numbers per instruction (AVX2) and converts eight pixels to JPEG colours per step, with identical output. For thumbnails the decoder only needs one number per block, so it skips the other 63 several at a time with a lookup table. Progressive JPEGs (the blurry-then-sharp kind) are decoded on several cores at once.",
+   "how_on": "Intel chips",
    "upstream_name": "libjpeg-turbo's tjbench",
-   "upstream": "With tjbench's own method on the benchmark images: baseline encode 1.60-1.77x, progressive encode 2.34-2.42x, thumbnail decode 1.81x. On libjpeg-turbo's own small test images (about 120x96 pixels) we are slower: 0.37-0.77x to encode and 0.70-1.05x to decode. Single-threaded decoding of large images is 0.81-1.11x, so the decode wins come from using more than one core."
+   "upstream": "With tjbench's own method on large images: baseline encode 1.52-1.62x, progressive encode 2.64-2.84x, thumbnail decode 1.79x. Decoding on one core is slower, at 0.60-0.97x, and 1.38-2.40x on four cores. On libjpeg-turbo's own small test images (about 120x96 pixels) encoding is slower, at 0.45-0.75x, and decoding 0.80-1.22x.",
+   "upstream_on": "an Intel Xeon server"
   },
   "pdfc-webp": {
    "how": "The lossy decoder was rewritten and its hot loops (the deblocking filter, the colour conversion and the inverse transform) now use SSE2/SSSE3 on Intel, with plain versions that give identical pixels. Lossless decoding got vector versions of its colour and prediction steps. Large frames are split across two threads: one reads the compressed data while the other builds the pixels, through a fixed set of reused buffers.",
+   "how_on": "Intel chips",
    "upstream_name": "libwebp's dwebp, cwebp and test corpus",
-   "upstream": "All 131 files of libwebp's test corpus decode to exactly libwebp's pixels. On one thread each, the corpus totals are about level (1.02x lossy, 1.00x lossless); with automatic threads 1.14x and 1.39x. Encoding with cwebp's settings: 1.83x at quality 75."
+   "upstream": "All 131 files of libwebp's test corpus decode to exactly libwebp's pixels. On one thread each, the corpus takes 1.01x lossy and 1.20x lossless; with our second thread 1.32x and 1.31x. Encoding with cwebp's settings: 1.57-1.91x at quality 75.",
+   "upstream_on": "an Intel Xeon server"
   },
   "pdfc-font": {
    "how": "Looking up which glyph a character uses now goes through a small direct table built once per font, instead of a search for every character. Text layout keeps a decoded copy of the font's layout tables and caches the plan of which rules apply, instead of re-reading raw tables on every call. Results were checked against the old code on 852 fonts and 5.7 million calls with no differences.",
    "upstream_name": "HarfBuzz's benchmark-shape and FreeType's ftbench",
-   "upstream": "FreeType's ftbench character lookup: 2.5-3.1x faster on DejaVu Sans and 11-13x on Inter. HarfBuzz's own shaping benchmark texts, replayed line by line: Roboto English 0.70-0.78x, Source Serif 0.95x, Noto Sans Devanagari 1.23-1.49x, Amiri Arabic 1.21x."
+   "upstream": "FreeType's ftbench character lookup: 3.2x as fast on DejaVu Sans and 13x on Inter. HarfBuzz's own shaping benchmark texts, replayed line by line: Roboto English is slower, at 0.67-0.77x, Source Serif 0.95x, Devanagari 1.30x, Amiri Arabic 1.20x, Inter 1.55x.",
+   "upstream_on": "an Intel Xeon server"
   },
   "pdfc-shape": {
    "how": "Shaping a short run of text used to rebuild its whole plan and walk the raw font tables each time. Plans are now cached per font, the Arabic path uses tables decoded once and checked strictly, and a slow general-purpose hash map was replaced. Output is identical.",
    "upstream_name": "HarfBuzz's benchmark-shape",
-   "upstream": "See pdfc-font: the shaping engine lives there."
+   "upstream": "See pdfc-font: the shaping engine lives there.",
+   "upstream_on": "an Intel Xeon server"
   },
   "pdfc-content": {
    "how": "A page's drawing instructions are now read into a compact table once, and the per-instruction objects are reused instead of rebuilt for each of the page's thousands of operators. Separator checks are folded into the scanning loops."
@@ -37,37 +47,47 @@
    "how": "Glyph and font caches use a faster seeded hash instead of SipHash, and glyphs with no outline (like spaces) skip the fill step. Most of the remaining page time is glyph rasterization inside pdfc-raster."
   },
   "pdfc-crypto": {
-   "how": "AES decryption used to fill its whole output with zeros before overwriting every byte; on this machine that alone was a third of the time. Decrypted bytes now go straight into fresh memory, and the AES rounds use the chip's AES instructions on 256-bit registers (VAES).",
+   "how": "AES decryption used to fill its whole output with zeros before overwriting every byte; on an Intel server that alone was a third of the time. Decrypted bytes now go straight into fresh memory, and the AES rounds use the chip's AES instructions on 256-bit registers (VAES).",
+   "how_on": "Intel chips",
    "upstream_name": "openssl speed",
-   "upstream": "With openssl speed's method: AES-256-CBC decryption 1.9-2.8x from 64 bytes to 4 MiB. The hashes level off near 1x for large inputs (MD5 1.10-1.13x, SHA-256 0.99-1.05x, SHA-512 0.76-1.11x) and are 2-2.6x faster on 16-byte inputs."
+   "upstream": "With openssl speed's method: AES-256-CBC decryption 1.26-2.05x. The hashes level off for large inputs (MD5 1.12-1.13x, SHA-256 0.99-1.01x), and SHA-512 is slower there, at 0.82-0.83x. On 16-byte inputs they are 1.05-1.86x.",
+   "upstream_on": "an Intel Xeon server"
   },
   "pdfc-core": {
    "how": "Opening a PDF now builds its index of objects in one sweep instead of inserting objects one at a time, which removed about a fifth of the work on a 400-page file."
   },
   "pdfc-jpx": {
    "how": "The JPEG 2000 decoder makes its hardest choice, between a likely and an unlikely symbol, without a branch, so the processor never has to guess. On Intel the compiler had turned it back into a branch that guessed wrong about one time in five; a standard hint now keeps it branch-free. Pixel rounding also no longer calls a maths library function.",
+   "how_on": "Intel chips",
    "upstream_name": "hayro's jpx_decode_bench rule",
-   "upstream": "Using hayro's own benchmark rule on its 208 conformance streams: pdf-common decodes 23 of them (the rest use features its strict decoder refuses), and is 2.21x faster in total on those 23. The fuller decoder that came with 0.1.1 was not timed."
+   "upstream": "Using hayro's own benchmark rule on its 208 test streams: the decoder that pdfc-view uses opens all 208 and is 1.94x as fast as hayro in total. It is slower on 13 very small or many-tiled streams, at 0.25x for the slowest. The strict decoder opens 23 of them, 1.87x as fast.",
+   "upstream_on": "an Intel Xeon server"
   },
   "pdfc-ccitt": {
    "how": "The fax decoder keeps a list of colour changes per row and reads 64 bits ahead. Most black runs are now painted with a single 8-byte write, and the page is cleared in smaller pieces that suit the Linux memory-fill routine.",
    "upstream_name": "fax's corpus benchmark",
-   "upstream": "fax's own corpus benchmark (42 real Group 4 scans, from its bench branch), ported to fax 0.3.0: 1.58x faster in total."
+   "upstream": "fax's own corpus benchmark (42 real Group 4 scans, from its bench branch), ported to fax 0.3.0: 1.56x as fast in total.",
+   "upstream_on": "an Intel Xeon server"
   },
   "pdfc-jbig2": {
    "how": "The arithmetic decoder was made branch-free and loads its context two pixels ahead, blank areas are skipped eight pixels at a time, and glyphs are painted a byte at a time. That made the two arithmetic rows 5-6x faster than before, but not yet 1.5x faster than hayro-jbig2.",
    "upstream_name": "hayro-jbig2's test streams",
-   "upstream": "hayro removed its JBIG2 benchmark before 0.5.0. On the 192 test streams that ship with hayro-jbig2, decoded one at a time, 61 decode in both and pdf-common is slower on 60 of them (0.67x in total). The two benchmark files happen to hit our fastest paths, so no general JBIG2 speed claim is made."
+   "upstream": "hayro removed its JBIG2 benchmark before 0.5.0, so its test streams are used. The strict decoder is slower on every stream that both open, 0.65x in total. The decoder that pdfc-view uses is 1.45x as fast over 172 streams, but slower on 55 of them, so no general JBIG2 speed claim is made.",
+   "upstream_on": "an Intel Xeon server"
   },
   "pdfc-encoding": {
    "how": "On Intel, UTF-8 decoding used a slow one-character-at-a-time path. It now checks the text with wide vector instructions (AVX-512, or AVX2 on older chips) and, when the input is already valid, hands it back without copying. UTF-16 and single-byte encodings such as Windows-1252 got AVX2 loops that convert a long stretch at a time and stop just before anything the plain code must handle, so output and error flags are unchanged.",
+   "how_on": "Intel chips",
    "upstream_name": "encoding_rs's author's benchmark suite",
-   "upstream": "encoding_bench (the suite by encoding_rs's author), with a pdf-common twin of each of its 101 one-shot tests: UTF-16 decode 2.3-7.6x, UTF-8 decode 1.13-2.21x, windows-1252 decode 1.44-1.67x, other single-byte decode 0.92-1.25x, encode 0.75-4.12x."
+   "upstream": "encoding_bench (the suite by encoding_rs's author), with a pdf-common twin of each of its one-shot tests: UTF-16 decode 2.2-6.4x, UTF-8 decode 1.10-2.22x, windows-1252 decode 1.47-3.15x, other single-byte decode 0.96-1.35x, Asian encodings 0.72-1.56x, encode 0.80-4.42x.",
+   "upstream_on": "an Intel Xeon server"
   },
   "pdfc-png": {
    "how": "Rebuilding each row from its filter now uses SSE2 and AVX2 on Intel (it was ARM-only), the decompressor got a BMI2 build and stores each literal with one move, palette images go straight to RGB, and interlaced images are assembled row by row instead of zero-filling a buffer and scattering into it.",
+   "how_on": "Intel chips",
    "upstream_name": "png's own decoder benchmark",
-   "upstream": "On the png crate's own corpus the two are about level: 0.86-1.21x on most real files, and about 0.5x on store-only images. The 1.5x rows come from our synthetic images. Part of the gap is that pdfc-png creates a new output buffer per call while png decodes into one the caller already has."
+   "upstream": "On the png crate's own corpus the two are about level: 0.85-1.27x on most real files, and 0.44-0.85x on large store-only images. The rows at 1.5x come from our synthetic images. Part of the gap is that pdfc-png creates a new output buffer per call while png decodes into one the caller already has.",
+   "upstream_on": "an Intel Xeon server"
   }
  },
  "rows": {

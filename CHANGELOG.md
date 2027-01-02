@@ -2,11 +2,14 @@
 
 All crates share one version. Until 1.0 the API can change between versions; changes that can break a build are listed under each version.
 
-## Unreleased
+## 0.2.1 (2027-01-02)
+
+Nothing was removed or changed in the public Rust API since 0.2.0, so code that builds with 0.2.0 builds with this version.
 
 ### Added
 
-- **A Python package, `pdfc`.** Open, merge, split, turn, encrypt and decrypt PDFs, read text and its boxes, draw pages, OCR, compress, PDF/A, and Office files to PDF. One typed wheel for each system works on Python 3.10 and later, with no system libraries; long work runs without the GIL, and everything that can go wrong with a file is an exception. [Guide](docs/PYTHON.md).
+- **`pdfc_png::encode_to_writer` writes a PNG straight to a file or another stream.** It needs about 1.2 MB of memory for a picture of 2000 by 2000 pixels, where `encode` needs 10 MB for a color one. Arguments are checked before the first byte is written, and the new `WriteError` tells a wrong argument from a failed write.
+- **A Python package, `pdfc`,** on PyPI once it is published. Open, merge, split, turn, encrypt and decrypt PDFs, read text and its boxes, draw pages, OCR, compress, PDF/A, and Office files to PDF. One typed wheel for each system works on Python 3.10 and later, with no system libraries; long work runs without the GIL, and everything that can go wrong with a file is an exception. [Guide](docs/PYTHON.md).
 - **A package for JavaScript and TypeScript**, `pdf-common` on npm once it is published: merge, split, extract, rotate, crop, scale, fill in forms, encrypt, decrypt, compress, read text, draw pages and sign, in browsers and Node.js. See [its README](npm/README.md) and [how it came about](docs/NPM.md).
 - `pdfc-wasm` has exports for all of that, in five groups behind the features `pages` (on by default), `text`, `compress`, `render` and `sign`. They say in words what went wrong. The exports it had before are unchanged.
 - `pdfc_ops::boxes::page_sizes` reads the size of every page at once.
@@ -38,9 +41,12 @@ Times on an x86-64 server core; other processors gain less or nothing where a li
 - Reading the text of whole files with the new `TextReader` takes about half the time over 200 real files, and less than a third for books of many pages.
 - Merging and splitting documents with many objects is up to 10% faster: looking up object ids and writing numbers cost less.
 - `pdfc-png` compresses screenshots 1.3 times as fast with AVX2, with the same result.
+- `pdfc-png` no longer keeps a second, filtered copy of a picture while it compresses it, at any level. That saves 12 MB for a color picture of 2000 by 2000 pixels.
 - `pdfc-render` converts whole images at once: a page with pictures in several ICC color spaces renders six times as fast. In pictures with a table profile about 3 colors in 100,000 round one level the other way.
 - `pdfc-raster` asks for the memory of large pictures ahead of time when it blends them. Overlay and Multiply on 2000 by 2000 pixels took up to four times as long whenever other programs used the processor's shared cache.
 - `pdfc-color` converts pixels through ICC profiles with lookup tables 1.6 times as fast, and 8-bit Lab pixels too. The last rounding step now compares with the exact boundary between two sRGB levels.
+- **On Apple chips** the gains are smaller: 8% on average over 234 jobs on an M2 Pro. A page with ICC pictures renders 5.9 times as fast there, Ed448 signatures are checked 3.9 times as fast and Ed25519 ones 2.8 times.
+- **What got slower on Apple chips:** seven jobs run at 92 to 96% of their speed in 0.2.0. Five convert pixels through Lab and ICC lookup tables, one unpacks a stream of text, and one decodes short UTF-8 strings.
 
 ### Fixed
 

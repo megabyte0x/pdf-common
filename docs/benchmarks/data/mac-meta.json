@@ -1,0 +1,21 @@
+{
+ "platform": "Apple M2 Pro (6 performance and 4 efficiency cores), 32 GB RAM, macOS 27.3, arm64, on battery",
+ "short": "Apple M2 Pro, macOS arm64, on battery",
+ "in_words": "an Apple M2 Pro Mac on battery",
+ "when": "January 2027",
+ "date": "2027-01-02",
+ "commit": "cfe394c",
+ "label": "0.2.1",
+ "before_commit": "8e442f6",
+ "before_label": "December 2026",
+ "before_runs": "measured on 2026-12-15, mostly in one run",
+ "rust": "1.100.1",
+ "own_notes": true,
+ "other": "x86",
+ "not_measured": [
+  "All three runs were taken on battery, with a browser open and other programs busy at times. The Mac slept once during the second run, and the OCR group of that run was measured again afterwards. Both sides of a race ran in the same conditions, but times can be longer than on a quiet Mac on power.",
+  "pdf-lib, pptxgenjs, pypdfium2 and the Java libraries (PDFBox, veraPDF, iText) weren't installed, so the races against them are missing: PowerPoint files, text stamps, several pages on one sheet, a new text PDF, most PDF/UA jobs and the three font pages against PDFium, which are slower than PDFium on the Intel server. For those, see [RESULTS-x86.md](RESULTS-x86.md).",
+  "`ocr-page-20px-serif-noisy-rotated` and `ocr-page-32px-mono` need fonts that this Mac doesn't have.",
+  "The libraries are the versions that REFERENCES.md names. Ghostscript (10.08.1), Tesseract (5.5.6) and LibreOffice are the ones that were installed; the version of LibreOffice wasn't recorded."
+ ]
+}

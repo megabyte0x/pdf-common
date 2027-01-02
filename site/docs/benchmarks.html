@@ -45,7 +45,8 @@
 <h1 id="benchmarks-in-plain-words">Benchmarks, in plain words</h1>
 <p>pdf-common rebuilds the libraries that PDF software depends on, in Rust, with no outside code. This page explains how we check whether that was worth it: <strong>is each crate faster than the library people already use for the same job?</strong></p>
 <p>The goal for every crate is <strong>1.5× faster</strong> than that library, which means doing the same work in two-thirds of the time or less.</p>
-<p><img src="img/x86-overview.svg" alt="On Intel x86-64, 91 of 122 races now reach 1.5x, up from 55" loading="lazy" /></p>
+<p><img src="img/mac-overview.svg" alt="Races won by at least 1.5x on an Apple M2 Pro, in December and in 0.2.1" loading="lazy" /></p>
+<p><img src="img/x86-overview.svg" alt="Races won by at least 1.5x on Intel x86-64, in 0.1.0 and now" loading="lazy" /></p>
 <h2 id="where-things-stand">Where things stand</h2>
 <div class="doc-table"><table>
 <thead>
@@ -59,21 +60,25 @@
 <tbody>
 <tr>
 <td>Intel Xeon, 4 vCPUs, Linux (x86-64)</td>
-<td>before 0.1.0, 2026-12-23</td>
-<td><strong>118 of 149</strong></td>
+<td><code>main</code> <code>6110ff6</code>, 2027-01-01</td>
+<td><strong>161 of 193</strong></td>
 <td><a href="results-intel.html">Intel results</a></td>
 </tr>
 <tr>
-<td>Apple M2 Pro, macOS (arm64)</td>
-<td>older still, 2026-12-15</td>
-<td>109 of 163</td>
+<td>Apple M2 Pro, macOS (arm64), on battery</td>
+<td>0.2.1, <code>cfe394c</code>, 2027-01-02</td>
+<td><strong>128 of 169</strong></td>
 <td><a href="results-apple.html">Apple M2 Pro results</a></td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>The races have not been run again since then.</strong> Newer code is checked against our own older code: up to 0.2.0, no benchmark here does more than 1.2% extra work. <code>pdfc-view</code> is not among the races.</p>
-<p>The two machines run different processors and partly different references, so their numbers aren't directly comparable. Most of this round's speed-ups use Intel vector instructions; the Apple numbers need a fresh run on a Mac before they show this work.</p>
-<p>Every race that is still under 1.5× is listed with the measured reason in <a href="results-intel.html">Intel results</a> and on the <a href="../index.html">showcase site</a>.</p>
+<p><strong>On Intel:</strong> of the 193 races, 179 are faster than the reference and 14 are slower or level.</p>
+<p><strong>On Apple chips:</strong> of the 169 races, 150 are faster than the reference and 19 are slower or level. Of the 147 races that also ran on this Mac on December 15, 117 reach 1.5× now (99 then). The slowest are SHA-1 hashes, reading scans and checking RSA signatures: pdf-common has fast code for Intel and AMD chips there, and none for Apple's yet. The Mac ran on battery, and a few libraries weren't installed, so the races against them are missing, slow ones included. <a href="results-apple.html">Apple M2 Pro results</a> names them.</p>
+<p><strong>0.2.1 against 0.2.0 on the same Mac:</strong> over 234 jobs, 0.2.1 is 8% faster on average. Seven are 4 to 8% slower: five color conversions through Lab and table profiles (<code>lab/d50</code>, <code>icc-lut</code>, <code>icc-cmyk</code>), unpacking a text stream and decoding short UTF-8 strings.</p>
+<p><strong>What changed on Intel on January 1:</strong> the night before, 145 of the same 193 races reached 1.5×. A day of work went into the races that had fallen or started below the line since the run of 2026-12-23. 17 of those 21 reach it now: checking signatures, short text strings, ICC table profiles, a PNG screenshot, blending, a small tagged report and a page of ICC pictures. SHA-1, SHA-3 and files encrypted with AES-128 or RC4 got 1.7 to 4.5 times as fast and stay below. One PNG race at the line fell to 1.47×, with our own time unchanged or better. Of the 149 races of December, 121 reach 1.5× now (118 then, on another Xeon).</p>
+<p><strong>On real files:</strong> <code>pdfc-view</code> and the other whole-file jobs are raced on 612 real PDFs in <a href="upstream.html#whole-jobs-on-real-pdfs">On the references' own tests</a>, which also says how many files each tool gets right.</p>
+<p>The two machines run different processors and partly different references, so their numbers aren't directly comparable. Many of the speed-ups use Intel vector instructions.</p>
+<p>Every race that is still under 1.5× is listed in <a href="results-intel.html">Intel results</a> and <a href="results-apple.html">Apple M2 Pro results</a>, with a note on why where we know.</p>
 <h2 id="how-to-read-a-number">How to read a number</h2>
 <blockquote>
 <p><strong>Speedup = the reference library's time ÷ pdf-common's time.</strong></p>
@@ -83,8 +88,8 @@
 <li><strong>1×</strong> means a tie.</li>
 <li><strong>0.5×</strong> means pdf-common took twice as long.</li>
 </ul>
-<p>Each race is one job (for example &quot;decode this 4 MB PNG&quot;) run by both libraries on the same input. The chart below shows every race that was under 1.5× before this round or still is: the orange dot is before, the blue dot is now.</p>
-<p><img src="img/x86-rows.svg" alt="Speedup per race before and after this round of work" loading="lazy" /></p>
+<p>Each race is one job (for example &quot;decode this 4 MB PNG&quot;) run by both libraries on the same input. The chart below shows every race on the Intel machine that was under 1.5× in 0.1.0 or is now: the orange dot is 0.1.0, the blue dot is now.</p>
+<p><img src="img/x86-rows.svg" alt="Speedup per race in 0.1.0 and now" loading="lazy" /></p>
 <h2 id="what-we-race-against">What we race against</h2>
 <p>For each job we pick the library most of the industry uses, at an exact pinned version: zlib, OpenSSL, qpdf, PDFium, Skia, FreeType, HarfBuzz, libjpeg-turbo, libwebp, Tesseract, LittleCMS and others. The full list, and why each one was chosen, is in <a href="references.html">What we race against</a>.</p>
 <h2 id="how-a-race-is-run">How a race is run</h2>
@@ -97,19 +102,23 @@
 </ol>
 <p>On the Linux machine, glibc's memory allocator was set to a fixed large-allocation threshold for both sides (<code>GLIBC_TUNABLES=glibc.malloc.mmap_threshold=268435456:glibc.malloc.trim_threshold=268435456</code>). Without it, PDFium's time in the same process changed by about 1.6× depending on what our code had allocated before it.</p>
 <h2 id="checked-against-the-references-own-benchmarks">Checked against the references' own benchmarks</h2>
-<p>Our races are written by us, so we also ran each reworked crate through <strong>the reference library's own benchmark</strong>, on its own inputs. Most crates are still faster there, but often by less, and a few are slower (JPEG on tiny images, PNG on png's own corpus, JBIG2). Full results and what not to claim: <a href="upstream.html">On the references' own tests</a>.</p>
+<p>Our races are written by us, so we also ran the crates through <strong>the reference libraries' own benchmarks</strong>, on their own inputs. Most crates are still faster there, but often by less, and a few are slower (JPEG on tiny images, strict JBIG2, some path filling in Skia's tests). The same page compares with the fastest library for a job where that isn't the most used one: libdeflate, simdutf and OpenSSL 4.1 take away most of the lead. Full results, the list of slow spots and what not to claim: <a href="upstream.html">On the references' own tests</a>.</p>
 <h2 id="what-the-speed-is-worth">What the speed is worth</h2>
 <p>Server cost, waiting time, battery and security, with sources: <a href="why.html">What the speed is worth</a>.</p>
 <h2 id="run-it-yourself">Run it yourself</h2>
 <p>The pdf-common side needs nothing but Rust. The references are system libraries built at the pinned versions; point the build at them:</p>
 <pre><code class="language-sh">export PKG_CONFIG_PATH=/path/to/refs/lib/pkgconfig      # zlib 1.4, OpenSSL 3.5.10, FreeType 2.15.0,
 export OPENSSL_DIR=/path/to/refs                         # HarfBuzz 15.2.0, LittleCMS 2.20,
-export LD_LIBRARY_PATH=/path/to/refs/lib                 # libjpeg-turbo 3.2.1, qpdf 12.4.3
+export LD_LIBRARY_PATH=/path/to/refs/lib                 # libjpeg-turbo 3.2.2, qpdf 12.4.4
 export PDFC_PDFIUM_LIB=$PWD/target/pdfium/lib/libpdfium.so   # from scripts/fetch-pdfium.sh
 cargo bench --locked -p pdfc-bench --features industry-refs --bench png   # one group
 </code></pre>
 <p>Optional extras: <code>tesseract</code> on <code>PATH</code> and <code>PDFC_OCR_MODEL</code> for OCR; <code>PDFC_FONT_DIR</code> with Arial, Times New Roman and Courier New (or metric-compatible stand-ins) for the font pages; Python with pypdfium2 for the PDFium font-page reference; Node with pdf-lib and pptxgenjs, Ghostscript and LibreOffice for the creation and Office rows. Missing references are skipped and reported.</p>
-<p>To rebuild the tables, charts and site from your own runs:</p>
+<p>On a Mac with Apple silicon, one script does all of this with the libraries that Homebrew has installed, and compares with the release before:</p>
+<pre><code class="language-sh">python3 scripts/bench-mac.py --check   # what is there and what is missing
+python3 scripts/bench-mac.py           # the whole run, about three hours
+</code></pre>
+<p>To rebuild the tables and charts from your own runs (the site's race data comes from <code>benchmark-report.py mac --site</code>):</p>
 <pre><code class="language-sh">mkdir -p run1 &amp;&amp; cargo bench ... --bench &lt;group&gt; &gt; run1/&lt;group&gt;.log   # one log per group
 python3 scripts/parse-bench-logs.py run1 [run2 run3] &gt; docs/benchmarks/data/x86-after.json
 python3 scripts/benchmark-report.py x86
